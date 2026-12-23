@@ -7,6 +7,9 @@
 //! share is refused).
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
@@ -30,11 +33,13 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     sharing::{preview_sharing, read_received_shares, share_selected_items},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     ShareItemsWire, ShareSelectionWire, SharedItemWire, SharingPreviewRequestWire,
     SharingPreviewWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const STORED: &str = "Stored design text";
 
@@ -45,10 +50,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn sorted(mut names: Vec<&str>) -> Vec<String> {
@@ -276,7 +277,7 @@ async fn a_connector_material_share_exposes_only_the_stored_copy_and_its_boundar
 
     // Only the registrant previews it: another member and a stranger get the
     // refusal of any unknown material.
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     for who in [consultant, outsider] {
         assert_eq!(
             preview_of(who, request(material, vec![owner])).await,
@@ -333,7 +334,7 @@ async fn a_connector_material_share_exposes_only_the_stored_copy_and_its_boundar
     let written = store.event_count();
     assert_eq!(
         share_of(owner, second_ask.clone(), second_preview).await,
-        Err(refusal("Sharing changed since the preview; review again."))
+        Err(refusal(MessageCodeWire::SharingChanged))
     );
     assert_eq!(store.event_count(), written);
 
@@ -347,9 +348,7 @@ async fn a_connector_material_share_exposes_only_the_stored_copy_and_its_boundar
         // anything.
         assert_eq!(
             preview_of(owner, request(item, vec![consultant])).await,
-            Err(refusal(
-                ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED
-            )),
+            Err(refusal(MessageCodeWire::OnlineScopeRevoked)),
             "{item}"
         );
         assert_eq!(

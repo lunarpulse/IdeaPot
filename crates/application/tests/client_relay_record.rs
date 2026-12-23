@@ -11,6 +11,8 @@
 //! judged from the relay records alone: no clock, deadline, team agreement
 //! or officialization changes it, and nothing here adds an attention item.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -66,22 +68,31 @@ const D: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, B, C, D];
 
-const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
-const NO_SUCH: &str = "There is no such client question in this topic.";
-const RELAY_DATE: &str = "Enter the date the question was relayed as YYYY-MM-DD.";
-const CHECKED_DATE: &str = "Enter the date you checked for a response as YYYY-MM-DD.";
-const RELAYED_AFTER: &str = "The date the question was relayed cannot be later than today.";
-const CHECKED_AFTER: &str = "The date you checked for a response cannot be later than today.";
-const ALREADY_ANSWERED: &str = "A client answer to this question is already recorded; record no response only for an unanswered question.";
-const NOT_RELAYED: &str =
-    "Record that this question was relayed to the client before recording no response.";
-const NO_SUCH_RELAY: &str = "There is no such relay of this question.";
-const NO_RESPONSE_TWICE: &str = "No response is already recorded for the latest relay of this question. Record a new relay first.";
-const CHECKED_BEFORE: &str =
-    "The date you checked for a response cannot be earlier than the date of the latest relay.";
-const REASON_EMPTY: &str = "Enter why you are recording no response.";
-const REASON_CONTROL: &str = "Remove control characters from the reason.";
-const REASON_LONG: &str = "Keep the reason to 1000 characters or fewer.";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const NO_SUCH: MessageCodeWire = MessageCodeWire::NoSuchClientQuestion;
+const RELAY_DATE: MessageCodeWire = MessageCodeWire::DateFormat {
+    field: RefusalFieldWire::ClientRelayedOn,
+};
+const CHECKED_DATE: MessageCodeWire = MessageCodeWire::DateFormat {
+    field: RefusalFieldWire::ClientCheckedOn,
+};
+const RELAYED_AFTER: MessageCodeWire = MessageCodeWire::ClientRelayedInFuture;
+const CHECKED_AFTER: MessageCodeWire = MessageCodeWire::ClientCheckedInFuture;
+const ALREADY_ANSWERED: MessageCodeWire = MessageCodeWire::QuestionAnswered;
+const NOT_RELAYED: MessageCodeWire = MessageCodeWire::QuestionNotRelayed;
+const NO_SUCH_RELAY: MessageCodeWire = MessageCodeWire::NoSuchRelay;
+const NO_RESPONSE_TWICE: MessageCodeWire = MessageCodeWire::NoResponseRecorded;
+const CHECKED_BEFORE: MessageCodeWire = MessageCodeWire::ClientCheckedBeforeRelay;
+const REASON_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientNoResponseReason,
+};
+const REASON_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientNoResponseReason,
+};
+const REASON_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ClientNoResponseReason,
+    limit: 1000,
+};
 const FORMER: &str = "a former member";
 
 const QUESTION: &str = "Does the pilot need the finance team's sign-off?";
@@ -122,8 +133,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {

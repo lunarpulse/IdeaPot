@@ -100,7 +100,9 @@ mod tests {
             "unavailable"
         );
         assert_eq!(
-            outcome::<()>(&Err(WorkbenchError::Invalid("x".into()))),
+            outcome::<()>(&Err(WorkbenchError::Invalid(
+                ideapot_wire::MessageCodeWire::InvalidRequest
+            ))),
             "invalid"
         );
     }

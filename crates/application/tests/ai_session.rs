@@ -23,6 +23,7 @@ use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
     Uuid,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{stages_of, JobKindWire, ProgressStageWire};
 use parking_lot::Mutex;
 struct ReadFixture {
@@ -4948,7 +4949,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
             turn_ids: vec![turn],
             ..progress_summary(94)
         },
-        AiSessionCommandError::Invalid("Evidence changed — regenerate before use".into()),
+        AiSessionCommandError::Invalid(MessageCodeWire::EvidenceChanged),
     )
     .await;
     assert_eq!(model.calls.load(Ordering::SeqCst), 1, "only the question");

@@ -9,6 +9,8 @@
 //! plain, base64, hex and percent form) reaches no event, content, receipt,
 //! response, error, log or span.
 
+use ideapot_wire::ConnectorIssueWire;
+use ideapot_wire::MessageCodeWire;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -38,10 +40,9 @@ use ideapot_application::{
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::connector::{
-    online_refetch_failed, ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire,
-    ImportOnlineOutcomeWire, OnlineExpectationWire, OnlineMaterialPreviewRequestWire,
-    OnlineMaterialPreviewWire, OnlineMaterialReceiptWire, OnlineMaterialRegisterWire,
-    ONLINE_ADDRESS_NOT_ALLOWED,
+    ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire, ImportOnlineOutcomeWire,
+    OnlineExpectationWire, OnlineMaterialPreviewRequestWire, OnlineMaterialPreviewWire,
+    OnlineMaterialReceiptWire, OnlineMaterialRegisterWire,
 };
 use parking_lot::Mutex;
 use tokio::sync::Barrier;
@@ -107,8 +108,8 @@ fn fetched(address: &str, bytes: &[u8], etag: Option<&str>) -> WebFetchOutcome {
     })
 }
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn reason(preview: &OnlineMaterialPreviewWire) -> &str {
@@ -576,7 +577,9 @@ async fn an_unusable_secret_file_is_credentials_missing_and_no_request_is_sent()
                 w.request("fake-auth-docs", AUTH_DOC, World::fetched_expectation())
             )
             .await,
-            Err(invalid(&online_refetch_failed(CREDENTIALS_MISSING))),
+            Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+                issue: ConnectorIssueWire::CredentialsMissing
+            })),
             "{problem:?}"
         );
         assert_eq!((w.events(), w.batches().len()), (events, batches));
@@ -672,7 +675,9 @@ async fn a_revoked_secret_is_denied_after_one_reread_and_is_not_retried() {
             w.request("fake-auth-docs", AUTH_DOC, World::fetched_expectation())
         )
         .await,
-        Err(invalid(&online_refetch_failed(ACCESS_DENIED)))
+        Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+            issue: ConnectorIssueWire::AccessDenied
+        }))
     );
     assert_eq!(w.events(), events);
     assert_secret_absent(&[&a, &b], &w.stored());
@@ -1006,7 +1011,7 @@ async fn no_secret_is_read_and_no_request_sent_before_authorization_replay_polic
     assert_eq!(
         w.preview(OWNER, "fake-auth-docs", "http://evil.test/x")
             .await,
-        Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::OnlineAddressNotAllowed))
     );
     assert_eq!(none(&w), (0, 0));
     // The first fetch is granted; the member's window is then full, so the
@@ -1146,7 +1151,9 @@ async fn a_response_that_echoes_the_secret_is_invalid_and_stores_nothing() {
             w.request("fake-auth-docs", AUTH_DOC, World::fetched_expectation())
         )
         .await,
-        Err(invalid(&online_refetch_failed(INVALID_RESPONSE)))
+        Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+            issue: ConnectorIssueWire::InvalidResponse
+        }))
     );
     assert_eq!(w.events(), events);
     // ETag and final-address echo.
@@ -1592,7 +1599,7 @@ async fn an_address_that_carries_the_credential_is_refused_before_any_request() 
         let address = format!("http://auth-docs.connector-fake.test:8090/docs/{form}");
         assert_eq!(
             w.preview(OWNER, "fake-auth-docs", &address).await,
-            Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED)),
+            Err(invalid(MessageCodeWire::OnlineAddressNotAllowed)),
             "{form}"
         );
         assert_eq!(
@@ -1605,7 +1612,7 @@ async fn an_address_that_carries_the_credential_is_refused_before_any_request() 
                 )
             )
             .await,
-            Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED)),
+            Err(invalid(MessageCodeWire::OnlineAddressNotAllowed)),
             "{form}"
         );
     }

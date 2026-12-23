@@ -45,6 +45,9 @@ fn human(n: u128) -> Principal {
     }
 }
 
+/// The store, topic, member and new reason of one relate command.
+type Relate = (Arc<MemoryCommitPort>, Uuid, u128, String);
+
 /// Answers a suggestion call with the configured order; counts the provider
 /// calls of that purpose and keeps what each one was sent.
 struct Model {
@@ -52,6 +55,9 @@ struct Model {
     fail: AtomicBool,
     suggestion_calls: AtomicUsize,
     sent: Mutex<Vec<ModelRequest>>,
+    /// Runs once while a suggestion call is in flight: relates `member` again
+    /// with a new reason on `topic`.
+    during: Mutex<Option<Relate>>,
 }
 
 impl Model {
@@ -61,6 +67,7 @@ impl Model {
             fail: AtomicBool::new(false),
             suggestion_calls: AtomicUsize::new(0),
             sent: Mutex::new(Vec::new()),
+            during: Mutex::new(None),
         }
     }
 
@@ -76,6 +83,34 @@ impl ModelPort for Model {
         if suggestion {
             self.suggestion_calls.fetch_add(1, Ordering::SeqCst);
             self.sent.lock().push(request);
+            let during = self.during.lock().take();
+            if let Some((store, topic, member, reason)) = during {
+                // A member already related is removed, admitted and related
+                // again for the new reason.
+                let ids = FakeId::new(7000, 7000);
+                let clock = FakeClock::new(5_000);
+                for (command, action) in [
+                    (0xAA00, MembershipAction::Remove),
+                    (0xAA01, MembershipAction::Admit),
+                    (0xAA02, MembershipAction::Relate { reason }),
+                ] {
+                    handle_membership(
+                        store.as_ref(),
+                        store.clone(),
+                        &ids,
+                        &clock,
+                        &human(OWNER),
+                        MembershipRequest {
+                            command_id: id(command),
+                            topic_id: topic,
+                            member_id: id(member),
+                            action,
+                        },
+                    )
+                    .await
+                    .expect("relate again during the call");
+                }
+            }
             if self.fail.load(Ordering::SeqCst) {
                 return Err(ModelError::Unavailable);
             }
@@ -115,6 +150,7 @@ struct World {
     ids: FakeId,
     clock: FakeClock,
     session: Uuid,
+    topic: Uuid,
     commands: AtomicU64,
 }
 
@@ -158,6 +194,7 @@ impl World {
             ids: FakeId::new(1000, 1000),
             clock: FakeClock::new(1_000),
             session: Uuid::nil(),
+            topic: Uuid::nil(),
             commands: 0.into(),
         };
         let topic = handle_open_topic(
@@ -174,6 +211,7 @@ impl World {
         .await
         .expect("open topic")
         .topic_id;
+        world.topic = topic;
         for member in [EXPERT, COLLEAGUE, BYSTANDER] {
             world.member(topic, member, MembershipAction::Admit).await;
         }
@@ -363,11 +401,39 @@ async fn the_order_and_reasons_come_back_and_ids_outside_the_candidates_are_drop
         id(BYSTANDER).to_string(),
         "Asked the question".to_owned(),
         "EARLIER-PRIVATE-SENTINEL".to_owned(),
+        "CANDIDATE-PRIVATE-SENTINEL".to_owned(),
     ] {
         assert!(!data.contains(&hidden), "{hidden}");
         assert!(!sent[0].instructions.contains(&hidden), "{hidden}");
     }
     assert_eq!(sent[0].purpose, EXPERT_SUGGESTION_PURPOSE);
+    let shown = format!("{:?}", suggestion.suggestions);
+    assert!(!shown.contains("CANDIDATE-PRIVATE-SENTINEL"));
+}
+
+#[tokio::test]
+async fn a_candidate_related_again_for_another_reason_during_the_call_is_dropped() {
+    let w = World::new(4, true).await;
+    let model = Model::new(ranked(&[
+        (EXPERT, "Reviews the pilot evidence"),
+        (COLLEAGUE, "Ran the survey"),
+    ]));
+    *model.during.lock() = Some((
+        w.store.clone(),
+        w.topic,
+        EXPERT,
+        "Now reviews something else".into(),
+    ));
+    let suggestion = w.suggest(&model, "Who knows?").await.unwrap();
+    assert_eq!(
+        suggestion
+            .suggestions
+            .iter()
+            .map(|s| s.member_id)
+            .collect::<Vec<_>>(),
+        vec![id(COLLEAGUE)]
+    );
+    assert_eq!(model.calls(), 1);
 }
 
 #[tokio::test]

@@ -3,6 +3,9 @@
 //! reads alike, and that premise DTOs carry no identifier but claim ids.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -26,11 +29,13 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     workbench::{read_topic_workbench, submit_workbench},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::*,
     workbench::{WorkbenchActionWire, WorkbenchCommandWire, WorkbenchResultWire},
 };
 use std::{collections::BTreeSet, sync::Arc};
+use support::refusal::refusal;
 
 const P: &str = "Most decisions are written down";
 const Q: &str = "Teams keep meeting notes";
@@ -261,7 +266,7 @@ async fn premise_links_are_read_alike_with_candidates_only_for_related_members()
     assert!(!observed_json.contains(P));
 
     // A non-member reads and proposes exactly like a missing topic, with no write.
-    let not_found = dioxus::prelude::ServerFnError::new("not found").to_string();
+    let not_found = refusal(MessageCodeWire::NotFound);
     let version = view(owner, topic).await.topic_version;
     let before = store.event_count();
     for target in [topic, Uuid::now_v7()] {
@@ -286,8 +291,7 @@ async fn premise_links_are_read_alike_with_candidates_only_for_related_members()
     assert_eq!(store.event_count(), before);
 
     // Another topic's claim reads exactly like a claim that does not exist.
-    let invalid = dioxus::prelude::ServerFnError::new("Choose premises from this topic's claims.")
-        .to_string();
+    let invalid = refusal(MessageCodeWire::PremiseNotInTopic);
     for premise in [foreign, Uuid::now_v7()] {
         assert_eq!(
             agreement(owner, topic, propose(version, vec![premise]))

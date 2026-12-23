@@ -50,9 +50,11 @@ async fn result_relay_inner(
     principal: &Principal,
     request: RecordResultReviewRelayRequest,
 ) -> Result<(ResultReviewRelayReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     if request.relayed_on_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
-        return Err(WorkbenchError::Invalid(RESULT_DATE_FORMAT.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::DateFormat {
+            field: RefusalFieldWire::ClientRelayedOn,
+        }));
     }
     let unpreviewed_reconsideration = matches!(
         request.standing,
@@ -62,7 +64,7 @@ async fn result_relay_inner(
         }
     );
     if request.official_version == 0 || unpreviewed_reconsideration {
-        return Err(WorkbenchError::Invalid(PREVIEW_FIRST.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::PreviewFirst));
     }
     let topic_id = request.topic_id;
     let key = topic_command_key(
@@ -193,13 +195,19 @@ async fn review_inner(
     principal: &Principal,
     request: RecordClientReviewRequest,
 ) -> Result<(ClientReviewReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, RefusalFieldWire::ClientQuote)?;
+    let speaker = raw_line(
+        &request.speaker,
+        SPEAKER_MAX,
+        RefusalFieldWire::ClientSpeaker,
+    )?;
     let outcome = checked_outcome(request.outcome, request.conditions.as_deref())?;
     let replaces = checked_replaces(request.replaces.as_ref())?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
-        return Err(WorkbenchError::Invalid(REVIEW_DATE_FORMAT.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::DateFormat {
+            field: RefusalFieldWire::ClientSaidOn,
+        }));
     }
     if request.result_relay == 0 {
         return Err(relay_error(ClientRelayError::NoSuchResultRelay));

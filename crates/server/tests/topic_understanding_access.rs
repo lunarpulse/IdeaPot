@@ -2,6 +2,9 @@
 //! Request-scoped S-07 identities, serialized privacy, and reflected-read delivery.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     handle_membership, handle_open_topic,
@@ -27,11 +30,13 @@ use ideapot_web::{
         read_topic_understanding, read_topic_understanding_reflected, submit_understanding,
     },
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{understanding::*, workbench::WorkbenchResultWire, ReflectedReadWire};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use support::refusal::refusal;
 use tokio::sync::Notify;
 
 struct PausedContent {
@@ -502,10 +507,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
         )
         .await
         .expect_err("invalid cursor rejected");
-        assert_eq!(
-            error.to_string(),
-            dioxus::prelude::ServerFnError::new("request failed").to_string()
-        );
+        assert_eq!(error.to_string(), refusal(MessageCodeWire::Unavailable));
         assert!(!error.to_string().contains("SECRET_"));
     }
 
@@ -517,10 +519,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
     .await
     .expect_err("missing topic")
     .to_string();
-    assert_eq!(
-        not_found,
-        dioxus::prelude::ServerFnError::new("not found").to_string()
-    );
+    assert_eq!(not_found, refusal(MessageCodeWire::NotFound));
     for topic_id in [
         topic.to_string(),
         missing.to_string(),
@@ -708,10 +707,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
             .expect_err("same ID different request");
         assert_eq!(
             conflict.to_string(),
-            dioxus::prelude::ServerFnError::new(
-                "Context changed since you loaded it; reload to compare"
-            )
-            .to_string()
+            refusal(MessageCodeWire::ContextChanged)
         );
         assert_eq!(store.event_count(), before + 2);
     }
@@ -723,10 +719,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
         let conflict = submit(owner, topic, action).await.expect_err("stale draft");
         assert_eq!(
             conflict.to_string(),
-            dioxus::prelude::ServerFnError::new(
-                "Context changed since you loaded it; reload to compare"
-            )
-            .to_string()
+            refusal(MessageCodeWire::ContextChanged)
         );
         assert_eq!(store.event_count(), before);
     }
@@ -755,7 +748,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
             .expect_err("lost acknowledgement");
     assert_eq!(
         unavailable.to_string(),
-        dioxus::prelude::ServerFnError::new("Topic workbench unavailable").to_string()
+        refusal(MessageCodeWire::Unavailable)
     );
     assert_eq!(
         store.event_count(),
@@ -818,10 +811,7 @@ async fn understanding_delivery_preserves_serialized_privacy_identity_pending_re
     .expect_err("discard a mixed-version DTO");
     assert_eq!(
         conflict.to_string(),
-        dioxus::prelude::ServerFnError::new(
-            "Context changed since you loaded it; reload to compare",
-        )
-        .to_string(),
+        refusal(MessageCodeWire::ContextChanged),
     );
 
     // Initial authorization is insufficient if a content read overlaps revocation.

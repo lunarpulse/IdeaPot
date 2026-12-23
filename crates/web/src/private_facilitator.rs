@@ -1452,11 +1452,7 @@ mod tests {
         // Its answer lost, asking again with the session read is the same
         // command (no second question).
         let generation = asked.generation;
-        let lost = ServerFnError::ServerError {
-            message: "unavailable".into(),
-            code: 500,
-            details: None,
-        };
+        let lost = crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable);
         let settled = asked.settle(generation, Err(lost)).expect("settled");
         assert_eq!(settled.0, Err(FormStatus::Unknown));
         assert!(asked.retry.unknown);

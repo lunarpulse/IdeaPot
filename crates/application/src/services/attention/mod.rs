@@ -67,26 +67,28 @@ pub enum AttentionError {
     Denied,
     Conflict,
     Storage,
-    Invalid(String),
+    /// A definite refusal of the request, as the closed code the screen words.
+    Invalid(ideapot_wire::MessageCodeWire),
 }
 
 impl AttentionError {
-    /// The message a server function sends to the browser.
-    pub fn wire_message(&self) -> String {
+    /// The closed code a server function sends to the browser.
+    pub fn code(&self) -> ideapot_wire::MessageCodeWire {
+        use ideapot_wire::MessageCodeWire;
         match self {
-            Self::Unauthenticated => "unauthenticated".into(),
-            Self::NotFound => "not found".into(),
-            Self::Denied => "denied".into(),
-            Self::Conflict => "conflict".into(),
-            Self::Storage => "unavailable".into(),
-            Self::Invalid(message) => message.clone(),
+            Self::Unauthenticated => MessageCodeWire::Unauthenticated,
+            Self::NotFound => MessageCodeWire::NotFound,
+            Self::Denied => MessageCodeWire::Denied,
+            Self::Conflict => MessageCodeWire::RequestConflict,
+            Self::Storage => MessageCodeWire::Unavailable,
+            Self::Invalid(code) => *code,
         }
     }
 }
 
 impl core::fmt::Display for AttentionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(&self.wire_message())
+        f.write_str(&ideapot_wire::refusal_token(self.code()))
     }
 }
 impl std::error::Error for AttentionError {}

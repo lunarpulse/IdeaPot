@@ -37,12 +37,14 @@ use std::future::Future;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::delivery::*;
+use ideapot_wire::MessageCodeWire;
 
 use crate::artifacts::handoff::attempt::{HandoffCommands, ReadState, Settled};
 use crate::artifacts::handoff::export::ExportState;
 use crate::artifacts::handoff::records::{day_utc, DeliveryState};
-use crate::artifacts::handoff::redelivery::{prepare, redelivery_message, Redelivery};
+use crate::artifacts::handoff::redelivery::{is_redelivery_refusal, prepare, Redelivery};
 use crate::artifacts::handoff::{relevant, HANDOFF_KINDS};
+use crate::refusal::{rejection_of, Rejection};
 
 use crate::form::{FormStatus, Issue, Issues, Landing, OnDemand};
 use crate::i18n::Msg;
@@ -284,84 +286,62 @@ impl MemberEdits {
 // ── The rules: the server's limits and wording ─────────────────────────────
 
 /// Control characters in what was typed (before trimming), then the trimmed
-/// text's emptiness and its length in characters.
-fn check_text(
-    raw: &str,
-    multiline: bool,
-    max_chars: usize,
-    wording: [&'static str; 3],
-) -> Result<(), &'static str> {
+/// text's emptiness and its length in characters; `wording` is the sentence of
+/// each, in that order.
+fn check_text(raw: &str, multiline: bool, max_chars: usize, wording: [Msg; 3]) -> Result<(), Msg> {
+    let [required, control, too_long] = wording;
     if ideapot_wire::client_text_has_controls(raw, multiline) {
-        return Err(wording[1]);
+        return Err(control);
     }
     let text = raw.trim();
     if text.is_empty() {
-        return Err(wording[0]);
+        return Err(required);
     }
     if text.chars().count() > max_chars {
-        return Err(wording[2]);
+        return Err(too_long);
     }
     Ok(())
 }
 
-pub(crate) fn check_target(raw: &str) -> Result<(), &'static str> {
+pub(crate) fn check_target(raw: &str) -> Result<(), Msg> {
     check_text(
         raw,
         false,
         HANDOFF_MAX_TARGET_CHARS,
-        HANDOFF_TARGET_MESSAGES,
+        [
+            Msg::HandoffTargetRequired,
+            Msg::HandoffTargetOneLine,
+            Msg::HandoffTargetTooLong,
+        ],
     )
 }
 
-pub(crate) fn check_purpose(raw: &str) -> Result<(), &'static str> {
+pub(crate) fn check_purpose(raw: &str) -> Result<(), Msg> {
     check_text(
         raw,
         true,
         HANDOFF_MAX_PURPOSE_CHARS,
-        HANDOFF_PURPOSE_MESSAGES,
+        [
+            Msg::HandoffPurposeRequired,
+            Msg::HandoffPurposeControl,
+            Msg::HandoffPurposeTooLong,
+        ],
     )
 }
 
-pub(crate) fn check_items(items: &[HandoffSelectionWire]) -> Result<(), &'static str> {
+pub(crate) fn check_items(items: &[HandoffSelectionWire]) -> Result<(), Msg> {
     if items.is_empty() {
-        return Err(HANDOFF_NO_ITEMS);
+        return Err(Msg::HandoffNoItems);
     }
     if items.len() > HANDOFF_MAX_ITEMS {
-        return Err(HANDOFF_TOO_MANY_ITEMS);
+        return Err(Msg::HandoffTooManyItems);
     }
     let mut keys: Vec<ItemKey> = items.iter().map(|chosen| item_key(&chosen.item)).collect();
     keys.sort();
     if keys.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(HANDOFF_DUPLICATE_ITEM);
+        return Err(Msg::HandoffDuplicateItem);
     }
     Ok(())
-}
-
-/// The catalog's words of a rule the browser checks as the server does (the
-/// wire's sentence is its English); any other sentence stays the server's.
-pub(crate) fn rule_message(text: &'static str) -> Msg {
-    let rules = [
-        (HANDOFF_TARGET_MESSAGES[0], Msg::HandoffTargetRequired),
-        (HANDOFF_TARGET_MESSAGES[1], Msg::HandoffTargetOneLine),
-        (HANDOFF_TARGET_MESSAGES[2], Msg::HandoffTargetTooLong),
-        (HANDOFF_PURPOSE_MESSAGES[0], Msg::HandoffPurposeRequired),
-        (HANDOFF_PURPOSE_MESSAGES[1], Msg::HandoffPurposeControl),
-        (HANDOFF_PURPOSE_MESSAGES[2], Msg::HandoffPurposeTooLong),
-        (HANDOFF_NO_ITEMS, Msg::HandoffNoItems),
-        (HANDOFF_TOO_MANY_ITEMS, Msg::HandoffTooManyItems),
-        (HANDOFF_DUPLICATE_ITEM, Msg::HandoffDuplicateItem),
-        (HANDOFF_ENTER_DELIVERY_DATE, Msg::DeliveryDateRequired),
-        (HANDOFF_DELIVERED_IN_FUTURE, Msg::DeliveredInFuture),
-        (HANDOFF_DELIVERED_BEFORE_EXPORT, Msg::DeliveredBeforeExport),
-        (HANDOFF_CONFIRM_FILE, Msg::DeliveryConfirmFile),
-    ];
-    rules
-        .into_iter()
-        .find(|(rule, _)| *rule == text)
-        .map_or_else(
-            || Msg::ServerSentence(text.to_owned()),
-            |(_, message)| message,
-        )
 }
 
 /// A field of the choice form, in screen order.
@@ -382,7 +362,7 @@ impl HandoffField {
         }
     }
 
-    /// The field a `SERVER_FIELD_ERRORS` key names, if it is one of these.
+    /// The field a `workbench::field_key` key names, if it is one of these.
     fn of_server(name: &str) -> Option<Self> {
         match name {
             crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD => Some(HandoffField::Target),
@@ -402,22 +382,22 @@ pub(crate) fn preview_issues(
     items: &[HandoffSelectionWire],
 ) -> Issues<HandoffField> {
     let mut found = Vec::new();
-    if let Err(text) = check_target(target) {
+    if let Err(message) = check_target(target) {
         found.push(Issue {
             field: HandoffField::Target,
-            message: rule_message(text),
+            message,
         });
     }
-    if let Err(text) = check_purpose(purpose) {
+    if let Err(message) = check_purpose(purpose) {
         found.push(Issue {
             field: HandoffField::Purpose,
-            message: rule_message(text),
+            message,
         });
     }
-    if let Err(text) = check_items(items) {
+    if let Err(message) = check_items(items) {
         found.push(Issue {
             field: HandoffField::Items,
-            message: rule_message(text),
+            message,
         });
     }
     Issues::new(found)
@@ -448,7 +428,7 @@ impl DeliveryField {
         }
     }
 
-    /// The field a `SERVER_FIELD_ERRORS` key names, if it is one of these.
+    /// The field a `workbench::field_key` key names, if it is one of these.
     fn of_server(name: &str) -> Option<Self> {
         match name {
             crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD => Some(DeliveryField::Date),
@@ -461,9 +441,9 @@ impl DeliveryField {
 }
 
 /// The field a server's refusal of a delivery statement is shown on, if its
-/// sentence names one.
-pub(crate) fn delivery_refusal_field(text: &str) -> Option<DeliveryField> {
-    server_field_name(text, |name| DeliveryField::of_server(name).is_some())
+/// code names one.
+pub(crate) fn delivery_refusal_field(refusal: Rejection) -> Option<DeliveryField> {
+    server_field_name(refusal, |name| DeliveryField::of_server(name).is_some())
         .and_then(DeliveryField::of_server)
 }
 
@@ -486,25 +466,25 @@ pub(crate) fn delivery_issues(
 ) -> Issues<DeliveryField> {
     let mut found = Vec::new();
     let date_rule = match delivery_day(date) {
-        None => Some(HANDOFF_ENTER_DELIVERY_DATE),
+        None => Some(Msg::DeliveryDateRequired),
         Some(day) if date_micros(today).is_some_and(|today| day > today) => {
-            Some(HANDOFF_DELIVERED_IN_FUTURE)
+            Some(Msg::DeliveredInFuture)
         }
         Some(day) if day < exported_at_micros.div_euclid(MICROS_PER_DAY) * MICROS_PER_DAY => {
-            Some(HANDOFF_DELIVERED_BEFORE_EXPORT)
+            Some(Msg::DeliveredBeforeExport)
         }
         Some(_) => None,
     };
-    if let Some(text) = date_rule {
+    if let Some(message) = date_rule {
         found.push(Issue {
             field: DeliveryField::Date,
-            message: rule_message(text),
+            message,
         });
     }
     if !acknowledged {
         found.push(Issue {
             field: DeliveryField::Confirm,
-            message: rule_message(HANDOFF_CONFIRM_FILE),
+            message: Msg::DeliveryConfirmFile,
         });
     }
     Issues::new(found)
@@ -584,28 +564,29 @@ pub(crate) enum PreviewFailure {
     Lost,
     Conflict,
     Failed,
-    Refused { field: HandoffField, text: String },
-    Redelivery(String),
+    Refused {
+        field: HandoffField,
+        refusal: Rejection,
+    },
+    Redelivery(Rejection),
 }
 
 pub(crate) fn preview_failure(error: &ServerFnError) -> PreviewFailure {
-    let ServerFnError::ServerError { message, .. } = error else {
+    if !matches!(error, ServerFnError::ServerError { .. }) {
         return PreviewFailure::Failed;
-    };
-    if message == crate::machine_text::NOT_FOUND {
-        return PreviewFailure::Lost;
     }
-    if message == crate::machine_text::CONFLICT {
-        return PreviewFailure::Conflict;
+    let refusal = rejection_of(error);
+    match refusal.code() {
+        Some(MessageCodeWire::NotFound) => return PreviewFailure::Lost,
+        Some(MessageCodeWire::ContextChanged) => return PreviewFailure::Conflict,
+        Some(code) if is_redelivery_refusal(code) => return PreviewFailure::Redelivery(refusal),
+        _ => {}
     }
-    if let Some(text) = redelivery_message(message) {
-        return PreviewFailure::Redelivery(text);
-    }
-    server_field_name(message, |name| HandoffField::of_server(name).is_some())
+    server_field_name(refusal, |name| HandoffField::of_server(name).is_some())
         .and_then(HandoffField::of_server)
         .map_or(PreviewFailure::Failed, |field| PreviewFailure::Refused {
             field,
-            text: message.clone(),
+            refusal,
         })
 }
 
@@ -758,7 +739,6 @@ where
     let delivery_state = use_signal(move || DeliveryState {
         attempt: restored.delivery,
         refusal: None,
-        told: None,
     });
     let send_preview = use_callback(move |(state, request, mine, under): PreviewSend| {
         spawn(async move {
@@ -1046,7 +1026,7 @@ impl HandoffState {
             let mut issues = self.issues;
             issues
                 .write()
-                .retain(|issue| !matches!(issue.message, Msg::ServerSentence(_)));
+                .retain(|issue| !matches!(issue.message, Msg::Refused(_)));
         }
     }
 
@@ -1130,15 +1110,15 @@ impl HandoffState {
                 PreviewFailure::Failed => {
                     status.set(Some(ChoiceStatus::Said(Msg::PreviewFailed)));
                 }
-                PreviewFailure::Refused { field, text } => {
+                PreviewFailure::Refused { field, refusal } => {
                     issues.set(Issues::new(vec![Issue {
                         field,
-                        message: Msg::ServerSentence(text.clone()),
+                        message: Msg::Refused(refusal),
                     }]));
-                    status.set(Some(ChoiceStatus::Form(FormStatus::Rejected(text))));
+                    status.set(Some(ChoiceStatus::Form(FormStatus::Rejected(refusal))));
                 }
-                PreviewFailure::Redelivery(text) => {
-                    status.set(Some(ChoiceStatus::Form(FormStatus::Rejected(text))));
+                PreviewFailure::Redelivery(refusal) => {
+                    status.set(Some(ChoiceStatus::Form(FormStatus::Rejected(refusal))));
                 }
             },
         }
@@ -1335,12 +1315,12 @@ impl HandoffState {
             return;
         }
         let field = match self.delivery.peek().refusal_for(export) {
-            Some(Msg::ServerSentence(text)) => delivery_refusal_field(&text).map(|field| {
+            Some(Msg::Refused(refusal)) => delivery_refusal_field(refusal).map(|field| {
                 (
                     field,
                     Issue {
                         field,
-                        message: Msg::ServerSentence(text),
+                        message: Msg::Refused(refusal),
                     },
                 )
             }),

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import type { Request } from "@playwright/test";
+import type { Locator, Request } from "@playwright/test";
 import { expectSharingSelection, getPolicy } from "./sharing-policy";
 import { commit, contextHeader, contextSummary, disclosure, form, freshness, goToArea, materialAction, openDisclosure, openEvidence, openPrivatePanel, openPrivateTools, openTopic, privatePanel, recordAnchor, recordTail, reloadWorkbench, signIn, summaryOf } from "./support";
 
@@ -479,6 +479,10 @@ test("S-02 preserves evidence boundaries, conditional judgments, reviews, and ex
   }
 });
 
+/** One line of a profile's current values: the section's own paragraphs, never the change history's copies of the same text. */
+const currentProfile = (profile: Locator, text: string) =>
+  profile.locator(":scope > p").filter({ hasText: new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) });
+
 test("S-02 shares requirements, constraints, desired outputs and the product owner as versioned context; only the owner reassigns, only to a member", async ({ browser }) => {
   const directory = mkdtempSync(join(tmpdir(), "ideapot-profile-"));
   const unique = randomUUID();
@@ -499,8 +503,8 @@ test("S-02 shares requirements, constraints, desired outputs and the product own
     await openEvidence(owner, topic);
     const ownerProfile = owner.getByRole("region", { name: "Topic profile", exact: true });
     // Nothing is stated yet; the topic's creator is the first product owner.
-    await expect(ownerProfile.getByText("Requirements: Not stated", { exact: true })).toBeVisible();
-    await expect(ownerProfile.getByText("Product owner: tracer_owner", { exact: true })).toBeVisible();
+    await expect(currentProfile(ownerProfile, "Requirements: Not stated")).toBeVisible();
+    await expect(currentProfile(ownerProfile, "Product owner: tracer_owner")).toBeVisible();
 
     // All four values are changed with a reason; naming someone who is not a member is refused where the name is typed.
     const requirements = `Ship the pilot by March ${unique}`;
@@ -515,23 +519,23 @@ test("S-02 shares requirements, constraints, desired outputs and the product own
     await revision.getByRole("button", { name: "Revise profile", exact: true }).click();
     await expect(revision.getByLabel("Product owner", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(revision.getByLabel("Product owner", { exact: true })).toHaveAccessibleDescription("The product owner must be a current topic member");
-    await expect(ownerProfile.getByText("Requirements: Not stated", { exact: true })).toBeVisible();
+    await expect(currentProfile(ownerProfile, "Requirements: Not stated")).toBeVisible();
     await revision.getByLabel("Product owner", { exact: true }).fill("tracer_owner");
     await commit(owner, revision, "Revise profile");
-    await expect(ownerProfile.getByText(`Requirements: ${requirements}`, { exact: true })).toBeVisible();
-    await expect(ownerProfile.getByText(`Constraints: ${constraints}`, { exact: true })).toBeVisible();
-    await expect(ownerProfile.getByText(`Desired outputs: ${outputs}`, { exact: true })).toBeVisible();
-    await expect(ownerProfile.getByText("Product owner: tracer_owner", { exact: true })).toBeVisible();
-    await expect(ownerProfile.getByText("Profile v1", { exact: true })).toBeVisible();
+    await expect(currentProfile(ownerProfile, `Requirements: ${requirements}`)).toBeVisible();
+    await expect(currentProfile(ownerProfile, `Constraints: ${constraints}`)).toBeVisible();
+    await expect(currentProfile(ownerProfile, `Desired outputs: ${outputs}`)).toBeVisible();
+    await expect(currentProfile(ownerProfile, "Product owner: tracer_owner")).toBeVisible();
+    await expect(currentProfile(ownerProfile, "Profile v1")).toBeVisible();
 
     // Another member reads the new values and the change record.
     await signIn(member, "tracer_observer", memberPassword, { defaultTimeout: null });
     await openEvidence(member, topic);
     const memberProfile = member.getByRole("region", { name: "Topic profile", exact: true });
-    await expect(memberProfile.getByText(`Requirements: ${requirements}`, { exact: true })).toBeVisible();
-    await expect(memberProfile.getByText(`Constraints: ${constraints}`, { exact: true })).toBeVisible();
-    await expect(memberProfile.getByText(`Desired outputs: ${outputs}`, { exact: true })).toBeVisible();
-    await expect(memberProfile.getByText("Product owner: tracer_owner", { exact: true })).toBeVisible();
+    await expect(currentProfile(memberProfile, `Requirements: ${requirements}`)).toBeVisible();
+    await expect(currentProfile(memberProfile, `Constraints: ${constraints}`)).toBeVisible();
+    await expect(currentProfile(memberProfile, `Desired outputs: ${outputs}`)).toBeVisible();
+    await expect(currentProfile(memberProfile, "Product owner: tracer_owner")).toBeVisible();
     const memberHistory = await openDisclosure(memberProfile, "Change history");
     await expect(memberHistory.getByRole("listitem")).toHaveCount(1);
     await expect(memberHistory.getByText("Reason: Kick-off decisions", { exact: true })).toBeVisible();
@@ -544,7 +548,7 @@ test("S-02 shares requirements, constraints, desired outputs and the product own
     await takeOver.getByRole("button", { name: "Revise profile", exact: true }).click();
     await expect(takeOver.getByLabel("Product owner", { exact: true })).toHaveAttribute("aria-invalid", "true");
     await expect(takeOver.getByLabel("Product owner", { exact: true })).toHaveAccessibleDescription("Only the current product owner can reassign the product owner");
-    await expect(memberProfile.getByText("Product owner: tracer_owner", { exact: true })).toBeVisible();
+    await expect(currentProfile(memberProfile, "Product owner: tracer_owner")).toBeVisible();
 
     // The same member may change the texts; the owner stays.
     await openEvidence(member, topic);
@@ -552,26 +556,26 @@ test("S-02 shares requirements, constraints, desired outputs and the product own
     await edit.getByLabel("Constraints", { exact: true }).fill(`Budget capped ${unique}`);
     await edit.getByLabel("Change reason", { exact: true }).fill("Finance input");
     await commit(member, edit, "Revise profile");
-    await expect(memberProfile.getByText(`Constraints: Budget capped ${unique}`, { exact: true })).toBeVisible();
-    await expect(memberProfile.getByText("Product owner: tracer_owner", { exact: true })).toBeVisible();
+    await expect(currentProfile(memberProfile, `Constraints: Budget capped ${unique}`)).toBeVisible();
+    await expect(currentProfile(memberProfile, "Product owner: tracer_owner")).toBeVisible();
 
     // The owner reloads, reads the member's change, and hands the ownership to a member.
     await reloadWorkbench(owner);
-    await expect(ownerProfile.getByText(`Constraints: Budget capped ${unique}`, { exact: true })).toBeVisible();
-    await expect(ownerProfile.getByText("Profile v2", { exact: true })).toBeVisible();
+    await expect(currentProfile(ownerProfile, `Constraints: Budget capped ${unique}`)).toBeVisible();
+    await expect(currentProfile(ownerProfile, "Profile v2")).toBeVisible();
     const handOver = await form(ownerProfile, "Revise profile");
     await handOver.getByLabel("Product owner", { exact: true }).fill("tracer_observer");
     await handOver.getByLabel("Change reason", { exact: true }).fill("Jimin leads the pilot");
     await commit(owner, handOver, "Revise profile");
-    await expect(ownerProfile.getByText("Product owner: tracer_observer", { exact: true })).toBeVisible();
+    await expect(currentProfile(ownerProfile, "Product owner: tracer_observer")).toBeVisible();
     const ownerHistory = await openDisclosure(ownerProfile, "Change history");
     await expect(ownerHistory.getByRole("listitem")).toHaveCount(3);
 
     // Reassignment changes no access: the former owner still reads, and the new owner sees it on reload.
     await reloadWorkbench(member);
-    await expect(memberProfile.getByText("Product owner: tracer_observer", { exact: true })).toBeVisible();
+    await expect(currentProfile(memberProfile, "Product owner: tracer_observer")).toBeVisible();
     await reloadWorkbench(owner);
-    await expect(ownerProfile.getByText("Product owner: tracer_observer", { exact: true })).toBeVisible();
+    await expect(currentProfile(ownerProfile, "Product owner: tracer_observer")).toBeVisible();
   } finally {
     await ownerContext.close(); await memberContext.close();
     rmSync(directory, { recursive: true, force: true });

@@ -6,6 +6,7 @@
 #![cfg(feature = "server")]
 mod support {
     pub mod job;
+    pub mod refusal;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -33,6 +34,7 @@ use ideapot_web::{
     },
     routes::{ask_topic_ai, open_topic_ai_session, request_expert_clarification},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     AttentionCategoryWire, AttentionImportanceWire, AttentionItemWire, AttentionListWire,
     ExpertRequestCreateWire, MarkAttentionReadWire, NotificationDeliveryWire,
@@ -44,6 +46,7 @@ use std::{
     sync::{Arc, LazyLock},
     time::Duration,
 };
+use support::refusal::refusal;
 use tokio::{
     sync::{Mutex, Semaphore},
     time::Instant,
@@ -392,7 +395,10 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
         .await
         .expect_err("anonymous mark"),
     ] {
-        assert!(error.to_string().contains("unauthenticated"), "{error}");
+        assert!(
+            error.to_string() == refusal(MessageCodeWire::Unauthenticated),
+            "{error}"
+        );
     }
 
     // An expert request to `expert`, a claim by the owner that `member`
@@ -655,7 +661,7 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
         .expect_err("missing")
         .to_string();
     assert_eq!(hidden, missing);
-    assert!(hidden.contains("not found"), "{hidden}");
+    assert!(hidden == refusal(MessageCodeWire::NotFound), "{hidden}");
     let scoped = list(expert, Some(topic)).await.expect("scoped");
     assert_eq!(scoped.scope_topic_id, Some(topic));
     assert_eq!(keys(&scoped), keys(&expert_list));
@@ -675,7 +681,7 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
         .await
         .expect_err("a key outside the viewer's list")
         .to_string();
-        assert!(error.contains("not found"), "{error}");
+        assert!(error == refusal(MessageCodeWire::NotFound), "{error}");
     }
     let invalid = with_request_principal(
         Some(actor(member)),
@@ -689,7 +695,10 @@ async fn attention_functions_are_viewer_scoped_and_settings_and_reads_never_chan
     .expect_err("no keys")
     .to_string();
     assert!(
-        invalid.contains("Choose an item to mark as read"),
+        (invalid
+            == refusal(MessageCodeWire::Choose {
+                field: ideapot_wire::RefusalFieldWire::AttentionItem
+            })),
         "{invalid}"
     );
     assert_eq!(store.event_count(), events, "refused marks write nothing");
@@ -808,7 +817,7 @@ async fn a_home_read_past_its_deadline_answers_unavailable() {
         .await
         .expect_err("a failed store")
         .to_string();
-    assert!(failed.contains("unavailable"), "{failed}");
+    assert_eq!(failed, refusal(MessageCodeWire::Unavailable));
 
     // Ends just in time: ready.
     reads.pace([(alone_topic, Pace::Slow(HOME_READ_DEADLINE - second))]);

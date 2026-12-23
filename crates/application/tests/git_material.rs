@@ -6,6 +6,7 @@
 //! refusal making no port call and no write, and the Git half of Import
 //! again. Counts are events, content writes, receipts and stub calls.
 
+use ideapot_wire::{ConnectorIssueWire, MessageCodeWire, RefusalFieldWire};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -24,14 +25,10 @@ use ideapot_application::testkit::{
 use ideapot_application::*;
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::connector::{
-    online_refetch_failed, GitDocumentPreviewRequestWire, GitDocumentPreviewWire,
-    GitDocumentRegisterWire, GitExpectationWire, GitRefKindWire, GitRepositoryWire, GitSourceWire,
-    GitSourcesWire, ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire,
-    ImportOnlineOutcomeWire, OnlineMaterialReceiptWire, GIT_CHOOSE_REPOSITORY, GIT_CHOOSE_SOURCE,
-    GIT_NOT_ALLOWED, GIT_NOT_HUMAN, GIT_PATH_CONTROL, GIT_PATH_EMPTY, GIT_PATH_TOO_LONG,
-    GIT_PREVIEW_FIRST, GIT_REF_COMMIT_INVALID, GIT_REF_CONTROL, GIT_REF_EMPTY,
-    GIT_REF_NAME_INVALID, ONLINE_CHANGED, ONLINE_IMPORT_SCOPE_REVOKED, ONLINE_NOW_FETCHABLE,
-    ONLINE_TITLE_CONTROL, ONLINE_TITLE_EMPTY, ONLINE_TITLE_TOO_LONG,
+    GitDocumentPreviewRequestWire, GitDocumentPreviewWire, GitDocumentRegisterWire,
+    GitExpectationWire, GitRefKindWire, GitRepositoryWire, GitSourceWire, GitSourcesWire,
+    ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire, ImportOnlineOutcomeWire,
+    OnlineMaterialReceiptWire,
 };
 use parking_lot::Mutex;
 
@@ -70,8 +67,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// SHA-256 hex computed here, independent of the application's digest code.
@@ -809,7 +806,7 @@ async fn every_bypass_is_the_one_refusal_with_no_read_no_credential_and_no_write
         .unwrap_err();
         assert_eq!(
             shown,
-            invalid(GIT_NOT_ALLOWED),
+            invalid(MessageCodeWire::GitNotAllowed),
             "preview {connection} {repository} {path:?}"
         );
         for expectation in [GitExpectationWire::Unconfirmed, fetched(1)] {
@@ -826,7 +823,7 @@ async fn every_bypass_is_the_one_refusal_with_no_read_no_credential_and_no_write
                 .unwrap_err();
             assert_eq!(
                 registered,
-                invalid(GIT_NOT_ALLOWED),
+                invalid(MessageCodeWire::GitNotAllowed),
                 "register {connection} {repository} {path:?}"
             );
             assert_eq!(registered, shown);
@@ -878,14 +875,14 @@ async fn a_grant_that_is_gone_or_never_given_is_the_same_refusal() {
             ),
         )
         .await,
-        Err(invalid(GIT_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::GitNotAllowed))
     );
     // A revoked grant refuses what it allowed.
     revoke(&w.store, w.topic, w.handbook_grant).await;
     let events = events.max(w.store.event_count());
     assert_eq!(
         w.preview(human(OWNER), GUIDE).await,
-        Err(invalid(GIT_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::GitNotAllowed))
     );
     assert_eq!(
         w.register(
@@ -893,7 +890,7 @@ async fn a_grant_that_is_gone_or_never_given_is_the_same_refusal() {
             w.request(w.command(), GUIDE, "Title", fetched(1))
         )
         .await,
-        Err(invalid(GIT_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::GitNotAllowed))
     );
     w.assert_untouched(events);
 }
@@ -905,7 +902,7 @@ async fn a_port_refusal_is_the_policy_sentence_and_never_unconfirmed() {
         .script_git(REPO, GUIDE, "branch:main", GitFetchOutcome::Refused);
     assert_eq!(
         w.preview(human(OWNER), GUIDE).await,
-        Err(invalid(GIT_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::GitNotAllowed))
     );
     for expectation in [GitExpectationWire::Unconfirmed, fetched(1)] {
         assert_eq!(
@@ -914,7 +911,7 @@ async fn a_port_refusal_is_the_policy_sentence_and_never_unconfirmed() {
                 w.request(w.command(), GUIDE, "Title", expectation)
             )
             .await,
-            Err(invalid(GIT_NOT_ALLOWED))
+            Err(invalid(MessageCodeWire::GitNotAllowed))
         );
     }
     assert!(w.batches().is_empty());
@@ -996,7 +993,7 @@ async fn nobody_outside_the_topic_triggers_a_read() {
     };
     assert_eq!(
         w.preview(service.clone(), GUIDE).await,
-        Err(invalid(GIT_NOT_HUMAN))
+        Err(invalid(MessageCodeWire::PersonRequired))
     );
     assert_eq!(
         w.register(
@@ -1004,11 +1001,11 @@ async fn nobody_outside_the_topic_triggers_a_read() {
             w.request(w.command(), GUIDE, "Title", fetched(1))
         )
         .await,
-        Err(invalid(GIT_NOT_HUMAN))
+        Err(invalid(MessageCodeWire::PersonRequired))
     );
     assert_eq!(
         git_sources(&w.ports(), &service, w.topic).await,
-        Err(invalid(GIT_NOT_HUMAN))
+        Err(invalid(MessageCodeWire::PersonRequired))
     );
     assert_eq!(w.port_calls(), calls);
     assert_eq!(w.reads(), 0);
@@ -1018,14 +1015,16 @@ async fn nobody_outside_the_topic_triggers_a_read() {
 async fn invalid_inputs_make_no_port_call() {
     let w = World::new().await;
     let long_path = format!("docs/{}", "a".repeat(1020));
-    let cases: Vec<(&str, &str, String, GitRefKindWire, String, &str)> = vec![
+    let cases: Vec<(&str, &str, String, GitRefKindWire, String, MessageCodeWire)> = vec![
         (
             "",
             REPO,
             GUIDE.into(),
             GitRefKindWire::Branch,
             "main".into(),
-            GIT_CHOOSE_SOURCE,
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::GitSource,
+            },
         ),
         (
             "fake-git",
@@ -1033,7 +1032,9 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "main".into(),
-            GIT_CHOOSE_REPOSITORY,
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::GitRepository,
+            },
         ),
         (
             "fake-git",
@@ -1041,7 +1042,9 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "main".into(),
-            GIT_CHOOSE_REPOSITORY,
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::GitRepository,
+            },
         ),
         (
             "fake-git",
@@ -1049,7 +1052,9 @@ async fn invalid_inputs_make_no_port_call() {
             String::new(),
             GitRefKindWire::Branch,
             "main".into(),
-            GIT_PATH_EMPTY,
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::GitPath,
+            },
         ),
         (
             "fake-git",
@@ -1057,7 +1062,9 @@ async fn invalid_inputs_make_no_port_call() {
             "   ".into(),
             GitRefKindWire::Branch,
             "main".into(),
-            GIT_PATH_EMPTY,
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::GitPath,
+            },
         ),
         (
             "fake-git",
@@ -1065,7 +1072,9 @@ async fn invalid_inputs_make_no_port_call() {
             "docs/a\u{7}.md".into(),
             GitRefKindWire::Branch,
             "main".into(),
-            GIT_PATH_CONTROL,
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::GitPath,
+            },
         ),
         (
             "fake-git",
@@ -1073,7 +1082,9 @@ async fn invalid_inputs_make_no_port_call() {
             format!(" {GUIDE}\n"),
             GitRefKindWire::Branch,
             "main".into(),
-            GIT_PATH_CONTROL,
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::GitPath,
+            },
         ),
         (
             "fake-git",
@@ -1081,7 +1092,10 @@ async fn invalid_inputs_make_no_port_call() {
             long_path,
             GitRefKindWire::Branch,
             "main".into(),
-            GIT_PATH_TOO_LONG,
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::GitPath,
+                limit: 1024,
+            },
         ),
         (
             "fake-git",
@@ -1089,7 +1103,9 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             String::new(),
-            GIT_REF_EMPTY,
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::GitRef,
+            },
         ),
         (
             "fake-git",
@@ -1097,7 +1113,9 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Tag,
             "  ".into(),
-            GIT_REF_EMPTY,
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::GitRef,
+            },
         ),
         (
             "fake-git",
@@ -1105,7 +1123,9 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "ma\u{7}in".into(),
-            GIT_REF_CONTROL,
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::GitRef,
+            },
         ),
         (
             "fake-git",
@@ -1113,7 +1133,9 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             " main\n".into(),
-            GIT_REF_CONTROL,
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::GitRef,
+            },
         ),
         (
             "fake-git",
@@ -1121,7 +1143,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "a..b".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1129,7 +1151,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "a//b".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1137,7 +1159,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "/main".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1145,7 +1167,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "main/".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1153,7 +1175,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             ".hidden".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1161,7 +1183,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "main.".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1169,7 +1191,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "x.lock".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1177,7 +1199,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "feature/./guide".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1185,7 +1207,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Tag,
             "v1/.hidden/x".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1193,7 +1215,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "a/b.lock/c".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1201,7 +1223,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Tag,
             "a b".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1209,7 +1231,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Tag,
             "v1@{0}".into(),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1217,7 +1239,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Branch,
             "a".repeat(256),
-            GIT_REF_NAME_INVALID,
+            MessageCodeWire::GitRefNameInvalid,
         ),
         (
             "fake-git",
@@ -1225,7 +1247,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Commit,
             "abc1234".into(),
-            GIT_REF_COMMIT_INVALID,
+            MessageCodeWire::GitRefCommitInvalid,
         ),
         (
             "fake-git",
@@ -1233,7 +1255,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Commit,
             "main".into(),
-            GIT_REF_COMMIT_INVALID,
+            MessageCodeWire::GitRefCommitInvalid,
         ),
         (
             "fake-git",
@@ -1241,7 +1263,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Commit,
             "g".repeat(40),
-            GIT_REF_COMMIT_INVALID,
+            MessageCodeWire::GitRefCommitInvalid,
         ),
         (
             "fake-git",
@@ -1249,7 +1271,7 @@ async fn invalid_inputs_make_no_port_call() {
             GUIDE.into(),
             GitRefKindWire::Commit,
             "a".repeat(41),
-            GIT_REF_COMMIT_INVALID,
+            MessageCodeWire::GitRefCommitInvalid,
         ),
     ];
     for (connection, repository, path, kind, reference, sentence) in cases {
@@ -1282,10 +1304,31 @@ async fn invalid_inputs_make_no_port_call() {
     // Titles and expectations that cannot be what a preview produced.
     let long_title = "t".repeat(201);
     for (title, sentence) in [
-        ("", ONLINE_TITLE_EMPTY),
-        ("   ", ONLINE_TITLE_EMPTY),
-        ("a\u{7}b", ONLINE_TITLE_CONTROL),
-        (long_title.as_str(), ONLINE_TITLE_TOO_LONG),
+        (
+            "",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::MaterialTitle,
+            },
+        ),
+        (
+            "   ",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::MaterialTitle,
+            },
+        ),
+        (
+            "a\u{7}b",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::MaterialTitle,
+            },
+        ),
+        (
+            long_title.as_str(),
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::MaterialTitle,
+                limit: 200,
+            },
+        ),
     ] {
         assert_eq!(
             w.register(
@@ -1317,7 +1360,7 @@ async fn invalid_inputs_make_no_port_call() {
                 w.request(w.command(), GUIDE, "Title", expectation)
             )
             .await,
-            Err(invalid(GIT_PREVIEW_FIRST))
+            Err(invalid(MessageCodeWire::GitPreviewFirst))
         );
     }
     assert_eq!(w.port_calls(), 0);
@@ -1648,7 +1691,7 @@ async fn a_replay_is_served_after_the_grant_is_revoked_and_a_removed_member_gets
     // revoked grant refuses it).
     assert_eq!(
         w.register(human(OWNER), request).await,
-        Err(invalid(GIT_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::GitNotAllowed))
     );
 }
 
@@ -1673,7 +1716,7 @@ async fn a_moved_branch_or_a_changed_text_is_refused_with_the_preview_sentence()
             w.request(w.command(), GUIDE, "Title", previewed.clone())
         )
         .await,
-        Err(invalid(ONLINE_CHANGED))
+        Err(invalid(MessageCodeWire::OnlineChanged))
     );
     // The same commit with another text.
     w.stub
@@ -1684,12 +1727,15 @@ async fn a_moved_branch_or_a_changed_text_is_refused_with_the_preview_sentence()
             w.request(w.command(), GUIDE, "Title", previewed.clone())
         )
         .await,
-        Err(invalid(ONLINE_CHANGED))
+        Err(invalid(MessageCodeWire::OnlineChanged))
     );
     assert_eq!(w.store.event_count(), events);
     assert!(w.batches().is_empty());
     // A failed re-read says why and writes nothing.
-    for issue in [ConnectorIssue::NotFound, ConnectorIssue::NotAFile] {
+    for (issue, named) in [
+        (ConnectorIssue::NotFound, ConnectorIssueWire::NotFound),
+        (ConnectorIssue::NotAFile, ConnectorIssueWire::NotAFile),
+    ] {
         w.stub.script_git(REPO, GUIDE, "branch:main", failed(issue));
         assert_eq!(
             w.register(
@@ -1697,7 +1743,9 @@ async fn a_moved_branch_or_a_changed_text_is_refused_with_the_preview_sentence()
                 w.request(w.command(), GUIDE, "Title", previewed.clone())
             )
             .await,
-            Err(invalid(&online_refetch_failed(issue.describe())))
+            Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+                issue: named
+            }))
         );
     }
     assert!(w.batches().is_empty());
@@ -1801,7 +1849,7 @@ async fn an_unconfirmed_registration_records_the_observed_reason_and_is_refused_
             )
         )
         .await,
-        Err(invalid(ONLINE_NOW_FETCHABLE))
+        Err(invalid(MessageCodeWire::OnlineNowFetchable))
     );
     assert_eq!(w.store.event_count(), before);
 }
@@ -1878,7 +1926,7 @@ async fn a_grant_revoked_while_the_document_is_read_conflicts_and_a_preview_is_r
     // already gone, so it is refused before any read.
     assert_eq!(
         w.preview(human(OWNER), GUIDE).await,
-        Err(invalid(GIT_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::GitNotAllowed))
     );
 }
 
@@ -1893,7 +1941,7 @@ async fn a_grant_revoked_during_a_preview_read_returns_no_body() {
         Box::pin(async move { revoke(&store, topic, grant).await })
     }));
     let result = w.preview(human(OWNER), GUIDE).await;
-    assert_eq!(result, Err(invalid(GIT_NOT_ALLOWED)));
+    assert_eq!(result, Err(invalid(MessageCodeWire::GitNotAllowed)));
     assert!(!format!("{result:?}").contains("Second line"));
     assert_eq!(w.reads(), 1);
 }
@@ -1971,7 +2019,7 @@ async fn a_credential_inside_the_members_own_target_is_refused_before_any_reques
     w.stub.set_secret("fake-git-token", "docs");
     assert_eq!(
         w.preview(human(OWNER), GUIDE).await,
-        Err(invalid(GIT_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::GitNotAllowed))
     );
     assert_eq!(w.reads(), 0);
 }
@@ -2053,9 +2101,7 @@ async fn import_again_revises_an_unconfirmed_git_material_pinning_the_head_now()
     // A material that is no longer unconfirmed is not imported again.
     assert_eq!(
         w.import_again(human(OWNER), receipt.material_id, 2).await,
-        Err(invalid(
-            "This material's current version is not an unconfirmed import."
-        ))
+        Err(invalid(MessageCodeWire::OnlineNotUnconfirmed))
     );
 }
 
@@ -2226,7 +2272,7 @@ async fn import_again_judges_the_scope_the_connection_and_the_stored_location_fi
             },
         )
         .await,
-        Err(invalid(GIT_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::GitNotAllowed))
     );
     assert_eq!(w.reads(), reads);
     assert_eq!(narrowed.git_calls().len(), 0);
@@ -2238,16 +2284,14 @@ async fn import_again_judges_the_scope_the_connection_and_the_stored_location_fi
     assert_eq!(
         w.import_again(human(OBSERVER), receipt.material_id, 1)
             .await,
-        Err(invalid(
-            "The material is not available. Reload the workbench."
-        ))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     // A revoked grant ends it: no read, no write.
     revoke(&w.store, w.topic, w.handbook_grant).await;
     let events = w.store.event_count();
     assert_eq!(
         w.import_again(human(OWNER), receipt.material_id, 1).await,
-        Err(invalid(ONLINE_IMPORT_SCOPE_REVOKED))
+        Err(invalid(MessageCodeWire::OnlineScopeRevoked))
     );
     assert_eq!(w.reads(), reads);
     assert_eq!(w.store.event_count(), events);

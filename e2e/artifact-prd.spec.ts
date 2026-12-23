@@ -5,7 +5,7 @@ import {
   agreeOnWording, artifactCommit, artifactDraft, artifactForm, artifactPanel, artifactSubmit, artifactsRead, ask, commandId, containsJsonString, countPosts, decisionPanel, decisionPanelText,
   draftDetail, events, fillGenerate, formOpener, formOutcome, formUnknown, freshCommand, kinds, live, generatePrd, loseNextResponse, noLeaks, noOfficialReason, notificationKeys,
   officializeFrom, openArtifacts, openDecision, openOfficialView, openSession, probe, reflected, refusedTopicRead, reloadArtifacts, replay, routes, seedPremiseClaims, onlyIds, seedTopic,
-  setupDecisionTopic, topicLine, withoutParagraphs, workbench, workspaceNav, notRelated, unavailable,
+  setupDecisionTopic, topicLine, withoutParagraphs, workbench, workspaceNav, notRelated, unavailable, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { DecisionFixture, GenerateRequest, PremiseClaims } from "./support";
 
@@ -31,7 +31,7 @@ const notOfficial = "Draft — not official content";
 const basedOn = "Based on official decision content";
 const noOfficial = "No official content yet";
 // The server judges the kind it was sent, so its own refusal names it.
-const serverNoOfficial = "Official content is required before generating a PRD draft.";
+const serverNoOfficial = "Official content is required before generating the PRD draft.";
 const noDrafts = "No artifact drafts yet";
 const reviewNeeded = "Review needed — sources changed since generation.";
 const generated = (version: number) => `PRD draft v${version} generated.`;
@@ -257,7 +257,7 @@ test("generation is refused without official content, for unsupported and contro
     const emptyRequest = freshCommand(sent, { topic_id: empty, topic_version: emptyRead.value.topic_version, official_version: 0, generated_version: 0 });
     const noOfficialRefusal = await replay(owner, template.request, emptyRequest);
     expect(noOfficialRefusal.ok).toBe(false);
-    expect(noOfficialRefusal.text).toContain(serverNoOfficial);
+    expect(refusalCode(noOfficialRefusal.text)).toEqual({ DraftNeedsOfficial: {"kind": "Prd"} });
     // Unsupported, empty and control-character kinds are refused and write nothing.
     const kindRefusals: [string, string][] = [
       ...["PRD", "Ux", "design", "tasks", "prd ux"].map((kind): [string, string] => [kind, "Choose PRD, UX, Architecture, Epic or Story."]),
@@ -274,8 +274,8 @@ test("generation is refused without official content, for unsupported and contro
     const missing = await replay(observer, template.request, freshCommand(sent, { topic_id: randomUUID(), topic_version: 1, official_version: 0, generated_version: 0 }));
     expect(outsider.ok).toBe(false);
     expect([outsider.status, outsider.text]).toEqual([missing.status, missing.text]);
-    expect(outsider.text).toContain("not found");
-    expect(outsider.text).not.toContain(serverNoOfficial);
+    expectUnknownTarget(outsider.text);
+    expect(refusalCode(outsider.text)).not.toEqual({ DraftNeedsOfficial: {"kind": "Prd"} });
     // The topic frame refuses the topic on its artifacts screen as on every other address: the same answer as for a topic that does not exist.
     const refused = await refusedTopicRead(observer, routes.artifacts(empty), empty);
     const nowhere = randomUUID();

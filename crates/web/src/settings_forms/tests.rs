@@ -70,16 +70,28 @@ fn SharingHarness(
     }
 }
 
-/// Whether every S-12 form that ties `message` to a field shows it on that
-/// field's control, and at least one does.
-pub(crate) fn server_message_is_linked(message: &str) -> bool {
+/// The refusal of an audience that is no choice, on the form of `scope`.
+fn audience_refusal(scope: SharingScopeKey) -> ideapot_wire::MessageCodeWire {
+    ideapot_wire::MessageCodeWire::Choose {
+        field: match scope {
+            SharingScopeKey::Workspace => ideapot_wire::RefusalFieldWire::WorkspaceAudience,
+            SharingScopeKey::Topic => ideapot_wire::RefusalFieldWire::TopicAudience,
+        },
+    }
+}
+
+/// Whether every S-12 form that ties the refusal of `code` to a field shows
+/// it on that field's control, and at least one does.
+pub(crate) fn server_code_is_linked(code: ideapot_wire::MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
     let mut any = false;
     for scope in [SharingScopeKey::Workspace, SharingScopeKey::Topic] {
         let draft = SharingDefaultDraft {
             scope,
             audience: String::new(),
         };
-        if let Some(field) = SharingDefaultSpec::server_field_in(&draft, message) {
+        if let Some(field) = SharingDefaultSpec::server_field_in(&draft, refusal) {
             any = true;
             let html = render(
                 SharingHarness,
@@ -87,14 +99,14 @@ pub(crate) fn server_message_is_linked(message: &str) -> bool {
                     scope,
                     issues: Issues::new(vec![Issue {
                         field,
-                        message: Msg::ServerSentence(message.into()),
+                        message: Msg::Refused(refusal),
                     }]),
-                    status: Some(FormStatus::Rejected(message.into())),
+                    status: Some(FormStatus::Rejected(refusal)),
                 },
             );
             assert!(
-                linked(&html, &field.id(sharing_base(scope)), message),
-                "{message} on {scope:?}: {html}"
+                linked(&html, &field.id(sharing_base(scope)), &message),
+                "{code:?} on {scope:?}: {html}"
             );
         }
     }
@@ -137,31 +149,33 @@ fn a_default_requires_an_explicit_audience() {
     assert_eq!(request.audience, "Only me");
     assert_eq!(request.topic_id, topic());
     assert_ne!(request.command_id, Uuid::nil());
-    // The server's sentence is the same one, tied to the audience of the
-    // form's own scope only.
+    // The server's refusal names the audience of the form's own scope, and
+    // is tied to that form's audience only.
     for scope in [SharingScopeKey::Workspace, SharingScopeKey::Topic] {
         let draft = SharingDefaultDraft {
             scope,
             audience: String::new(),
         };
+        let other = match scope {
+            SharingScopeKey::Workspace => SharingScopeKey::Topic,
+            SharingScopeKey::Topic => SharingScopeKey::Workspace,
+        };
         assert_eq!(
-            SharingDefaultSpec::server_field_in(&draft, "Choose Only me or Topic members."),
+            SharingDefaultSpec::server_field_in(
+                &draft,
+                crate::test_support::refusal(audience_refusal(scope))
+            ),
             Some(SettingsField::Audience)
         );
         assert_eq!(
-            server_field_name("Choose Only me or Topic members.", |field| field
-                == audience_field(scope)),
-            Some(audience_field(scope))
+            SharingDefaultSpec::server_field_in(
+                &draft,
+                crate::test_support::refusal(audience_refusal(other))
+            ),
+            None
         );
+        assert!(server_code_is_linked(audience_refusal(scope)));
     }
-    assert!(crate::machine_text::SERVER_FIELD_ERRORS.contains(&(
-        "Choose Only me or Topic members.",
-        crate::machine_text::SHARING_POLICY_WORKSPACE_AUDIENCE_FIELD
-    )));
-    assert!(crate::machine_text::SERVER_FIELD_ERRORS.contains(&(
-        "Choose Only me or Topic members.",
-        crate::machine_text::SHARING_POLICY_TOPIC_AUDIENCE_FIELD
-    )));
 }
 
 #[test]
@@ -204,11 +218,17 @@ fn a_denied_default_is_said_in_the_catalogs_words_and_keeps_no_request() {
     ));
     let first = sent(model.submit(topic()));
     let generation = model.generation;
-    model.settle(generation, Err(ServerFnError::new("denied")));
+    let denied = crate::test_support::refusal(ideapot_wire::MessageCodeWire::Denied);
+    model.settle(
+        generation,
+        Err(crate::test_support::coded(
+            ideapot_wire::MessageCodeWire::Denied,
+        )),
+    );
     // A refusal is a confirmed outcome: nothing is retained, the input is.
     assert_eq!(model.retry.request, None);
     assert_eq!(model.draft.audience, "Only me");
-    assert_eq!(model.status, Some(FormStatus::Rejected("denied".into())));
+    assert_eq!(model.status, Some(FormStatus::Rejected(denied)));
     assert_eq!(
         shown_status(model.status.clone()),
         Some(FormStatus::Refused(Msg::SharingDenied))
@@ -220,41 +240,45 @@ fn a_denied_default_is_said_in_the_catalogs_words_and_keeps_no_request() {
         SharingHarnessProps {
             scope: SharingScopeKey::Topic,
             issues: Issues::none(),
-            status: Some(FormStatus::Rejected("denied".into())),
+            status: Some(FormStatus::Rejected(denied)),
         },
     );
     assert!(
         html.contains("Not saved: only designated sharing administrators can change defaults."),
         "{html}"
     );
-    assert!(!html.contains("denied"), "{html}");
-    // Positive control: any other refusal is the server's sentence.
+    assert!(!html.contains("This request is not allowed"), "{html}");
+    // Positive control: any other refusal is worded from its code.
+    let not_found = crate::test_support::refusal(ideapot_wire::MessageCodeWire::NotFound);
     let other = render(
         SharingHarness,
         SharingHarnessProps {
             scope: SharingScopeKey::Topic,
             issues: Issues::none(),
-            status: Some(FormStatus::Rejected("Topic unavailable".into())),
+            status: Some(FormStatus::Rejected(not_found)),
         },
     );
-    assert!(
-        other.contains(&en(Msg::FormRejected("Topic unavailable".into()))),
-        "{other}"
-    );
+    assert!(other.contains(&en(Msg::FormRejected(not_found))), "{other}");
 }
 
 #[test]
 fn a_conflicting_save_is_the_shared_conflict() {
-    let conflict = policy_failure(ServerFnError::new("conflict"));
+    let conflict = policy_failure(crate::test_support::coded(
+        ideapot_wire::MessageCodeWire::RequestConflict,
+    ));
     assert_eq!(
         crate::command::failure(&conflict),
         crate::command::Failure::Conflict
     );
     // Every other failure is left as the server sent it.
-    for message in ["denied", "unavailable", "Choose Only me or Topic members."] {
+    for code in [
+        ideapot_wire::MessageCodeWire::Denied,
+        ideapot_wire::MessageCodeWire::Unavailable,
+        audience_refusal(SharingScopeKey::Topic),
+    ] {
         assert_eq!(
-            policy_failure(ServerFnError::new(message)).to_string(),
-            ServerFnError::new(message).to_string()
+            policy_failure(crate::test_support::coded(code)),
+            crate::test_support::coded(code)
         );
     }
     let offline = policy_failure(lost());

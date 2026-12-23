@@ -10,6 +10,8 @@
 //! only and carry no identifiers; and nothing outside the execution stream
 //! changes.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc,
@@ -65,19 +67,22 @@ const B: u128 = 3;
 const C: u128 = 4;
 const OUTSIDER: u128 = 99;
 
-const NOT_HUMAN: &str = "Only a person can record executions.";
-const NOT_RELATED: &str = "Only related members can register executions.";
-const NO_OFFICIAL: &str = "Register executions after the decision is official.";
-const INVALID_ASSIGNEE: &str = "Choose a related member as the assignee.";
-const NO_SUCH: &str = "There is no such execution.";
-const NOT_RECORDER: &str = "Only related members and the assignee can record progress.";
-const NOT_JUDGE: &str =
-    "Only the topic owner and related members can state a judgment on an execution.";
-const COMPLETED: &str = "This execution is complete.";
-const STOPPED: &str = "This execution is stopped. Progress and completion are recorded again only after every required judge states Resume.";
-const RESUME_NOT_STOPPED: &str = "Only a stopped execution can be resumed.";
-const STOPPED_NEEDS_RESUME: &str = "A stopped execution can only be kept stopped or resumed.";
-const CONDITIONS_REQUIRED: &str = "State the risk and conditions for this judgment.";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const NOT_RELATED: MessageCodeWire = MessageCodeWire::ExecutionNotRelated;
+const NO_OFFICIAL: MessageCodeWire = MessageCodeWire::ExecutionNeedsOfficial;
+const INVALID_ASSIGNEE: MessageCodeWire = MessageCodeWire::Choose {
+    field: RefusalFieldWire::ExecutionAssignee,
+};
+const NO_SUCH: MessageCodeWire = MessageCodeWire::NotFound;
+const NOT_RECORDER: MessageCodeWire = MessageCodeWire::ExecutionNotRecorder;
+const NOT_JUDGE: MessageCodeWire = MessageCodeWire::ExecutionNotJudge;
+const COMPLETED: MessageCodeWire = MessageCodeWire::ExecutionCompleted;
+const STOPPED: MessageCodeWire = MessageCodeWire::ExecutionStopped;
+const RESUME_NOT_STOPPED: MessageCodeWire = MessageCodeWire::ExecutionJudgmentResume;
+const STOPPED_NEEDS_RESUME: MessageCodeWire = MessageCodeWire::ExecutionJudgmentStopped;
+const CONDITIONS_REQUIRED: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ExecutionConditions,
+};
 const FORMER: &str = "a former member";
 
 const NAME: &str = "Pilot rollout";
@@ -103,8 +108,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn lp(hasher: &mut Sha256, text: &str) {
@@ -1099,49 +1104,65 @@ async fn the_person_check_and_input_validation_make_no_port_call() {
                 name: "  ".into(),
                 ..register.clone()
             },
-            "Name the execution.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::ExecutionName,
+            },
         ),
         (
             RegisterExecutionRequest {
                 name: "Pilot\nrollout".into(),
                 ..register.clone()
             },
-            "Keep the execution name on one line.",
+            MessageCodeWire::OneLine {
+                field: RefusalFieldWire::ExecutionName,
+            },
         ),
         (
             RegisterExecutionRequest {
                 name: long(121),
                 ..register.clone()
             },
-            "Keep the execution name to 120 characters or fewer.",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::ExecutionName,
+                limit: 120,
+            },
         ),
         (
             RegisterExecutionRequest {
                 description: " \n ".into(),
                 ..register.clone()
             },
-            "Describe the execution.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::ExecutionDescription,
+            },
         ),
         (
             RegisterExecutionRequest {
                 description: "Ring\u{7}".into(),
                 ..register.clone()
             },
-            "Remove control characters from the description.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ExecutionDescription,
+            },
         ),
         (
             RegisterExecutionRequest {
                 description: "Tab\there".into(),
                 ..register.clone()
             },
-            "Remove control characters from the description.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ExecutionDescription,
+            },
         ),
         (
             RegisterExecutionRequest {
                 description: long(2001),
                 ..register.clone()
             },
-            "Keep the description to 2000 characters or fewer.",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::ExecutionDescription,
+                limit: 2000,
+            },
         ),
         (
             RegisterExecutionRequest {
@@ -1168,28 +1189,37 @@ async fn the_person_check_and_input_validation_make_no_port_call() {
                 note: " ".into(),
                 ..progress.clone()
             },
-            "Write a progress note.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::ExecutionProgressNote,
+            },
         ),
         (
             RecordExecutionProgressRequest {
                 note: String::new(),
                 ..completion.clone()
             },
-            "Write a completion note.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::ExecutionCompletionNote,
+            },
         ),
         (
             RecordExecutionProgressRequest {
                 note: "Esc\u{1b}".into(),
                 ..progress.clone()
             },
-            "Remove control characters from the note.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ExecutionProgressNote,
+            },
         ),
         (
             RecordExecutionProgressRequest {
                 note: long(1001),
                 ..completion
             },
-            "Keep the note to 1000 characters or fewer.",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::ExecutionCompletionNote,
+                limit: 1000,
+            },
         ),
     ];
     for (request, message) in notes {
@@ -1205,21 +1235,28 @@ async fn the_person_check_and_input_validation_make_no_port_call() {
                 reason: " ".into(),
                 ..judgment.clone()
             },
-            "Give a reason for your judgment.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::ExecutionReason,
+            },
         ),
         (
             StateExecutionJudgmentRequest {
                 reason: "Bell\u{7}".into(),
                 ..judgment.clone()
             },
-            "Remove control characters from the reason.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ExecutionReason,
+            },
         ),
         (
             StateExecutionJudgmentRequest {
                 reason: long(1001),
                 ..judgment.clone()
             },
-            "Keep the reason to 1000 characters or fewer.",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::ExecutionReason,
+                limit: 1000,
+            },
         ),
         (
             StateExecutionJudgmentRequest {
@@ -1249,35 +1286,47 @@ async fn the_person_check_and_input_validation_make_no_port_call() {
                 conditions: Some("Null\u{0}".into()),
                 ..judgment.clone()
             },
-            "Remove control characters from the risk and conditions.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ExecutionConditions,
+            },
         ),
         (
             StateExecutionJudgmentRequest {
                 conditions: Some(long(1001)),
                 ..judgment.clone()
             },
-            "Keep the risk and conditions to 1000 characters or fewer.",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::ExecutionConditions,
+                limit: 1000,
+            },
         ),
         (
             StateExecutionJudgmentRequest {
                 review_condition: "".into(),
                 ..judgment.clone()
             },
-            "State when this judgment should be reviewed.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::ExecutionReviewCondition,
+            },
         ),
         (
             StateExecutionJudgmentRequest {
                 review_condition: "Del\u{7f}".into(),
                 ..judgment.clone()
             },
-            "Remove control characters from the review condition.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ExecutionReviewCondition,
+            },
         ),
         (
             StateExecutionJudgmentRequest {
                 review_condition: long(501),
                 ..judgment.clone()
             },
-            "Keep the review condition to 500 characters or fewer.",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::ExecutionReviewCondition,
+                limit: 500,
+            },
         ),
     ];
     for (request, message) in judgments {

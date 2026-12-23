@@ -1156,3 +1156,8 @@
   evidence: 12.40 plan, Auto Run Result.
   location: e2e suite
   severity: low
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-facilitation-depth/story-answer-suppress-plan.md`
+  summary: Shared material access and deletion are checked at model admission (and guarded at the result commit) but not rechecked at provider dispatch, for every model service that sends material text (automatic-question evidence, breadth and depth, claim drafts); a share stop or deletion request landing between the last check and the send still has the text sent, the call then ending as a charged conflict.
+  evidence: review of 4.14; the windows in `deletion_dependents.rs` land only before admission or before the result commit.
+  location: `crates/application/src/services/automatic_questions.rs` (offer text loading and the pre-send checks), `breadth_depth.rs`, `claim_drafts.rs`
+  severity: medium

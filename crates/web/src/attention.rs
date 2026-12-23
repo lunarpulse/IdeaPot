@@ -73,19 +73,19 @@ pub(crate) const ATTENTION_KINDS: &[ChangeKind] = &[
 async fn authenticated() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::routes::request_principal(crate::app_state::app_state().identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))
+        .ok_or_else(crate::refusal::unauthenticated)
 }
 
 #[cfg(feature = "server")]
 fn attention_failure(error: ideapot_application::AttentionError) -> ServerFnError {
-    ServerFnError::new(error.wire_message())
+    crate::refusal::failed(error)
 }
 
 #[cfg(feature = "server")]
 fn read_ports(
     state: &crate::app_state::AppState,
 ) -> Result<ideapot_application::AttentionReadPorts<'_>, ServerFnError> {
-    let unavailable = || ServerFnError::new("session unavailable");
+    let unavailable = crate::refusal::unavailable;
     Ok(ideapot_application::AttentionReadPorts {
         topic_list: state.topic_list.clone().ok_or_else(unavailable)?,
         access: state.topic_access.clone().ok_or_else(unavailable)?,
@@ -105,7 +105,7 @@ fn command_ports(
         commit: state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         ledger: state.ledger_reader.as_ref(),
         ids: state.id_port.as_ref(),
         clock: state.clock_port.as_ref(),
@@ -136,7 +136,7 @@ pub async fn read_attention_reflected(
         .as_deref()
         .map(Uuid::parse_str)
         .transpose()
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     let state = crate::app_state::app_state();
     let service = ideapot_application::AttentionService {
         ports: read_ports(state)?,
@@ -1305,7 +1305,8 @@ where
         .map(|(_, result)| result);
     let hidden = matches!(
         response,
-        Some(Err(ServerFnError::ServerError { message, .. })) if message == crate::machine_text::UNAUTHENTICATED_MESSAGE
+        Some(Err(error @ ServerFnError::ServerError { .. }))
+            if crate::refusal::rejection_of(error).is(ideapot_wire::MessageCodeWire::Unauthenticated)
     );
     let (previous_epoch, was_hidden) = *shown_access.peek();
     if (previous_epoch, was_hidden) != (epoch, hidden) {
@@ -4495,7 +4496,7 @@ mod tests {
     struct HeldHomeReads {
         sent: Vec<Option<String>>,
         answered: usize,
-        errors: std::collections::BTreeMap<usize, &'static str>,
+        errors: std::collections::BTreeMap<usize, ServerFnError>,
         waiting: Vec<std::task::Waker>,
     }
 
@@ -4521,7 +4522,7 @@ mod tests {
             let mut held = held.borrow_mut();
             if held.answered > number {
                 if let Some(message) = held.errors.get(&number) {
-                    return std::task::Poll::Ready(Err(ServerFnError::new(*message)));
+                    return std::task::Poll::Ready(Err(message.clone()));
                 }
                 let letter = ["a", "b", "c"][number.min(2)];
                 std::task::Poll::Ready(Ok(ideapot_wire::ReflectedReadWire::Ready {
@@ -4735,7 +4736,10 @@ mod tests {
         // A same-epoch unavailable response leaves the last read visible.
         notify_home(&mut dom, live, ChangeKind::Topic, "c2");
         drive(&mut dom).await;
-        held.borrow_mut().errors.insert(2, "unavailable");
+        held.borrow_mut().errors.insert(
+            2,
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable),
+        );
         answer_home_read(&held);
         drive(&mut dom).await;
         let html = dioxus_ssr::render(&dom);
@@ -4763,7 +4767,10 @@ mod tests {
         drive(&mut dom).await;
         assert_eq!(held.borrow().sent.len(), 5);
         assert!(!dioxus_ssr::render(&dom).contains(&key("c")));
-        held.borrow_mut().errors.insert(4, "unavailable");
+        held.borrow_mut().errors.insert(
+            4,
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable),
+        );
         answer_home_read(&held);
         drive(&mut dom).await;
         let html = dioxus_ssr::render(&dom);
@@ -4798,10 +4805,10 @@ mod tests {
             } else {
                 notify_home(&mut dom, live, ChangeKind::Topic, "c2");
                 drive(&mut dom).await;
-                reads
-                    .borrow_mut()
-                    .errors
-                    .insert(2, crate::machine_text::UNAUTHENTICATED_MESSAGE);
+                reads.borrow_mut().errors.insert(
+                    2,
+                    crate::test_support::coded(ideapot_wire::MessageCodeWire::Unauthenticated),
+                );
                 answer_home_read(&reads);
             }
             drive(&mut dom).await;

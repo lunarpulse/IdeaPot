@@ -11,7 +11,9 @@ use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
-use ideapot_wire::{agreement::*, workbench::WorkbenchResultWire};
+use ideapot_wire::{
+    agreement::*, workbench::WorkbenchResultWire, MessageCodeWire, RefusalFieldWire,
+};
 use std::{collections::BTreeMap, sync::Arc};
 
 fn optional_content(
@@ -697,9 +699,7 @@ async fn handle_agreement_inner(
             AgreementActionWire::ProposeDecision { premises, .. }
             | AgreementActionWire::ReviseDecision { premises, .. } if !premises.is_empty())
     {
-        return Err(WorkbenchError::Invalid(
-            "Only a person can link premises to a decision.".into(),
-        ));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::PersonRequired));
     }
     let principal_id = principal
         .actor
@@ -767,7 +767,7 @@ async fn handle_agreement_inner(
             if topic_version != snapshot.access.facts.version {
                 return Err(WorkbenchError::Conflict);
             }
-            required(&wording, "Decision wording is required")?;
+            required(&wording, RefusalFieldWire::DecisionWording)?;
             let event = agreement::decide_propose_decision(
                 &snapshot.access.facts,
                 &state,
@@ -806,8 +806,8 @@ async fn handle_agreement_inner(
             if topic_version != snapshot.access.facts.version {
                 return Err(WorkbenchError::Conflict);
             }
-            required(&wording, "Decision wording is required")?;
-            required(&reason, "Reason for revision is required")?;
+            required(&wording, RefusalFieldWire::DecisionWording)?;
+            required(&reason, RefusalFieldWire::RevisionReason)?;
             let event = agreement::decide_revise_decision(
                 &snapshot.access.facts,
                 &state,
@@ -846,20 +846,24 @@ async fn handle_agreement_inner(
             if topic_version != snapshot.access.facts.version {
                 return Err(WorkbenchError::Conflict);
             }
-            required(&reason, "Reason is required")?;
+            required(&reason, RefusalFieldWire::AlignmentReason)?;
             let position = match position.as_str() {
                 "Agree" => agreement::DecisionPosition::Agree,
                 "Dissent" => agreement::DecisionPosition::Dissent,
                 "Hold" => agreement::DecisionPosition::Hold,
-                _ => return Err(WorkbenchError::Invalid("Choose a position".into())),
+                _ => {
+                    return Err(WorkbenchError::Invalid(MessageCodeWire::Choose {
+                        field: RefusalFieldWire::StatementPosition,
+                    }))
+                }
             };
             let audience = match audience.as_str() {
                 "Holder" => agreement::StatementAudience::Holder,
                 "RelatedMembers" => agreement::StatementAudience::RelatedMembers,
                 _ => {
-                    return Err(WorkbenchError::Invalid(
-                        "Choose who can see your reason".into(),
-                    ))
+                    return Err(WorkbenchError::Invalid(MessageCodeWire::Choose {
+                        field: RefusalFieldWire::ReasonVisibility,
+                    }))
                 }
             };
             let latest_alignment =

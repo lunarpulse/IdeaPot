@@ -652,7 +652,7 @@ pub(super) async fn client_relay(
             .await
             .map(|receipt| numbers(&receipt)),
         Err(WorkbenchError::Invalid(
-            ClientRelayError::NoSuchQuestion.to_string()
+            crate::services::refusal::Refuse::code(&ClientRelayError::NoSuchQuestion)
         ))
     );
     assert_eq!(

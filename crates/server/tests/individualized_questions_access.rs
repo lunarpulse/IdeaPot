@@ -6,6 +6,7 @@
 #![cfg(feature = "server")]
 mod support {
     pub mod job;
+    pub mod refusal;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -31,6 +32,7 @@ use ideapot_web::{
     },
     understanding::{read_topic_understanding_reflected, submit_understanding},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     understanding::{
         AlignmentCheckWire, KeyQuestionAnswerInputWire, KeyQuestionWire, MisunderstandingMarkWire,
@@ -41,6 +43,7 @@ use ideapot_wire::{
     BreadthDepthCheckRequestWire, CheckAreaRequestWire, ProposalStatusWire, ReflectedReadWire,
 };
 use std::sync::{Arc, Mutex};
+use support::refusal::refusal;
 
 const P1: &str = "Proposed question one sentinel";
 const P1_POINT: &str = "Point one of question one sentinel";
@@ -484,7 +487,10 @@ async fn private_key_questions_are_owner_only_and_leave_no_trace_for_other_membe
     .await
     .expect_err("anonymous adoption")
     .to_string();
-    assert!(anonymous.contains("unauthenticated"), "{anonymous}");
+    assert!(
+        anonymous == refusal(MessageCodeWire::Unauthenticated),
+        "{anonymous}"
+    );
     // An unknown session, the owner's session and check used by another
     // member or an outsider, and the owner's check id through the member's
     // own session are all the same "not found".
@@ -498,7 +504,7 @@ async fn private_key_questions_are_owner_only_and_leave_no_trace_for_other_membe
     .await
     .expect_err("unknown session")
     .to_string();
-    assert!(unknown.contains("not found"), "{unknown}");
+    assert!(unknown == refusal(MessageCodeWire::NotFound), "{unknown}");
     for (who, session_id, check_id) in [
         (member, session.session_id.clone(), check_id.clone()),
         (outsider, session.session_id.clone(), check_id.clone()),

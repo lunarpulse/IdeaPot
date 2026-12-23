@@ -6,6 +6,7 @@
 //! reviewed commit's state is a recorded fact of its own, and that only an
 //! adoption moves the reviewed commit.
 
+use ideapot_wire::MessageCodeWire;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -42,8 +43,6 @@ use ideapot_wire::{
     connector::{
         AdoptOnlineVersionRequestWire, GitDocumentRegisterWire, GitExpectationWire, GitRefKindWire,
         RefreshOnlineMaterialRequestWire, RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire,
-        GIT_NOT_ALLOWED, ONLINE_ADOPT_NO_NEWER, ONLINE_IMPORT_SCOPE_REVOKED,
-        ONLINE_MATERIAL_UNAVAILABLE,
     },
     workbench::{
         MaterialCitationWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
@@ -72,7 +71,7 @@ const V1_CRLF: &[u8] = b"# Guide\r\nfirst\r\n";
 
 // The fixed sentences, written out here independently of the service.
 const LOST_REASON: &str = "The source denied access or no longer has this document.";
-const NOT_TRACKED: &str = "This document is pinned to a fixed revision and is not tracked.";
+const NOT_TRACKED: MessageCodeWire = MessageCodeWire::GitFixedRef;
 
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -87,8 +86,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn sha(text: &str) -> String {
@@ -846,7 +845,7 @@ async fn text_that_returns_to_the_version_in_use_closes_the_newer_version() {
     let base = w.tally();
     assert_eq!(
         w.adopt(material, 1, &sha(V2)).await,
-        Err(invalid(ONLINE_ADOPT_NO_NEWER))
+        Err(invalid(MessageCodeWire::OnlineNoNewer))
     );
     assert_eq!(w.tally(), base);
 }
@@ -1102,7 +1101,7 @@ async fn a_tag_or_commit_registration_is_refused_before_any_work() {
         assert_eq!(w.refresh(material, 1).await, Err(invalid(NOT_TRACKED)));
         assert_eq!(
             w.adopt(material, 1, &sha(V2)).await,
-            Err(invalid(ONLINE_ADOPT_NO_NEWER))
+            Err(invalid(MessageCodeWire::OnlineNoNewer))
         );
     }
     assert_eq!(
@@ -1303,7 +1302,10 @@ async fn a_credential_that_is_the_reviewed_commit_is_refused_before_any_track_re
     // equal to it must never be sent in one.
     w.stub.set_secret("fake-git-token", stub_git_id(1).as_str());
     let base = w.tally();
-    assert_eq!(w.refresh(material, 1).await, Err(invalid(GIT_NOT_ALLOWED)));
+    assert_eq!(
+        w.refresh(material, 1).await,
+        Err(invalid(MessageCodeWire::GitNotAllowed))
+    );
     assert_eq!(w.tally().tracks, base.tracks, "no tracking read");
     assert_eq!(w.stub.git_track_hits().compare, 0);
     assert_eq!(w.tally().events, base.events);
@@ -1387,7 +1389,7 @@ async fn only_the_registrant_refreshes_and_a_replay_is_served_after_authorizatio
     let base = w.tally();
     assert_eq!(
         w.refresh_as(MEMBER, w.command(), material, 1).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(
         w.refresh_as(OUTSIDER, w.command(), material, 1).await,
@@ -1446,7 +1448,7 @@ async fn a_revoked_scope_stops_the_refresh_before_any_read_and_a_revoke_during_i
     let base = w.tally();
     assert_eq!(
         w.refresh(material, 1).await,
-        Err(invalid(ONLINE_IMPORT_SCOPE_REVOKED))
+        Err(invalid(MessageCodeWire::OnlineScopeRevoked))
     );
     assert_eq!(w.tally(), base);
     let view = w.view(OWNER).await;

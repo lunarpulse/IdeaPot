@@ -37,21 +37,21 @@ const REQUEST_ID: &str = "claim-draft-request";
 /// What the web says of a refused or lost request. Anything that is not a
 /// definitive server answer leaves the outcome unknown.
 pub(crate) fn draft_failure(error: &ServerFnError) -> Msg {
-    let ServerFnError::ServerError { message, .. } = error else {
+    use ideapot_wire::MessageCodeWire as C;
+    if !matches!(error, ServerFnError::ServerError { .. }) {
         return Msg::ClaimDraftUnknown;
-    };
-    if let Some(charged) = crate::machine_text::model_call_failure(message) {
+    }
+    let refusal = crate::refusal::rejection_of(error);
+    if let Some(charged) = refusal.model_call_failure() {
         return charged;
     }
-    match message.as_str() {
-        crate::machine_text::REQUEST_CONFLICT => Msg::ClaimDraftFailConflict,
-        crate::machine_text::BUDGET_EXHAUSTED => Msg::ClaimDraftFailBudget,
-        crate::machine_text::REQUEST_DENIED => Msg::ClaimDraftFailDenied,
-        crate::machine_text::AI_UNAVAILABLE => Msg::ClaimDraftFailUnavailable,
-        crate::machine_text::EVIDENCE_CHANGED => Msg::ClaimDraftSourcesChanged,
-        crate::machine_text::INVALID_REQUEST | crate::machine_text::NOT_FOUND => {
-            Msg::ClaimDraftFailRequest
-        }
+    match refusal.code() {
+        Some(C::RequestConflict) => Msg::ClaimDraftFailConflict,
+        Some(C::BudgetExhausted) => Msg::ClaimDraftFailBudget,
+        Some(C::Denied) => Msg::ClaimDraftFailDenied,
+        Some(C::AiUnavailable) => Msg::ClaimDraftFailUnavailable,
+        Some(C::EvidenceChanged) => Msg::ClaimDraftSourcesChanged,
+        Some(C::InvalidRequest | C::NotFound) => Msg::ClaimDraftFailRequest,
         _ => Msg::ClaimDraftUnknown,
     }
 }
@@ -61,9 +61,8 @@ pub(crate) fn draft_failure(error: &ServerFnError) -> Msg {
 /// next explicit attempt is new work. Any other failure, `CallInterrupted`
 /// included, keeps it so a retry can never spend a second question.
 fn failure_resets_request(error: &ServerFnError) -> bool {
-    matches!(error, ServerFnError::ServerError { message, .. }
-        if message == crate::machine_text::REQUEST_CONFLICT
-            || crate::machine_text::settled_model_failure(message))
+    let refusal = crate::refusal::rejection_of(error);
+    refusal.is(ideapot_wire::MessageCodeWire::RequestConflict) || refusal.settled_model_failure()
 }
 
 /// The chosen sources that are still exactly what was chosen: still

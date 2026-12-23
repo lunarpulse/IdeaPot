@@ -6,7 +6,7 @@ import type { Browser, Page, Request, Response } from "@playwright/test";
 import {
   cliLive, commandId, containsJsonString, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, goToArea, grantScope, live, materialAction, noLeaks, notified, onlinePreview,
   onlineRegister, onlineRegistered, openEvidence, openMembersFixture, openSession, probe, readAgainButton, ready, recordAnchor, register, reloadWorkbench, replay, routes, seedMembersTopic,
-  signInMembers, neverOffered,
+  signInMembers, neverOffered, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -34,6 +34,8 @@ const publicOrigin = "http://public-web.connector-fake.test:8090";
 const notAllowed = "This address is not among the allowed online sources.";
 const removeQuery = "Remove the query (the part after ?) from the address.";
 const removeUser = "Remove the user name or password from the address.";
+/** The code each of those sentences words: the server answers with the code, the screen words it. */
+const refusalCodes = new Map([[notAllowed, "OnlineAddressNotAllowed"], [removeQuery, "OnlineAddressQuery"], [removeUser, "OnlineAddressUserinfo"]]);
 const changed = "The document changed since your preview. Preview it again.";
 const fetchableNow = "The document can be fetched now. Preview it again before registering.";
 const stored = "What will be stored: the address, the source, the collection time, the version and the text copy below.";
@@ -241,7 +243,7 @@ test("addresses outside the allowed sources, private resolutions, redirects outs
     for (const [index, entry] of refusals.entries()) {
       const refused = await onlinePreview(owner, { source: entry.source, address: entry.address, title: `Refused ${index} ${unique}` });
       expect(refused.response.ok(), `${entry.address}: ${refused.text}`).toBe(false);
-      expect(refused.text).toContain(entry.refusal);
+      expect(refusalCode(refused.text)).toEqual(refusalCodes.get(entry.refusal));
       await expect(alerted(owner, entry.refusal)).toBeVisible();
       for (const button of ["Register online material", "Register as unconfirmed"]) await expect(owner.getByRole("button", { name: button, exact: true })).toHaveCount(0);
       // Only the redirecting document itself was requested; the target behind the allowed source never was.
@@ -268,7 +270,7 @@ test("addresses outside the allowed sources, private resolutions, redirects outs
       }, { times: 1 });
       const forged = await onlineRegister(owner, "Register online material");
       expect(forged.response.ok(), forged.text).toBe(false);
-      expect(forged.text).toContain(notAllowed);
+      expect(refusalCode(forged.text)).toEqual("OnlineAddressNotAllowed");
       expect(await fakeHits(forgery.hit)).toBe(forgery.hits);
       expect(await fakeHits(allowedPath)).toBe(index + 1);
     }
@@ -278,7 +280,7 @@ test("addresses outside the allowed sources, private resolutions, redirects outs
     const outsider = await replay(consultant, previewRequest!, body(topic));
     const missing = await replay(consultant, previewRequest!, body(randomUUID()));
     expect(outsider.ok).toBe(false);
-    expect(outsider.text).toContain("not found");
+    expectUnknownTarget(outsider.text);
     expect(outsider).toEqual(missing);
     expect(await fakeHits(allowedPath)).toBe(forgeries.length);
 
@@ -364,7 +366,7 @@ test("failed fetches show their reason and register only as unconfirmed, never a
     await fakeDocument(changedPath, { ...original.document, body: `${original.document.body}Changed after the preview ${unique}\r\n` });
     const refusedChange = await onlineRegister(owner, "Register online material");
     expect(refusedChange.response.ok(), refusedChange.text).toBe(false);
-    expect(refusedChange.text).toContain(changed);
+    expect(refusalCode(refusedChange.text)).toEqual("OnlineChanged");
     await expect(alerted(owner, `Not committed: ${changed} Your inputs are retained.`)).toBeVisible();
     expect(await fakeHits(changedPath)).toBe(2);
 
@@ -378,7 +380,7 @@ test("failed fetches show their reason and register only as unconfirmed, never a
     await fakeDocument(laterPath, markedCopy(unique).document);
     const refusedRecovery = await onlineRegister(owner, "Register as unconfirmed");
     expect(refusedRecovery.response.ok(), refusedRecovery.text).toBe(false);
-    expect(refusedRecovery.text).toContain(fetchableNow);
+    expect(refusalCode(refusedRecovery.text)).toEqual("OnlineNowFetchable");
     await expect(alerted(owner, `Not committed: ${fetchableNow} Your inputs are retained.`)).toBeVisible();
     expect(await fakeHits(laterPath)).toBe(2);
 

@@ -10,7 +10,7 @@ import {
   openTopic, openTopicAttention, openUnderstanding, poseClientQuestion, probe, readyDecision, readyUnderstanding, reasonControl, reconsiderationPanel, recordClientAnswer,
   recordAnchor, recordClientOpinion, recordLaterStatement, registerExecution, relaySubmit, reloadClientRelay, reloadWorkbench, replay, run, loseNextResponse as loseNext, seedTopicAccounts,
   setupDecisionTopic, statementChanged, statementChangedReason, statementChoice, statementCitations, statusLine, submitTo, supersedeCause, supersedeRow, topicLine, topicRevoked,
-  topicVersion, understanding, understandingSummary, utcDay, utcMidnight, uuid, workbench, workbenchRead, laterForm,
+  topicVersion, understanding, understandingSummary, utcDay, utcMidnight, uuid, workbench, workbenchRead, laterForm, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { ClientCorrectionResult, ClientSupersessionResult } from "./support";
 
@@ -199,7 +199,7 @@ test("the recorder corrects a client answer two interpretations cite: one commit
     // The server stays the authority: the owner's own correction request is refused in the server's words, without an identifier.
     const forged = await replay(owner, corrected.request, freshCommand(corrected.payload, { version: 2, quote: text.ownerAttempt, reason: `Owner thinks it reads better ${unique}` }));
     expect(forged.ok).toBe(false);
-    expect(forged.text).toContain(notRecorder);
+    expect(refusalCode(forged.text)).toEqual("NotStatementRecorder");
     expect(forged.text).not.toMatch(uuid);
 
     // Every S-11 shows live the current wording v2 and the corrected marker; the earlier wording with its reason and corrector is on demand.
@@ -554,32 +554,32 @@ test("any member records what the client said later against a marked answer and 
     // Refused requests write nothing.
     const again = await replay(observer, S.request, freshCommand(S.payload));
     expect(again.ok).toBe(false);
-    expect(again.text).toContain(alreadySuperseded);
+    expect(refusalCode(again.text)).toEqual("StatementSuperseded");
     const stale = await replay(consultant, R.request, freshCommand(R.payload, { version: 1 }));
     expect(stale.ok).toBe(false);
-    expect(stale.text).toContain(conflict);
+    expect(refusalCode(stale.text)).toEqual("ContextChanged");
     const unknown = await replay(consultant, R.request, freshCommand(R.payload, { statement: 999 }));
     const zero = await replay(consultant, R.request, freshCommand(R.payload, { statement: 0 }));
     const foreign = await replay(consultant, R.request, freshCommand(R.payload, { statement: 4 }));
     expect(unknown.ok).toBe(false);
-    expect(unknown.text).toContain(noSuchClientStatement);
+    expect(refusalCode(unknown.text)).toEqual("NoSuchClientStatement");
     expect(unknown.text).not.toMatch(uuid);
     expect(zero).toEqual(unknown);
     expect(foreign).toEqual(unknown);
     const reasonRefused = await replay(consultant, R.request, freshCommand(R.payload, { version: 2, reason: "Typo\u0085" }));
     expect(reasonRefused.ok).toBe(false);
-    expect(reasonRefused.text).toContain(reasonControl);
+    expect(refusalCode(reasonRefused.text)).toEqual({ ControlCharacters: {"field": "ClientCorrectionReason"} });
     const quoteRefused = await replay(consultant, R.request, freshCommand(R.payload, { version: 2, quote: `\u0085${said.w2Corrected}` }));
     expect(quoteRefused.ok).toBe(false);
-    expect(quoteRefused.text).toContain(quoteControl);
+    expect(refusalCode(quoteRefused.text)).toEqual({ ControlCharacters: {"field": "ClientQuote"} });
     const byOwner = await replay(owner, R.request, freshCommand(R.payload, { version: 2 }));
     expect(byOwner.ok).toBe(false);
-    expect(byOwner.text).toContain(notRecorder);
+    expect(refusalCode(byOwner.text)).toEqual("NotStatementRecorder");
     expect(byOwner.text).not.toMatch(uuid);
     const nonmember = await replay(consultant, R.request, freshCommand(R.payload, { topic_id: outside.y }));
     const missingTopic = await replay(consultant, R.request, freshCommand(R.payload, { topic_id: randomUUID() }));
     expect(nonmember.ok).toBe(false);
-    expect(nonmember.text).toContain("not found");
+    expectUnknownTarget(nonmember.text);
     expect(nonmember).toEqual(missingTopic);
     await noLeaks(consultant, [outside.yTitle]);
     const settled = await reloadClientRelay<ClientRelayView>(consultant);
@@ -594,7 +594,7 @@ test("any member records what the client said later against a marked answer and 
     await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     const revoked = await replay(consultant, R.request, R.payload);
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(missingTopic);
     await openClientRelay<ClientRelayView>(owner, topic);
     await expect(clientStatement(owner, 2)).toHaveAttribute("data-statement-version", "2");

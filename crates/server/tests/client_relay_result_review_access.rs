@@ -7,6 +7,9 @@
 //! view line data afterwards.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -31,6 +34,7 @@ use ideapot_web::{
     official::{officialize_decision, read_official_content},
     understanding::submit_understanding,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{
         AgreementActionWire, AgreementCommandWire, OfficialContentWire, OfficializeDecisionWire,
@@ -42,12 +46,13 @@ use ideapot_wire::{
     ResultReviewRelayResultWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const NOW: i64 = 1_762_214_400_000_000;
 const WORDING: &str = "Run a bounded pilot";
 const CONDITIONS: &str = "Only reversible operations";
 const UNCERTAINTY: &str = "Adoption rate is unknown";
-const NO_OFFICIAL_CONTENT: &str = "There is no official content to relay yet. A result can be relayed to the client only after the decision is officialized.";
+const NO_OFFICIAL_CONTENT: MessageCodeWire = MessageCodeWire::RelayNeedsOfficial;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -56,10 +61,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -265,7 +266,7 @@ async fn result_relays_are_member_recorded_hidden_from_outsiders_and_read_alike(
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // Both related members check their understanding and agree on the
     // proposed wording with private answers and reasons.

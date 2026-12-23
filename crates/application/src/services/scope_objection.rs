@@ -45,6 +45,7 @@ use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{
     ParticipationScopeWire, RelatedMemberWire, ScopeJudgmentWire, ScopeObjectionStatusWire,
     ScopeObjectionWire, ScopeOutcomeWire, ScopePartyWire, ScopePendingWire, ScopeResolutionWire,
@@ -57,26 +58,7 @@ const SERVICE: &str = "scope_objection";
 const RAISE: &str = "RaiseScopeObjection";
 const JUDGE: &str = "JudgeScopeObjection";
 
-const NOT_HUMAN: &str =
-    "Only a person can object to the participation scope or judge an objection.";
-
 const TEXT_MAX: usize = 1000;
-
-const IMPACT_MESSAGES: [&str; 3] = [
-    "Describe how the decision affects you.",
-    "Remove control characters from the impact.",
-    "Keep the impact to 1000 characters or fewer.",
-];
-const PARTICIPATION_MESSAGES: [&str; 3] = [
-    "Explain why you should take part in the decision.",
-    "Remove control characters from the reason.",
-    "Keep the reason to 1000 characters or fewer.",
-];
-const JUDGMENT_MESSAGES: [&str; 3] = [
-    "Give a reason for your judgment.",
-    "Remove control characters from the reason.",
-    "Keep the reason to 1000 characters or fewer.",
-];
 
 /// What S-09 shows of a topic's participation scope for one viewer: handles
 /// and bodies only, with no member, account, event, objection or content id.
@@ -124,8 +106,8 @@ struct StoredReceipt {
     outcome: Option<ScopeOutcome>,
 }
 
-fn block<'t>(text: &'t str, messages: [&str; 3]) -> Result<&'t str, WorkbenchError> {
-    text_block(text, TEXT_MAX).map_err(|found| line_problem_error(found, messages))
+fn block(text: &str, field: RefusalFieldWire) -> Result<&str, WorkbenchError> {
+    text_block(text, TEXT_MAX).map_err(|found| line_problem_error(found, field, TEXT_MAX))
 }
 
 /// Refusals keep their own sentence; a non-member is `not found`, a stale
@@ -138,7 +120,7 @@ fn scope_error(error: ScopeObjectionError) -> WorkbenchError {
         ScopeObjectionError::InvalidContentReference | ScopeObjectionError::OutOfOrder => {
             WorkbenchError::Unavailable
         }
-        other => WorkbenchError::Invalid(other.to_string()),
+        other => WorkbenchError::Invalid(super::refusal::Refuse::code(&other)),
     }
 }
 
@@ -338,9 +320,12 @@ async fn raise_inner(
     principal: &Principal,
     request: RaiseScopeObjectionRequest,
 ) -> Result<(ScopeObjectionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let impact = block(&request.impact, IMPACT_MESSAGES)?;
-    let reason = block(&request.reason, PARTICIPATION_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let impact = block(&request.impact, RefusalFieldWire::ObjectionImpact)?;
+    let reason = block(
+        &request.reason,
+        RefusalFieldWire::ObjectionParticipationReason,
+    )?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, RAISE, topic_id, request.command_id);
     let digest = raise_digest(topic_id, impact, reason);
@@ -435,8 +420,8 @@ async fn judge_inner(
     principal: &Principal,
     request: JudgeScopeObjectionRequest,
 ) -> Result<(ScopeObjectionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let reason = block(&request.reason, JUDGMENT_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let reason = block(&request.reason, RefusalFieldWire::ObjectionJudgeReason)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, JUDGE, topic_id, request.command_id);
     let digest = judge_digest(&request, reason);

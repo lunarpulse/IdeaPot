@@ -7,6 +7,9 @@
 //! same identifier-free S-11 afterwards.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -31,18 +34,23 @@ use ideapot_web::{
         record_client_question_relayed,
     },
 };
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{
     ClientChannelWire, ClientNoResponseResultWire, ClientQuestionRelayedResultWire,
     ClientQuestionStatusWire, ClientRelayWire, PoseClientQuestionWire, RecordClientNoResponseWire,
     RecordClientQuestionRelayedWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const NOW: i64 = 1_762_214_400_000_000;
 const DAY: i64 = 86_400_000_000;
 const QUESTION: &str = "Which pilot boundary should the team confirm?";
 const REASON: &str = "No reply after two reminders.";
-const REASON_CONTROL: &str = "Remove control characters from the reason.";
+const REASON_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientNoResponseReason,
+};
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -51,10 +59,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -255,7 +259,7 @@ async fn relays_and_no_responses_are_member_writable_hidden_from_outsiders_and_r
     // Without a principal both commands are "not found"; an outsider's relay
     // and no response read exactly as for a random topic id; nothing is
     // written.
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let before = store.event_count();
     assert_eq!(
         relay(None, relay_request(topic)).await,

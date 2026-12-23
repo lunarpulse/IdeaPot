@@ -2,7 +2,8 @@
 
 use std::borrow::Cow;
 
-use super::Msg;
+use super::{refusal_ko, Msg};
+use crate::refusal::Rejection;
 
 pub(super) fn text(msg: Msg) -> Cow<'static, str> {
     match msg {
@@ -24,7 +25,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OpenTopicClose => "양식 닫기".into(),
         Msg::OpenTopicWorking => "사안을 여는 중…".into(),
         Msg::OpenTopicUnknown => "사안이 열렸는지 확인하지 못했습니다. 다시 사안 열기를 누르면 같은 요청을 보내므로 두 번 열리지 않습니다.".into(),
-        Msg::OpenTopicRejected(reason) => format!("사안을 열지 못했습니다: {reason}").into(),
+        Msg::OpenTopicRejected(reason) => format!("사안을 열지 못했습니다: {}", refused(reason)).into(),
         Msg::YourTopicsHeading => "내 사안".into(),
         Msg::TopicsEmpty => "아직 사안이 없습니다. 사안을 열어 시작하세요.".into(),
         Msg::TopicsLoadFailed => "사안 목록을 불러오지 못했습니다.".into(),
@@ -289,7 +290,11 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::EvidenceReliedOn(count) => format!("이 판단이 기대는 근거와 주장 ({count})").into(),
         Msg::SummaryEmpty => "요약에 판단·조건·이견이 아직 없습니다.".into(),
         Msg::FormInvalid(count) => format!("제출하지 않았습니다: 고칠 항목이 {count}개 있습니다.").into(),
-        Msg::FormRejected(text) => format!("기록하지 않았습니다: {}. 입력은 그대로 두었습니다.", text.strip_suffix('.').unwrap_or(&text)).into(),
+        Msg::FormRejected(reason) => {
+            let text = refused(reason);
+            format!("기록하지 않았습니다: {}. 입력은 그대로 두었습니다.", text.strip_suffix('.').unwrap_or(&text)).into()
+        }
+        Msg::FormRejectedText(text) => format!("기록하지 않았습니다: {}. 입력은 그대로 두었습니다.", text.strip_suffix('.').unwrap_or(&text)).into(),
         Msg::FormUnknown => "결과를 알 수 없습니다: 결과를 확인하지 못했습니다. 입력은 그대로 두었습니다. 다시 제출하면 같은 요청으로 확인합니다.".into(),
         Msg::FormUnconfirmedEdited => "앞의 제출이 아직 확인되지 않았습니다. 바꾸기 전에 그대로 다시 제출해 확인하세요.".into(),
         Msg::FormTopicUnavailable => "사안을 열 수 없음".into(),
@@ -335,7 +340,6 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ClaimEvidenceRequired => "검증된 사실에는 읽을 수 있는 근거가 필요합니다".into(),
         Msg::ClaimTooManyCitations => "고객 진술은 8개까지 인용할 수 있습니다.".into(),
         Msg::ClaimRecorded => "주장을 기록했습니다.".into(),
-        Msg::ServerSentence(text) => text.into(),
         Msg::ReviewClaimOpen => "이 주장 검토하기".into(),
         Msg::RaiseObjectionOpen => "반론 제기하기".into(),
         Msg::MaintainObjectionOpen => "이 반론 유지하기".into(),
@@ -852,7 +856,10 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::RefineRecover => "문구 다듬기 복구".into(),
         Msg::RefinementUnknown => "결과를 알 수 없습니다: 새 문구 버전이 기록되었을 수도, 아닐 수도 있습니다. 다듬은 것은 그대로 있습니다. 다시 제출해 확인하세요(같은 요청을 다시 보냅니다).".into(),
         Msg::RefinementConflict => "제출되지 않았습니다: 미리보기 뒤에 사안이나 결정 문구가 바뀌었습니다. 다듬은 것은 그대로 있습니다. 결정을 다시 읽어 현재 문구와 비교한 뒤 다시 제출하세요.".into(),
-        Msg::RefinementRejected { message } => format!("제출되지 않았습니다: {message}. 다듬은 것은 그대로 있습니다.").into(),
+        Msg::RefinementRejected(reason) => {
+            let message = refused(reason);
+            format!("제출되지 않았습니다: {}. 다듬은 것은 그대로 있습니다.", message.strip_suffix('.').unwrap_or(&message)).into()
+        }
         Msg::RefinementNothing { version } => format!("제출할 것이 없습니다: 다듬은 것이 결정 문구 v{version}과 같습니다. 미리보기를 그대로 공식화하거나 문구·조건·불확실성을 바꾸세요.").into(),
         Msg::StatementHistory => "표명 이력".into(),
         // </12.7>
@@ -2786,7 +2793,20 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OnlyOriginalFiles => ".pdf, .docx, .png, .jpg, .webp 파일만 지원합니다.".into(),
         Msg::OfflineCorrectionHelp => "같은 기록 아래 새 버전으로 정정합니다. 정정한 내용을 전부 입력하고, 원본(기록의 스캔본이나 사진)을 붙일 수 있습니다. 이전 버전과 기록한 사람은 그대로 읽을 수 있습니다.".into(),
         // </3.17>
+        // <15.2>
+        Msg::Refused(reason) => refused(reason),
+        // </15.2>
+        // The text a member typed, shown as it was typed.
+        Msg::Verbatim(text) => text.into(),
     }
+}
+
+/// The wording of a refusal: its code's sentence, or the generic refusal for a
+/// code this build does not know.
+fn refused(reason: Rejection) -> Cow<'static, str> {
+    reason
+        .code()
+        .map_or_else(|| text(Msg::RefusalGeneric), refusal_ko::text)
 }
 
 /// A visible label, the material's title and, among same-titled visible

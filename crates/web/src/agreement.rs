@@ -51,15 +51,15 @@ fn service(
             state
                 .workbench_read
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state
                 .topic_access
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state
                 .topic_content
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state.clock_port.clone(),
         ),
     )
@@ -67,15 +67,13 @@ fn service(
 #[cfg(feature = "server")]
 pub async fn read_topic_agreement(topic_id: String) -> Result<TopicAgreementWire, ServerFnError> {
     let actor = crate::workbench::principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
-    let topic_id = Uuid::parse_str(&topic_id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .read_reflected_with_premise_candidates(actor_id, topic_id)
         .await
         .map(|(value, _)| value)
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 #[server]
 pub async fn read_topic_agreement_reflected(
@@ -83,14 +81,12 @@ pub async fn read_topic_agreement_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<TopicAgreementWire>, ServerFnError> {
     let actor = crate::workbench::principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
-    let topic_id = Uuid::parse_str(&topic_id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .read_reflected_with_premise_candidates(actor_id, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 #[server]
@@ -103,22 +99,22 @@ pub async fn submit_agreement(
         state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .workbench_read
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.id_port.as_ref(),
         state.clock_port.as_ref(),
         &actor,
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// The kinds of change that make the agreement read start again.
@@ -1565,16 +1561,26 @@ mod officialization_tests {
 
     #[test]
     fn officialization_errors_preserve_known_outcomes_and_uncertain_retries() {
-        for (error, expected) in [
-            ("Context changed since you loaded it; reload to compare", "the topic, the wording or the statements changed"),
-            ("Officializing requires explicit agreement from every related member on the current wording at the current topic version.", "every related member must explicitly agree"),
-            ("This wording is already official at the current topic version.", "This wording is already official"),
-            ("Only related members can officialize this decision.", "Only related members"),
-            ("not found", "Topic unavailable"),
-            ("unavailable", "Outcome unknown: officialization may or may not have been recorded."),
+        use ideapot_wire::MessageCodeWire as C;
+        for (code, expected) in [
+            (
+                C::ContextChanged,
+                "the topic, the wording or the statements changed",
+            ),
+            (
+                C::OfficializeNeedsAgreement,
+                "every related member must explicitly agree",
+            ),
+            (C::AlreadyOfficial, "This wording is already official"),
+            (C::OfficializeOnlyRelated, "Only related members"),
+            (C::NotFound, "Topic unavailable"),
+            (
+                C::Unavailable,
+                "Outcome unknown: officialization may or may not have been recorded.",
+            ),
         ] {
             assert!(Text::new(UiLocale::En)
-                .get(officialization_failure(&ServerFnError::new(error)))
+                .get(officialization_failure(&crate::test_support::coded(code)))
                 .contains(expected));
         }
     }

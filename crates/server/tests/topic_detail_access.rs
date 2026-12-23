@@ -2,12 +2,17 @@
 //! A membership removal during a detail read must discard the protected response.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use dioxus::prelude::ServerFnError;
+use ideapot_wire::MessageCodeWire;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::time::Duration;
+use support::refusal::refusal;
 
 use async_trait::async_trait;
 use ideapot_application::testkit::{
@@ -290,7 +295,10 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         .await
         .expect_err("missing topic has no protected response");
     assert_eq!(denied.to_string(), missing.to_string());
-    assert!(denied.to_string().contains("not found"));
+    assert_eq!(
+        denied.to_string(),
+        refusal(MessageCodeWire::TopicUnavailable)
+    );
 
     // Removed member, missing topic and a malformed id are the same coded refusal:
     // status, message and `data` are identical, so no refusal reveals which it was.
@@ -309,7 +317,7 @@ async fn detail_read_removed_during_content_await_matches_missing_topic() {
         else {
             panic!("a refusal is a server error: {refusal:?}");
         };
-        assert_eq!(message, "not found");
+        assert_eq!(message, "TopicUnavailable");
         assert_eq!(*code, 500);
         let details = details.as_ref().expect("a refusal carries its code");
         codes.push(ideapot_wire::refusal_code(details));

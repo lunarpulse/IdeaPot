@@ -2,7 +2,7 @@
 //! behaviour: both claims and the kind chosen explicitly, every problem at
 //! once in field order, a claim related to itself refused before any request.
 //! A relation that already exists is the server's to say, tied to the second
-//! claim through the one `SERVER_FIELD_ERRORS` table.
+//! claim through the one `workbench::field_key` table.
 
 use std::rc::Rc;
 
@@ -15,6 +15,7 @@ use crate::form::{
     use_form, workbench_request, FormDisclosure, FormShell, FormSpec, FormStatus, Issue, Issues,
 };
 use crate::i18n::{use_text, Msg};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::server_field_name;
 
@@ -192,8 +193,8 @@ impl FormSpec for RelateSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<RelateField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<RelateField> {
+        server_field_name(refusal, |name| {
             RelateField::from_server_name(name).is_some()
         })
         .and_then(RelateField::from_server_name)
@@ -669,19 +670,20 @@ pub(crate) mod tests {
         );
     }
 
-    /// Whether the server's `message` shows on the rendered form, on its
-    /// field's control, as it came.
-    pub(crate) fn server_message_is_linked(message: &str) -> bool {
-        let Some(field) = RelateSpec::server_field(message) else {
+    /// Whether the refusal of `code` shows on the rendered form, on its
+    /// field's control, as the catalog words it.
+    pub(crate) fn server_code_is_linked(code: ideapot_wire::MessageCodeWire) -> bool {
+        let refusal = crate::test_support::refusal(code);
+        let Some(field) = RelateSpec::server_field(refusal) else {
             return false;
         };
         let html = render(Shown {
             draft: draft(1, crate::machine_text::RELATION_DISPUTES, 2),
             issues: vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            status: Some(FormStatus::Rejected(message.into())),
+            status: Some(FormStatus::Rejected(refusal)),
         });
         let control_id = RelateSpec::field_id(field, "relate-claims");
         let Some(at) = html.find(&format!(" id=\"{control_id}\"")) else {
@@ -689,6 +691,7 @@ pub(crate) mod tests {
         };
         let open = html[..at].rfind('<').unwrap_or(0);
         let tag = &html[open..at + html[at..].find('>').unwrap_or(0)];
+        let message = crate::test_support::said(code);
         tag.contains("aria-invalid=\"true\"")
             && tag.contains(&format!("{control_id}-error"))
             && html.contains(&format!(
@@ -697,20 +700,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_mapped_relation_message_is_linked_on_the_rendered_form() {
+    fn every_mapped_relation_refusal_is_linked_on_the_rendered_form() {
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
         let mut checked = 0;
-        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-            if RelateSpec::server_field(message).is_some() {
-                assert!(server_message_is_linked(message), "{message}");
+        for code in C::SAMPLES.iter().copied().chain([C::Choose {
+            field: F::RelationKind,
+        }]) {
+            if RelateSpec::server_field(crate::test_support::refusal(code)).is_some() {
+                assert!(server_code_is_linked(code), "{code:?}");
                 checked += 1;
             }
         }
         // The kind, the self relation and the duplicate.
         assert_eq!(checked, 3);
         assert_eq!(
-            RelateSpec::server_field("this claim relation already exists"),
+            RelateSpec::server_field(crate::test_support::refusal(C::ClaimRelationExists)),
             Some(RelateField::To)
         );
-        assert!(!server_message_is_linked("Purpose is required"));
+        assert!(!server_code_is_linked(C::Required { field: F::Purpose }));
     }
 }

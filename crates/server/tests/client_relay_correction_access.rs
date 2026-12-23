@@ -7,6 +7,9 @@
 //! versions, and every member reads the same S-11 and S-02 afterwards.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -32,6 +35,8 @@ use ideapot_web::{
     },
     workbench::{read_topic_workbench, submit_workbench},
 };
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{
     workbench::{
         ClaimReviewNeedWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
@@ -41,6 +46,7 @@ use ideapot_wire::{
     RecordClientAnswerWire, RecordClientOpinionWire, SupersedeClientStatementWire,
 };
 use std::{collections::BTreeSet, sync::Arc};
+use support::refusal::refusal;
 
 const NOW: i64 = 1_762_214_400_000_000;
 const DAY: i64 = 86_400_000_000;
@@ -52,12 +58,16 @@ const OPINION: &str = "We would rather see weekly summaries than a dashboard.";
 const SPEAKER: &str = "Ms. Han, client PM";
 const REASON: &str = "I wrote down only the first region the client named.";
 const CLAIM_P: &str = "The pilot boundary is the north region";
-const NOT_RECORDER: &str = "Only the member who recorded this client statement can correct it.";
-const NO_SUCH_STATEMENT: &str = "There is no such client statement in this topic.";
-const ALREADY_SUPERSEDED: &str = "This client statement was already superseded. Record what the client said later against the latest statement.";
-const REASON_CONTROL: &str = "Remove control characters from the reason.";
-const QUOTE_CONTROL: &str = "Remove control characters from the client's words.";
-const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+const NOT_RECORDER: MessageCodeWire = MessageCodeWire::NotStatementRecorder;
+const NO_SUCH_STATEMENT: MessageCodeWire = MessageCodeWire::NoSuchClientStatement;
+const ALREADY_SUPERSEDED: MessageCodeWire = MessageCodeWire::StatementSuperseded;
+const REASON_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientCorrectionReason,
+};
+const QUOTE_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientQuote,
+};
+const CONFLICT: MessageCodeWire = MessageCodeWire::ContextChanged;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -66,10 +76,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -290,7 +296,7 @@ async fn corrections_and_later_statements_are_authorized_refused_alike_and_read_
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // C keeps question 1, records the client's answer (statement 1) and an
     // opinion (statement 2); the other topic holds three opinions, so

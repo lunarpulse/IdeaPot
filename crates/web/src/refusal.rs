@@ -1,22 +1,208 @@
-//! Coded refusal of a topic read. The server function answers every refusal
-//! (nonexistent, inaccessible or unresolvable id) with the same message, status
-//! and `data`; the screen picks its catalog sentences from the decoded code,
-//! never from the message text.
+//! Coded refusals. A server function answers every refusal with a closed
+//! [`MessageCodeWire`] (and its typed arguments) in the error payload `data`;
+//! the screen picks its catalog sentence from the decoded code, never from the
+//! message text, which is only the code's name and is never read. A code this
+//! build does not know shows the generic refusal. A missing and an
+//! out-of-scope topic answer with the same code, status and payload.
 
 use dioxus::prelude::*;
-use ideapot_wire::MessageCodeWire;
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 
 use crate::controls::{ActionControl, ActionKind};
 use crate::i18n::{use_text, Msg};
 
-/// A refusal with `code`: status and `message` stay what they were, the code
-/// travels in the error payload `data`.
-#[cfg(feature = "server")]
-pub(crate) fn refused(message: impl Into<String>, code: MessageCodeWire) -> ServerFnError {
+/// The JSON payload Dioxus carries as a server error's details.
+#[allow(clippy::disallowed_types)]
+pub(crate) type ErrorDetails = serde_json::Value;
+
+/// A refusal with `code` (and its arguments): the payload `data` carries the
+/// versioned code; the `message` is the code's name, never shown or read.
+pub(crate) fn refused(code: MessageCodeWire) -> ServerFnError {
     ServerFnError::ServerError {
-        message: message.into(),
+        message: ideapot_wire::refusal_token(code),
         code: 500,
         details: Some(ideapot_wire::refusal_details(code)),
+    }
+}
+
+/// The error payload a layer in front of a server function writes as a body:
+/// the server error the browser would have decoded, carried over unread (the
+/// message stays the code's name, the code and details are what screens
+/// read). `None` when the body is not one.
+pub(crate) fn from_error_body(body: &[u8]) -> Option<ServerFnError> {
+    #[derive(serde::Deserialize)]
+    struct Body {
+        message: String,
+        code: u16,
+        #[serde(default)]
+        details: Option<ErrorDetails>,
+    }
+    let Body {
+        message,
+        code,
+        details,
+    } = serde_json::from_slice(body).ok()?;
+    Some(ServerFnError::ServerError {
+        message,
+        code,
+        details,
+    })
+}
+
+/// The server's refusal of a target the member may not know, whatever the
+/// reason (missing, out of scope, an id that does not parse).
+#[cfg(feature = "server")]
+pub(crate) fn not_found() -> ServerFnError {
+    refused(MessageCodeWire::NotFound)
+}
+
+/// A service or session the server cannot reach: the outcome is unknown.
+#[cfg(feature = "server")]
+pub(crate) fn unavailable() -> ServerFnError {
+    refused(MessageCodeWire::Unavailable)
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn unauthenticated() -> ServerFnError {
+    refused(MessageCodeWire::Unauthenticated)
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn invalid_request() -> ServerFnError {
+    refused(MessageCodeWire::InvalidRequest)
+}
+
+/// A refusal an application service made, as the code its screen words.
+#[cfg(feature = "server")]
+pub(crate) trait Refused {
+    fn refusal(&self) -> MessageCodeWire;
+}
+
+#[cfg(feature = "server")]
+impl Refused for ideapot_application::services::workbench::WorkbenchError {
+    fn refusal(&self) -> MessageCodeWire {
+        use ideapot_application::services::workbench::WorkbenchError as E;
+        match self {
+            E::NotFound => MessageCodeWire::NotFound,
+            E::Conflict => MessageCodeWire::ContextChanged,
+            E::Unavailable => MessageCodeWire::Unavailable,
+            E::Invalid(code) => *code,
+        }
+    }
+}
+
+#[cfg(feature = "server")]
+impl Refused for ideapot_application::services::sharing::SharingError {
+    fn refusal(&self) -> MessageCodeWire {
+        self.code()
+    }
+}
+
+#[cfg(feature = "server")]
+impl Refused for ideapot_application::AttentionError {
+    fn refusal(&self) -> MessageCodeWire {
+        self.code()
+    }
+}
+
+#[cfg(feature = "server")]
+impl Refused for ideapot_application::OpenTopicError {
+    fn refusal(&self) -> MessageCodeWire {
+        match self {
+            Self::Unauthenticated => MessageCodeWire::Unauthenticated,
+            Self::Conflict => MessageCodeWire::RequestConflict,
+            Self::Storage => MessageCodeWire::Unavailable,
+        }
+    }
+}
+
+/// The server function error of a service refusal.
+#[cfg(feature = "server")]
+pub(crate) fn failed(error: impl Refused) -> ServerFnError {
+    refused(error.refusal())
+}
+
+/// What a refusal says to the screen: a code this build knows, or none (a code
+/// from another build, another schema version, or a payload without one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rejection(Option<MessageCodeWire>);
+
+impl Rejection {
+    /// The refusal of a code that is known.
+    pub(crate) const fn of(code: MessageCodeWire) -> Self {
+        Self(Some(code))
+    }
+
+    /// The refusal a decoded refusal body (the payload `data` of a server
+    /// function, the body of an HTTP error envelope) carries; unknown when it
+    /// holds no code this build decodes.
+    pub(crate) fn of_details(details: &ErrorDetails) -> Self {
+        Self(ideapot_wire::refusal_code(details))
+    }
+
+    /// A refusal whose code this build does not know: the generic sentence.
+    pub(crate) const fn unknown() -> Self {
+        Self(None)
+    }
+
+    pub(crate) const fn code(self) -> Option<MessageCodeWire> {
+        self.0
+    }
+
+    /// Whether this refusal is exactly `code` (arguments included).
+    pub(crate) fn is(self, code: MessageCodeWire) -> bool {
+        self.0 == Some(code)
+    }
+
+    /// The form input a refusal is tied to, if it names one.
+    pub(crate) fn field(self) -> Option<RefusalFieldWire> {
+        self.0.and_then(|code| code.field())
+    }
+
+    /// The catalog sentence of a charged model call that did not end in a
+    /// recorded result; `None` for any other refusal.
+    pub(crate) fn model_call_failure(self) -> Option<Msg> {
+        match self.0? {
+            MessageCodeWire::CallInterrupted => Some(Msg::ModelCallInterrupted),
+            MessageCodeWire::CallConflict => Some(Msg::ModelCallConflict),
+            MessageCodeWire::CallDenied => Some(Msg::ModelCallDenied),
+            MessageCodeWire::CallUnavailable => Some(Msg::ModelCallUnavailable),
+            _ => None,
+        }
+    }
+
+    /// A charged model call that settled without a result: an explicit retry
+    /// is new work (an interrupted one keeps its command).
+    pub(crate) fn settled_model_failure(self) -> bool {
+        matches!(
+            self.0,
+            Some(
+                MessageCodeWire::CallConflict
+                    | MessageCodeWire::CallDenied
+                    | MessageCodeWire::CallUnavailable
+            )
+        )
+    }
+}
+
+impl From<MessageCodeWire> for Rejection {
+    fn from(code: MessageCodeWire) -> Self {
+        Self::of(code)
+    }
+}
+
+/// The refusal a failed server call carries. A 401 from the auth layer is
+/// `Unauthenticated`; a payload without a code this build decodes is unknown.
+pub(crate) fn rejection_of(error: &ServerFnError) -> Rejection {
+    match error {
+        ServerFnError::ServerError {
+            details: Some(details),
+            ..
+        } => Rejection::of_details(details),
+        ServerFnError::ServerError { code: 401, .. } => {
+            Rejection::of(MessageCodeWire::Unauthenticated)
+        }
+        _ => Rejection::unknown(),
     }
 }
 
@@ -30,18 +216,19 @@ pub(crate) enum Refusal {
 }
 
 /// `Some` when the topic read was refused. A 401 from the auth layer is a
-/// refusal without a code; a coded refusal is decided by its code only; any
-/// other error (including a bare `"not found"` message) is a transient failure.
+/// refusal without a code; a coded refusal is decided by its code only (an
+/// unknown code is `Unrecognized`); any other error is a transient failure.
 pub(crate) fn topic_read_refusal(error: &ServerFnError) -> Option<Refusal> {
     match error {
         ServerFnError::ServerError { code: 401, .. } => Some(Refusal::TopicUnavailable),
         ServerFnError::ServerError {
             details: Some(details),
             ..
-        } => Some(match ideapot_wire::refusal_code(details) {
-            Some(MessageCodeWire::TopicUnavailable) => Refusal::TopicUnavailable,
-            None => Refusal::Unrecognized,
-        }),
+        } => match ideapot_wire::refusal_code(details) {
+            Some(MessageCodeWire::TopicUnavailable) => Some(Refusal::TopicUnavailable),
+            Some(_) => None,
+            None => Some(Refusal::Unrecognized),
+        },
         _ => None,
     }
 }
@@ -129,9 +316,12 @@ mod tests {
     }
 
     #[test]
-    fn refused_builds_the_coded_error_with_the_unchanged_message_and_status() {
-        let error = refused("not found", MessageCodeWire::TopicUnavailable);
-        assert_eq!(error, coded("not found", MessageCodeWire::TopicUnavailable));
+    fn refused_builds_the_coded_error_named_by_its_code() {
+        let error = refused(MessageCodeWire::TopicUnavailable);
+        assert_eq!(
+            error,
+            coded("TopicUnavailable", MessageCodeWire::TopicUnavailable)
+        );
         assert_eq!(topic_read_refusal(&error), Some(Refusal::TopicUnavailable));
     }
 
@@ -283,5 +473,52 @@ mod tests {
         assert!(html.contains("Topic unavailable"), "{html}");
         assert!(!html.contains("role=\"alert\""), "{html}");
         assert!(!rendered(&mut dom).contains("role"));
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+    use crate::i18n::Text;
+    use ideapot_wire::UiLocale;
+
+    #[test]
+    fn every_refusal_code_is_worded_in_both_locales() {
+        let (en, ko) = (Text::new(UiLocale::En), Text::new(UiLocale::Ko));
+        for code in MessageCodeWire::SAMPLES {
+            let msg = Msg::Refused(Rejection::of(*code));
+            let (english, korean) = (en.get(msg.clone()), ko.get(msg));
+            assert!(
+                !english.trim().is_empty(),
+                "{code:?} has no English sentence"
+            );
+            assert!(!korean.trim().is_empty(), "{code:?} has no Korean sentence");
+            assert_ne!(english, korean, "{code:?} is not translated");
+        }
+    }
+
+    #[test]
+    fn a_code_this_build_does_not_know_says_the_generic_refusal() {
+        for details in [
+            serde_json::json!({"schema_version": 1, "code": "SomethingNew"}),
+            serde_json::json!({"schema_version": 1, "code": {"SomethingNew": {"export": 1}}}),
+            serde_json::json!({"schema_version": 2, "code": "NotFound"}),
+            serde_json::json!({"unrelated": true}),
+        ] {
+            let error = ServerFnError::ServerError {
+                message: "SomethingNew".into(),
+                code: 500,
+                details: Some(details),
+            };
+            let rejection = rejection_of(&error);
+            assert_eq!(rejection, Rejection::unknown());
+            for locale in [UiLocale::En, UiLocale::Ko] {
+                let text = Text::new(locale);
+                assert_eq!(
+                    text.get(Msg::Refused(rejection)),
+                    text.get(Msg::RefusalGeneric)
+                );
+            }
+        }
     }
 }

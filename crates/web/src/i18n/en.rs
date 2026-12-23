@@ -3,7 +3,8 @@
 
 use std::borrow::Cow;
 
-use super::Msg;
+use super::{refusal_en, Msg};
+use crate::refusal::Rejection;
 
 pub(super) fn text(msg: Msg) -> Cow<'static, str> {
     match msg {
@@ -27,7 +28,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OpenTopicClose => "Close the form".into(),
         Msg::OpenTopicWorking => "Opening the topic…".into(),
         Msg::OpenTopicUnknown => "We could not confirm whether the topic was opened. Open topic again sends the same request, so it is not opened twice.".into(),
-        Msg::OpenTopicRejected(reason) => format!("The topic was not opened: {reason}").into(),
+        Msg::OpenTopicRejected(reason) => format!("The topic was not opened: {}", refused(reason)).into(),
         Msg::YourTopicsHeading => "Your topics".into(),
         Msg::TopicsEmpty => "No topics yet. Open one to get started.".into(),
         Msg::TopicsLoadFailed => "Topics could not be loaded.".into(),
@@ -304,7 +305,11 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         } else {
             format!("Not submitted: {count} fields need attention.").into()
         },
-        Msg::FormRejected(text) => format!("Not committed: {}. Your inputs are retained.", text.strip_suffix('.').unwrap_or(&text)).into(),
+        Msg::FormRejected(reason) => {
+            let text = refused(reason);
+            format!("Not committed: {}. Your inputs are retained.", text.strip_suffix('.').unwrap_or(&text)).into()
+        }
+        Msg::FormRejectedText(text) => format!("Not committed: {}. Your inputs are retained.", text.strip_suffix('.').unwrap_or(&text)).into(),
         Msg::FormUnknown => "Outcome unknown: the result could not be confirmed. Your inputs are retained; submit again to confirm (the same request is reused).".into(),
         Msg::FormUnconfirmedEdited => "The earlier submission is not confirmed yet. Submit it unchanged to confirm it before changing anything.".into(),
         Msg::FormTopicUnavailable => "Topic unavailable".into(),
@@ -350,7 +355,6 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ClaimEvidenceRequired => "A verified fact requires readable evidence".into(),
         Msg::ClaimTooManyCitations => "Cite at most 8 client statements.".into(),
         Msg::ClaimRecorded => "Claim recorded.".into(),
-        Msg::ServerSentence(text) => text.into(),
         Msg::ReviewClaimOpen => "Review this claim".into(),
         Msg::RaiseObjectionOpen => "Raise an objection".into(),
         Msg::MaintainObjectionOpen => "Maintain this objection".into(),
@@ -867,7 +871,10 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::RefineRecover => "Recover wording refinement".into(),
         Msg::RefinementUnknown => "Outcome unknown: the new wording version may or may not have been recorded. Your refinement is kept; submit again to confirm (the same request is reused).".into(),
         Msg::RefinementConflict => "Not submitted: the topic or the decision wording changed after your preview. Your refinement is kept. Reload the decision to compare it with the current wording, then submit again.".into(),
-        Msg::RefinementRejected { message } => format!("Not submitted: {message}. Your refinement is kept.").into(),
+        Msg::RefinementRejected(reason) => {
+            let message = refused(reason);
+            format!("Not submitted: {}. Your refinement is kept.", message.strip_suffix('.').unwrap_or(&message)).into()
+        }
         Msg::RefinementNothing { version } => format!("Nothing to submit: the refinement matches decision wording v{version}. Officialize the preview as it is, or change the wording, conditions or uncertainty.").into(),
         Msg::StatementHistory => "Statement history".into(),
         // </12.7>
@@ -2808,7 +2815,20 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::OnlyOriginalFiles => "Only .pdf, .docx, .png, .jpg or .webp files are supported.".into(),
         Msg::OfflineCorrectionHelp => "Correct the record as a new version under the same record. Enter the corrected text in full; you may attach the original (a scan or photo of the record). The earlier versions and who recorded them stay readable.".into(),
         // </3.17>
+        // <15.2>
+        Msg::Refused(reason) => refused(reason),
+        // </15.2>
+        // The text a member typed, shown as it was typed.
+        Msg::Verbatim(text) => text.into(),
     }
+}
+
+/// The wording of a refusal: its code's sentence, or the generic refusal for a
+/// code this build does not know.
+fn refused(reason: Rejection) -> Cow<'static, str> {
+    reason
+        .code()
+        .map_or_else(|| text(Msg::RefusalGeneric), refusal_en::text)
 }
 
 /// A visible label, the material's title and, among same-titled visible

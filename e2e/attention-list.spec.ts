@@ -8,7 +8,7 @@ import {
   announced, answeredAttentionRequests, answerPreview, applicationNotifications, ask, attention, attentionItems, attentionRead as readAttention, attentionReadsOf, attentionText, captureSources, composer, dissentRow,
   expectSelection, followAttentionRequests, form, goToArea, holdAttentionRead, incoming, incomingState, itemByKey, itemLines, mainSettled, markRead, memberSections, noLeaks, notificationForm, notificationsRegion,
   openHome, openSession, openSettings, openTopic, openUnderstanding, permissionRow, privatePanel, readySettings, recordAnchor, recordAnnouncements, refusedTopicRead, replay,
-  requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, signOut, useSettings, workbench,
+  requestPreview, routes, run, saveSettings, sentList, settingsForm, signIn, signOut, useSettings, workbench, expectUnknownTarget,
 } from "./support";
 import type { AttentionTraffic, AttentionVisit, Delivery, HeldAttentionRead, Settings } from "./support";
 
@@ -320,7 +320,7 @@ test("S-12 personal notification settings persist, never change the list, and do
     for (const id of [fixture.other, randomUUID()]) {
       const result = await replay(consultant, before.request, { topic_id: id, minimum: null });
       expect(result.ok).toBe(false);
-      expect(result.text).toContain("not found");
+      expectUnknownTarget(result.text);
       reads.push({ status: result.status, text: result.text });
     }
     expect(reads[0]).toEqual(reads[1]);

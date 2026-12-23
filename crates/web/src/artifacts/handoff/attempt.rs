@@ -18,9 +18,11 @@
 //! until a refusal clears them.
 
 use crate::i18n::Msg;
+use crate::refusal::rejection_of;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::delivery::{HandoffDeliveryRequestWire, HandoffExportRequestWire};
+use ideapot_wire::MessageCodeWire;
 use std::collections::BTreeMap;
 
 /// How the frame's candidate and record read stands for this render.
@@ -65,41 +67,31 @@ pub(crate) fn visible<T>(read: ReadState, snapshot: Option<T>) -> Option<T> {
 pub(crate) enum CommandFailure {
     /// "not found": the topic is gone for this member.
     Lost,
-    /// Definitely not recorded, in the catalog's words or the server's own
-    /// sentence.
+    /// Definitely not recorded, in the catalog's words (a refusal's code with
+    /// its export numbers, or the form's own sentence).
     Refused(Msg),
-    /// Definitely not recorded, in the server's own sentence, which names an
-    /// export number (a re-delivery refusal).
-    Told(String),
     /// The server may or may not have recorded it.
     Unknown,
 }
 
-/// `conflict` words a definite conflict; `known` finds the server's own
-/// refusals. Any other message and any transport failure leave the outcome
-/// unknown.
+/// `conflict` words a definite conflict; `known` says which codes are the
+/// command's own refusals. Any other code and any transport failure leave the
+/// outcome unknown.
 pub(crate) fn command_failure(
     error: &ServerFnError,
     conflict: Msg,
-    known: impl Fn(&str) -> Option<&'static str>,
+    known: impl Fn(MessageCodeWire) -> bool,
 ) -> CommandFailure {
-    let ServerFnError::ServerError { message, .. } = error else {
+    if !matches!(error, ServerFnError::ServerError { .. }) {
         return CommandFailure::Unknown;
-    };
-    if message == crate::machine_text::NOT_FOUND {
-        return CommandFailure::Lost;
     }
-    if message == crate::machine_text::CONFLICT {
-        return CommandFailure::Refused(conflict);
+    let refusal = rejection_of(error);
+    match refusal.code() {
+        Some(MessageCodeWire::NotFound) => CommandFailure::Lost,
+        Some(MessageCodeWire::ContextChanged) => CommandFailure::Refused(conflict),
+        Some(code) if known(code) => CommandFailure::Refused(Msg::Refused(refusal)),
+        _ => CommandFailure::Unknown,
     }
-    known(message.as_str()).map_or(CommandFailure::Unknown, |text| {
-        CommandFailure::Refused(Msg::ServerSentence(text.to_owned()))
-    })
-}
-
-/// The text of `texts` equal to `message`, as the wire's own constant.
-pub(crate) fn known_text(texts: &[&'static str], message: &str) -> Option<&'static str> {
-    texts.iter().find(|text| **text == message).copied()
 }
 
 /// What a settled answer asks of the frame.
@@ -177,7 +169,7 @@ impl<R: Clone> Attempt<R> {
                 self.pending = false;
                 self.unknown = true;
             }
-            None | Some(CommandFailure::Refused(_) | CommandFailure::Told(_)) => {
+            None | Some(CommandFailure::Refused(_)) => {
                 self.retained = None;
                 self.pending = false;
                 self.unknown = false;

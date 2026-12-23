@@ -66,18 +66,15 @@ use digest::{register_digest, Expectation};
 use ideapot_domain::connector::connector_scope_stream_id;
 use ideapot_kernel::hashchain::EventHeader;
 use ideapot_wire::connector::{
-    online_address_problem, online_refetch_failed, OnlineExpectationWire,
-    OnlineMaterialPreviewRequestWire, OnlineMaterialPreviewWire, OnlineMaterialReceiptWire,
-    OnlineMaterialRegisterWire, OnlineSourceWire, OnlineSourcesWire, ONLINE_ADDRESS_NOT_ALLOWED,
-    ONLINE_CHANGED, ONLINE_CHOOSE_SOURCE, ONLINE_NOT_HUMAN, ONLINE_NOW_FETCHABLE,
-    ONLINE_PREVIEW_FIRST, ONLINE_TITLE_CONTROL, ONLINE_TITLE_EMPTY, ONLINE_TITLE_MAX_CHARS,
-    ONLINE_TITLE_TOO_LONG,
+    online_address_problem, OnlineExpectationWire, OnlineMaterialPreviewRequestWire,
+    OnlineMaterialPreviewWire, OnlineMaterialReceiptWire, OnlineMaterialRegisterWire,
+    OnlineSourceWire, OnlineSourcesWire, ONLINE_TITLE_MAX_CHARS,
 };
 use ideapot_wire::connector::{
     ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire, ImportOnlineOutcomeWire,
-    ONLINE_IMPORT_AGAIN_REASON, ONLINE_IMPORT_NOT_HUMAN, ONLINE_IMPORT_NOT_REGISTRANT,
-    ONLINE_IMPORT_NOT_UNCONFIRMED, ONLINE_IMPORT_SCOPE_REVOKED, ONLINE_MATERIAL_UNAVAILABLE,
+    ONLINE_IMPORT_AGAIN_REASON,
 };
+use ideapot_wire::{ConnectorIssueWire, MessageCodeWire, RefusalFieldWire};
 use normalize::{document, Document};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -107,11 +104,11 @@ pub struct ConnectorPorts<'a> {
 }
 
 fn refused(problem: AddressProblem) -> WorkbenchError {
-    WorkbenchError::Invalid(problem.message().into())
+    WorkbenchError::Invalid(problem.code())
 }
 
 fn not_allowed() -> WorkbenchError {
-    WorkbenchError::Invalid(ONLINE_ADDRESS_NOT_ALLOWED.into())
+    WorkbenchError::Invalid(MessageCodeWire::OnlineAddressNotAllowed)
 }
 
 /// The topic's scope grants, every active body read back and verified
@@ -130,7 +127,9 @@ async fn scopes(
 /// The connection field every fetching command starts with.
 fn chosen(connection: &str) -> Result<&str, WorkbenchError> {
     if connection.is_empty() {
-        return Err(WorkbenchError::Invalid(ONLINE_CHOOSE_SOURCE.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::OnlineSource,
+        }));
     }
     Ok(connection)
 }
@@ -139,9 +138,7 @@ fn chosen(connection: &str) -> Result<&str, WorkbenchError> {
 /// port call; the rest of the check needs the connection and comes after
 /// authorization.
 fn precheck(raw_address: &str) -> Result<(), WorkbenchError> {
-    online_address_problem(raw_address).map_or(Ok(()), |sentence| {
-        Err(WorkbenchError::Invalid(sentence.into()))
-    })
+    online_address_problem(raw_address).map_or(Ok(()), |code| Err(WorkbenchError::Invalid(code)))
 }
 
 /// The connection and origin check, for an authorized member only: an unknown
@@ -275,7 +272,7 @@ async fn credentialed<R: Read>(
     let _permit = ports
         .admission
         .admit(member, connection_id, ports.clock.now_micros())
-        .map_err(|refusal| WorkbenchError::Invalid(refusal.message().into()))?;
+        .map_err(|refusal| WorkbenchError::Invalid(refusal.code()))?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let first = match auth {
         ConnectorAuth::None => None,
@@ -387,7 +384,7 @@ pub async fn online_sources(
     topic_id: Uuid,
 ) -> Result<OnlineSourcesWire, WorkbenchError> {
     super::observe::command(SERVICE, SOURCES, topic_id, async {
-        let principal_id = person(principal, ONLINE_NOT_HUMAN)?;
+        let principal_id = person(principal)?;
         authorize(ports, principal_id, topic_id).await?;
         let loaded = scopes(ports, topic_id).await?;
         // A member removed while the bodies were read gets nothing.
@@ -446,7 +443,7 @@ pub async fn preview_online_material(
 ) -> Result<OnlineMaterialPreviewWire, WorkbenchError> {
     let topic_id = request.topic_id;
     super::observe::command(SERVICE, PREVIEW, topic_id, async {
-        let principal_id = person(principal, ONLINE_NOT_HUMAN)?;
+        let principal_id = person(principal)?;
         let connection_id = chosen(&request.connection)?;
         precheck(&request.address)?;
         let normalized = normalize_address(&request.address).map_err(refused)?;
@@ -554,27 +551,42 @@ fn receipt(
     Ok(receipt)
 }
 
+/// The closed reason a refusal names for a failed fetch.
+fn issue_wire(issue: ConnectorIssue) -> ConnectorIssueWire {
+    match issue {
+        ConnectorIssue::TimedOut => ConnectorIssueWire::TimedOut,
+        ConnectorIssue::TooLarge => ConnectorIssueWire::TooLarge,
+        ConnectorIssue::UnsupportedFormat => ConnectorIssueWire::UnsupportedFormat,
+        ConnectorIssue::AccessDenied => ConnectorIssueWire::AccessDenied,
+        ConnectorIssue::NotFound => ConnectorIssueWire::NotFound,
+        ConnectorIssue::ProviderError => ConnectorIssueWire::ProviderError,
+        ConnectorIssue::RateLimited => ConnectorIssueWire::RateLimited,
+        ConnectorIssue::InvalidResponse => ConnectorIssueWire::InvalidResponse,
+        ConnectorIssue::ConnectionNotConfigured => ConnectorIssueWire::ConnectionNotConfigured,
+        ConnectorIssue::CredentialsMissing => ConnectorIssueWire::CredentialsMissing,
+        ConnectorIssue::NotAFile => ConnectorIssueWire::NotAFile,
+        ConnectorIssue::LfsPointer => ConnectorIssueWire::LfsPointer,
+        ConnectorIssue::DirectConversation => ConnectorIssueWire::DirectConversation,
+    }
+}
+
 async fn register_inner(
     ports: &ConnectorPorts<'_>,
     principal: &Principal,
     request: OnlineMaterialRegisterWire,
 ) -> Result<(OnlineMaterialReceiptWire, bool), WorkbenchError> {
-    let principal_id = person(principal, ONLINE_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let connection_id = chosen(&request.connection)?;
     precheck(&request.address)?;
     let title = raw_line(
         &request.title,
         ONLINE_TITLE_MAX_CHARS,
-        [
-            ONLINE_TITLE_EMPTY,
-            ONLINE_TITLE_CONTROL,
-            ONLINE_TITLE_TOO_LONG,
-        ],
+        RefusalFieldWire::MaterialTitle,
     )?;
     let expectation = match &request.expectation {
         OnlineExpectationWire::Fetched { sha256 } => Expectation::Fetched(
             ContentDigest::parse(sha256)
-                .map_err(|_| WorkbenchError::Invalid(ONLINE_PREVIEW_FIRST.into()))?,
+                .map_err(|_| WorkbenchError::Invalid(MessageCodeWire::OnlinePreviewFirst))?,
         ),
         OnlineExpectationWire::Unconfirmed => Expectation::Unconfirmed,
     };
@@ -611,7 +623,7 @@ async fn register_inner(
         match (expectation, attempted) {
             (Expectation::Fetched(previewed), Attempt::Fetched(document)) => {
                 if document.sha256 != previewed {
-                    return Err(WorkbenchError::Invalid(ONLINE_CHANGED.into()));
+                    return Err(WorkbenchError::Invalid(MessageCodeWire::OnlineChanged));
                 }
                 let revision = content(&mut writes, ports.ids, document.revision.clone());
                 (
@@ -624,12 +636,14 @@ async fn register_inner(
                 )
             }
             (Expectation::Fetched(_), Attempt::Failed(issue)) => {
-                return Err(WorkbenchError::Invalid(online_refetch_failed(
-                    issue.describe(),
-                )));
+                return Err(WorkbenchError::Invalid(
+                    MessageCodeWire::OnlineRefetchFailed {
+                        issue: issue_wire(issue),
+                    },
+                ));
             }
             (Expectation::Unconfirmed, Attempt::Fetched(_)) => {
-                return Err(WorkbenchError::Invalid(ONLINE_NOW_FETCHABLE.into()));
+                return Err(WorkbenchError::Invalid(MessageCodeWire::OnlineNowFetchable));
             }
             (Expectation::Unconfirmed, Attempt::Failed(issue)) => (
                 content(&mut writes, ports.ids, String::new()),
@@ -785,7 +799,7 @@ fn unconfirmed_import(issue: ConnectorIssue) -> ImportOnlineMaterialAgainWire {
 }
 
 fn material_unavailable() -> WorkbenchError {
-    WorkbenchError::Invalid(ONLINE_MATERIAL_UNAVAILABLE.into())
+    WorkbenchError::Invalid(MessageCodeWire::OnlineMaterialUnavailable)
 }
 
 fn import_receipt(
@@ -833,7 +847,7 @@ async fn import_again_inner(
     principal: &Principal,
     request: ImportOnlineMaterialAgainRequestWire,
 ) -> Result<(ImportOnlineMaterialAgainWire, bool), WorkbenchError> {
-    let principal_id = person(principal, ONLINE_IMPORT_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     if request.expected_version == 0 {
         return Err(material_unavailable());
     }
@@ -857,7 +871,9 @@ async fn import_again_inner(
         .ok_or_else(material_unavailable)?;
     let registration = &material.registration;
     if registration.registered_by != principal_id {
-        return Err(WorkbenchError::Invalid(ONLINE_IMPORT_NOT_REGISTRANT.into()));
+        return Err(WorkbenchError::Invalid(
+            MessageCodeWire::OnlineNotRegistrant,
+        ));
     }
     if material.malformed() {
         return Err(WorkbenchError::Unavailable);
@@ -882,14 +898,14 @@ async fn import_again_inner(
                 .is_none_or(|grant| !loaded.state.same_scope_is_active(&source.connection, grant))
         })
     {
-        return Err(WorkbenchError::Invalid(ONLINE_IMPORT_SCOPE_REVOKED.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::OnlineScopeRevoked));
     }
     let Some(current) = material
         .current_connector()
         .filter(|source| source.issue.is_some())
     else {
         return Err(WorkbenchError::Invalid(
-            ONLINE_IMPORT_NOT_UNCONFIRMED.into(),
+            MessageCodeWire::OnlineNotUnconfirmed,
         ));
     };
     if material.version != request.expected_version {

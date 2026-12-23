@@ -12,6 +12,7 @@
 //! own batch. Reads, attention items and notifications show it by number
 //! only, to current members, with no extra snapshot.
 
+use ideapot_wire::MessageCodeWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -78,13 +79,12 @@ const C: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, A, B, C];
 
-const HALTED: &str = "This execution is halted pending a joint judgment. Progress and completion are recorded again only after every required judge states Resume.";
-const HALTED_NEEDS_JUDGMENT: &str = "A halted execution can only be stopped or resumed.";
-const STOPPED: &str = "This execution is stopped. Progress and completion are recorded again only after every required judge states Resume.";
-const STOPPED_NEEDS_RESUME: &str = "A stopped execution can only be kept stopped or resumed.";
-const NOT_RECORDER: &str = "Only related members and the assignee can record progress.";
-const NOT_JUDGE: &str =
-    "Only the topic owner and related members can state a judgment on an execution.";
+const HALTED: MessageCodeWire = MessageCodeWire::ExecutionHalted;
+const HALTED_NEEDS_JUDGMENT: MessageCodeWire = MessageCodeWire::ExecutionJudgmentHalted;
+const STOPPED: MessageCodeWire = MessageCodeWire::ExecutionStopped;
+const STOPPED_NEEDS_RESUME: MessageCodeWire = MessageCodeWire::ExecutionJudgmentStopped;
+const NOT_RECORDER: MessageCodeWire = MessageCodeWire::ExecutionNotRecorder;
+const NOT_JUDGE: MessageCodeWire = MessageCodeWire::ExecutionNotJudge;
 const HALTED_IMPACT: &str = "It is treated as irreversible, so its progress and completion are refused until every required judge states the same judgment. Silence is not a judgment.";
 const NEEDED_IMPACT: &str = "It is reversible and may continue, but it needs a judgment with its risk and conditions from every required judge. Silence is not a judgment.";
 
@@ -110,8 +110,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn cite(material_id: Uuid, version: u64) -> MaterialCitationWire {

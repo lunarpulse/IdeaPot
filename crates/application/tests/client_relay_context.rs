@@ -17,6 +17,7 @@
 //! marked claims; S-11 offers the same candidates to every member and shows
 //! each marked record at its marked version; AI outputs never go stale.
 
+use ideapot_wire::MessageCodeWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -82,11 +83,10 @@ const D: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, B, C, D];
 
-const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
-const TOO_MANY: &str = "Mark at most 8 records the client's words change.";
-const DUPLICATE: &str = "Mark each claim, invariant or the decision only once.";
-const NO_SUCH_TARGET: &str =
-    "Choose what the client's words change from this topic's claims, invariants and decision.";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const TOO_MANY: MessageCodeWire = MessageCodeWire::TooManyClientChanges;
+const DUPLICATE: MessageCodeWire = MessageCodeWire::DuplicateClientChange;
+const NO_SUCH_TARGET: MessageCodeWire = MessageCodeWire::UnknownClientChange;
 const GENERIC: &str = "Topic context changed — review your understanding again.";
 const FORMER: &str = "a former member";
 
@@ -124,8 +124,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {

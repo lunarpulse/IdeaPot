@@ -15,6 +15,7 @@ use ideapot_kernel::{
     sha2::{Digest, Sha256},
 };
 use ideapot_wire::workbench::*;
+use ideapot_wire::{MessageCodeWire, OriginalKindWire, RefusalFieldWire};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -27,16 +28,17 @@ pub enum WorkbenchError {
     NotFound,
     Conflict,
     Unavailable,
-    Invalid(String),
+    /// A definite refusal of the request, as the closed code the screen words.
+    Invalid(MessageCodeWire),
 }
 impl core::fmt::Display for WorkbenchError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::NotFound => "not found",
-            Self::Conflict => "Context changed since you loaded it; reload to compare",
-            Self::Unavailable => "Topic workbench unavailable",
-            Self::Invalid(reason) => reason.as_str(),
-        })
+        match self {
+            Self::NotFound => f.write_str("NotFound"),
+            Self::Conflict => f.write_str("ContextChanged"),
+            Self::Unavailable => f.write_str("Unavailable"),
+            Self::Invalid(code) => f.write_str(&ideapot_wire::refusal_token(*code)),
+        }
     }
 }
 impl std::error::Error for WorkbenchError {}
@@ -2316,9 +2318,14 @@ fn extraction_labels(attachment: Option<&MaterialAttachment>) -> (Option<String>
         },
     }
 }
-pub(crate) fn required(value: &str, reason: &'static str) -> Result<(), WorkbenchError> {
+/// A refusal of the request as `code`.
+pub(crate) fn refuse(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
+}
+/// A refusal of a blank value of `field`.
+pub(crate) fn required(value: &str, field: RefusalFieldWire) -> Result<(), WorkbenchError> {
     if value.trim().is_empty() {
-        Err(WorkbenchError::Invalid(reason.into()))
+        Err(refuse(MessageCodeWire::Required { field }))
     } else {
         Ok(())
     }
@@ -2329,9 +2336,9 @@ fn parse_state(value: &str) -> Result<EpistemicState, WorkbenchError> {
         "Conditional assumption" => Ok(EpistemicState::ConditionalAssumption),
         "If premise" => Ok(EpistemicState::IfPremise),
         "Uncertainty" => Ok(EpistemicState::Uncertainty),
-        _ => Err(WorkbenchError::Invalid(
-            "Choose a verification state".into(),
-        )),
+        _ => Err(refuse(MessageCodeWire::Choose {
+            field: RefusalFieldWire::VerificationState,
+        })),
     }
 }
 fn parse_form(value: &str) -> Result<ContributionForm, WorkbenchError> {
@@ -2339,7 +2346,9 @@ fn parse_form(value: &str) -> Result<ContributionForm, WorkbenchError> {
         "Claim" => Ok(ContributionForm::Claim),
         "Opinion" => Ok(ContributionForm::Opinion),
         "Insight" => Ok(ContributionForm::Insight),
-        _ => Err(WorkbenchError::Invalid("Choose a contribution form".into())),
+        _ => Err(refuse(MessageCodeWire::Choose {
+            field: RefusalFieldWire::ContributionForm,
+        })),
     }
 }
 /// Whether an observation's stored marker text is what its source's pin says:
@@ -2401,18 +2410,15 @@ fn citations(
             return Err(WorkbenchError::Unavailable);
         }
         if material.excluded() {
-            return Err(WorkbenchError::Invalid(
-                if material.unavailable() {
-                    "Withdrawn or unavailable material cannot be cited as evidence"
-                } else if material.registration.connector.is_some() && material.is_unconfirmed() {
-                    "Online material whose source was not fetched cannot be cited as evidence"
-                } else if material.scope_revoked() {
-                    "Material whose connector scope was revoked cannot be cited as evidence"
-                } else {
-                    "Material with unconfirmed extraction cannot be cited as evidence"
-                }
-                .into(),
-            ));
+            return Err(refuse(if material.unavailable() {
+                MessageCodeWire::EvidenceWithdrawn
+            } else if material.registration.connector.is_some() && material.is_unconfirmed() {
+                MessageCodeWire::EvidenceNotFetched
+            } else if material.scope_revoked() {
+                MessageCodeWire::EvidenceScopeRevoked
+            } else {
+                MessageCodeWire::EvidenceUnconfirmed
+            }));
         }
         if citation.version != material.version {
             return Err(WorkbenchError::Conflict);
@@ -2548,45 +2554,38 @@ pub(crate) fn objection_models(
     }
     objections.into_values().collect()
 }
-pub(crate) fn domain_error(error: impl core::fmt::Display) -> WorkbenchError {
-    WorkbenchError::Invalid(error.to_string())
+/// The refusal a domain error is, as the code its screen words. The error's
+/// own sentence is never carried.
+pub(crate) fn domain_error(error: impl super::refusal::Refuse) -> WorkbenchError {
+    WorkbenchError::Invalid(error.code())
 }
 fn blob_error(error: BlobStoreError) -> WorkbenchError {
     match error {
-        BlobStoreError::Missing(_) => WorkbenchError::Invalid(
-            "The uploaded original is missing; upload the file again".into(),
-        ),
-        BlobStoreError::Integrity(_) => WorkbenchError::Invalid(
-            "The uploaded original does not match its digest; upload the file again".into(),
-        ),
+        BlobStoreError::Missing(_) => refuse(MessageCodeWire::OriginalMissing),
+        BlobStoreError::Integrity(_) => refuse(MessageCodeWire::OriginalDigestMismatch),
         BlobStoreError::Storage(_) => WorkbenchError::Unavailable,
     }
 }
-/// The user-facing name of a channel's originals.
-fn channel_label(channel: InputChannel) -> &'static str {
+/// The wire name of a channel's originals.
+fn original_kind(channel: InputChannel) -> OriginalKindWire {
     match channel {
-        InputChannel::Pdf => "PDF",
-        InputChannel::Docx => "DOCX",
-        InputChannel::Image => "image",
+        InputChannel::Pdf => OriginalKindWire::Pdf,
+        InputChannel::Docx => OriginalKindWire::Docx,
+        InputChannel::Image => OriginalKindWire::Image,
     }
 }
 
 /// Refusal of a file that is not an original of `channel`.
 fn not_channel(channel: InputChannel) -> WorkbenchError {
-    WorkbenchError::Invalid(match channel {
-        InputChannel::Image => "The file is not a PNG, JPEG or WebP image".into(),
-        _ => format!("The file is not a {}", channel_label(channel)),
+    refuse(MessageCodeWire::NotOriginalOf {
+        kind: original_kind(channel),
     })
 }
 
 /// Refusal of a new version whose file leaves the material's channel.
 fn choose_channel(channel: InputChannel) -> WorkbenchError {
-    WorkbenchError::Invalid(match channel {
-        InputChannel::Image => "Choose a .png, .jpg or .webp file".into(),
-        _ => format!(
-            "Choose a .{} file",
-            channel_label(channel).to_ascii_lowercase()
-        ),
+    refuse(MessageCodeWire::ChooseOriginalOf {
+        kind: original_kind(channel),
     })
 }
 
@@ -2610,10 +2609,9 @@ async fn verified_original(
         InputChannel::Image => budget.image.max_bytes,
     };
     if upload.blob.size_bytes > max_bytes {
-        return Err(WorkbenchError::Invalid(format!(
-            "The {} exceeds the input size limit",
-            channel_label(channel)
-        )));
+        return Err(refuse(MessageCodeWire::OriginalTooLarge {
+            kind: original_kind(channel),
+        }));
     }
     let bytes = blobs.get(&upload.blob).await.map_err(blob_error)?;
     if crate::signature_media_type(&bytes) != Some(named_media_type) {
@@ -2633,39 +2631,40 @@ fn interpreted_body(
 ) -> Result<Option<String>, WorkbenchError> {
     if channel != Some(InputChannel::Image) {
         if interpretation.is_some() || position.is_some() {
-            return Err(WorkbenchError::Invalid(
-                "Only an image takes an interpretation and position".into(),
-            ));
+            return Err(refuse(MessageCodeWire::ImageOnlyInterpretation));
         }
         return Ok(None);
     }
     let interpretation = interpretation.as_deref().map_or("", str::trim);
     let position = position.as_deref().map_or("", str::trim);
     if interpretation.is_empty() || position.is_empty() {
-        return Err(WorkbenchError::Invalid(
-            "Enter the interpretation and its position in the image".into(),
-        ));
+        return Err(refuse(MessageCodeWire::InterpretationRequired));
     }
     let budget = &crate::input_budget::input_budget().image;
-    for (name, text, limit) in [
+    for (field, text, limit) in [
         (
-            "interpretation",
+            RefusalFieldWire::Interpretation,
             interpretation,
             budget.max_interpretation_chars,
         ),
-        ("position", position, budget.max_position_chars),
+        (
+            RefusalFieldWire::Position,
+            position,
+            budget.max_position_chars,
+        ),
     ] {
         let limit_chars = usize::try_from(limit).unwrap_or(usize::MAX);
         if text.chars().nth(limit_chars).is_some() {
-            return Err(WorkbenchError::Invalid(format!(
-                "The {name} exceeds {limit} characters"
-            )));
+            return Err(refuse(MessageCodeWire::TooLong {
+                field,
+                limit: u64::from(limit),
+            }));
         }
     }
     if position.contains(['\n', '\r']) {
-        return Err(WorkbenchError::Invalid(
-            "Enter the position on one line".into(),
-        ));
+        return Err(refuse(MessageCodeWire::OneLine {
+            field: RefusalFieldWire::Position,
+        }));
     }
     Ok(Some(format!("[region: {position}]\n\n{interpretation}")))
 }
@@ -2684,19 +2683,24 @@ const MISSING_MARKER: &str = "[missing record]";
 fn offline_record(
     record: OfflineRecordWire,
 ) -> Result<(OfflineKind, String, String), WorkbenchError> {
-    let invalid = |reason: &str| Err(WorkbenchError::Invalid(reason.into()));
     let kind = match record.kind.as_str() {
         "Record" => OfflineKind::Record,
         "Explanation" => OfflineKind::Explanation,
         "Missing" => OfflineKind::Missing,
-        _ => return invalid("Choose the kind of offline record"),
+        _ => {
+            return Err(refuse(MessageCodeWire::Choose {
+                field: RefusalFieldWire::OfflineKind,
+            }))
+        }
     };
     let context = record.participation_context.trim().to_owned();
     let quote = trimmed_text(record.quote);
     let interpretation = trimmed_text(record.interpretation);
     let reason = trimmed_text(record.reason);
     if context.is_empty() {
-        return invalid("Enter who took part and in which role");
+        return Err(refuse(MessageCodeWire::Required {
+            field: RefusalFieldWire::ParticipationContext,
+        }));
     }
     let body = offline_blocks(kind, Some(&context), quote, interpretation, reason)?;
     Ok((kind, context, body))
@@ -2731,48 +2735,61 @@ fn offline_blocks(
     interpretation: Option<String>,
     reason: Option<String>,
 ) -> Result<String, WorkbenchError> {
-    let invalid = |reason: &str| Err(WorkbenchError::Invalid(reason.into()));
+    let required = |field| Err(refuse(MessageCodeWire::Required { field }));
     match kind {
         OfflineKind::Record if reason.is_some() => {
-            return invalid("Only a missing record takes a reason")
+            return Err(refuse(MessageCodeWire::OnlyMissingTakesReason))
         }
-        OfflineKind::Record if quote.is_none() => {
-            return invalid("Enter the direct quote of the record")
-        }
+        OfflineKind::Record if quote.is_none() => return required(RefusalFieldWire::DirectQuote),
         OfflineKind::Explanation if quote.is_some() => {
-            return invalid("A recorder explanation has no direct quote; choose a direct record")
+            return Err(refuse(MessageCodeWire::ExplanationHasNoQuote))
         }
         OfflineKind::Explanation if reason.is_some() => {
-            return invalid("Only a missing record takes a reason")
+            return Err(refuse(MessageCodeWire::OnlyMissingTakesReason))
         }
         OfflineKind::Explanation if interpretation.is_none() => {
-            return invalid("Enter the recorder's interpretation")
+            return required(RefusalFieldWire::RecorderInterpretation)
         }
         OfflineKind::Missing if quote.is_some() || interpretation.is_some() => {
-            return invalid("A missing record has no quote or interpretation")
+            return Err(refuse(MessageCodeWire::MissingHasNoQuote))
         }
-        OfflineKind::Missing if reason.is_none() => return invalid("Enter why no record exists"),
+        OfflineKind::Missing if reason.is_none() => {
+            return required(RefusalFieldWire::MissingReason)
+        }
         _ => {}
     }
     let budget = &crate::input_budget::input_budget().offline;
-    for (name, value, limit) in [
-        ("participation context", context, budget.max_context_chars),
-        ("quote", quote.as_ref(), budget.max_quote_chars),
+    for (field, value, limit) in [
         (
-            "interpretation",
+            RefusalFieldWire::ParticipationContext,
+            context,
+            budget.max_context_chars,
+        ),
+        (
+            RefusalFieldWire::DirectQuote,
+            quote.as_ref(),
+            budget.max_quote_chars,
+        ),
+        (
+            RefusalFieldWire::RecorderInterpretation,
             interpretation.as_ref(),
             budget.max_interpretation_chars,
         ),
-        ("reason", reason.as_ref(), budget.max_reason_chars),
+        (
+            RefusalFieldWire::MissingReason,
+            reason.as_ref(),
+            budget.max_reason_chars,
+        ),
     ] {
         let Some(value) = value else {
             continue;
         };
         let limit_chars = usize::try_from(limit).unwrap_or(usize::MAX);
         if value.chars().nth(limit_chars).is_some() {
-            return Err(WorkbenchError::Invalid(format!(
-                "The {name} exceeds {limit} characters"
-            )));
+            return Err(refuse(MessageCodeWire::TooLong {
+                field,
+                limit: u64::from(limit),
+            }));
         }
         // A marker line inside a field would split its block on display.
         if value.lines().any(|line| {
@@ -2781,9 +2798,7 @@ fn offline_blocks(
                 QUOTE_MARKER | INTERPRETATION_MARKER | MISSING_MARKER
             )
         }) {
-            return Err(WorkbenchError::Invalid(format!(
-                "The {name} must not contain a [quote], [interpretation] or [missing record] line"
-            )));
+            return Err(refuse(MessageCodeWire::MarkerLine { field }));
         }
     }
     let blocks: Vec<String> = [
@@ -2887,9 +2902,7 @@ async fn active_reservation(
     if active {
         Ok(())
     } else {
-        Err(WorkbenchError::Invalid(
-            "The uploaded original expired; upload the file again".into(),
-        ))
+        Err(refuse(MessageCodeWire::OriginalExpired))
     }
 }
 
@@ -3039,9 +3052,7 @@ async fn handle_workbench_inner(
     if matches!(request.action, WorkbenchActionWire::AdoptClaimDraft { .. })
         && principal.actor.kind != ideapot_kernel::hashchain::ActorKind::Human
     {
-        return Err(WorkbenchError::Invalid(
-            "Only a person can adopt a claim draft".into(),
-        ));
+        return Err(refuse(MessageCodeWire::PersonRequired));
     }
     let principal_id = principal
         .actor
@@ -3156,8 +3167,8 @@ async fn handle_workbench_inner(
             purpose,
             reason,
         } => {
-            required(&purpose, "Purpose is required")?;
-            required(&reason, "A change reason is required")?;
+            required(&purpose, RefusalFieldWire::Purpose)?;
+            required(&reason, RefusalFieldWire::ChangeReason)?;
             let previous = fold.purpose.as_ref().ok_or(WorkbenchError::NotFound)?;
             if previous.version != purpose_version {
                 return Err(WorkbenchError::Conflict);
@@ -3194,7 +3205,7 @@ async fn handle_workbench_inner(
             product_owner,
             reason,
         } => {
-            required(&reason, "A change reason is required")?;
+            required(&reason, RefusalFieldWire::ChangeReason)?;
             if fold.profile_history.len() as u64 != profile_version {
                 return Err(WorkbenchError::Conflict);
             }
@@ -3217,11 +3228,7 @@ async fn handle_workbench_inner(
                             .get(member)
                             .is_some_and(|name| *name == product_owner)
                     })
-                    .ok_or_else(|| {
-                        WorkbenchError::Invalid(
-                            "The product owner must be a current topic member".into(),
-                        )
-                    })?
+                    .ok_or_else(|| refuse(MessageCodeWire::OwnerNotMember))?
             };
             let previous = topic_state.profile.as_ref();
             let mut next = |current: Option<&ContentRef>, body: String| {
@@ -3269,9 +3276,9 @@ async fn handle_workbench_inner(
             source,
             applicability,
         } => {
-            required(&statement, "Invariant statement is required")?;
-            required(&source, "Invariant source is required")?;
-            required(&applicability, "Invariant applicability is required")?;
+            required(&statement, RefusalFieldWire::InvariantStatement)?;
+            required(&source, RefusalFieldWire::InvariantSource)?;
+            required(&applicability, RefusalFieldWire::InvariantApplicability)?;
             let invariant_id = ids.next_uuid();
             let event = topic::decide_propose_invariant(
                 &topic_state,
@@ -3302,10 +3309,10 @@ async fn handle_workbench_inner(
             if invariant.version != version {
                 return Err(WorkbenchError::Conflict);
             }
-            required(&statement, "Invariant statement is required")?;
-            required(&source, "Invariant source is required")?;
-            required(&applicability, "Invariant applicability is required")?;
-            required(&reason, "A change reason is required")?;
+            required(&statement, RefusalFieldWire::InvariantStatement)?;
+            required(&source, RefusalFieldWire::InvariantSource)?;
+            required(&applicability, RefusalFieldWire::InvariantApplicability)?;
+            required(&reason, RefusalFieldWire::ChangeReason)?;
             let event = topic::decide_revise_invariant(
                 &topic_state,
                 topic::ReviseInvariant {
@@ -3344,10 +3351,7 @@ async fn handle_workbench_inner(
                         || interpretation.is_some()
                         || position.is_some()
                     {
-                        return Err(WorkbenchError::Invalid(
-                            "An offline record takes no file; register the original separately"
-                                .into(),
-                        ));
+                        return Err(refuse(MessageCodeWire::OfflineTakesNoFile));
                     }
                     let (kind, context, body) = offline_record(record)?;
                     (None, None, body, Some((kind, context)))
@@ -3355,24 +3359,22 @@ async fn handle_workbench_inner(
                 None => {
                     let kind = crate::original_kind(&filename);
                     if kind.is_none() && !filename.to_ascii_lowercase().ends_with(".md") {
-                        return Err(WorkbenchError::Invalid(
-                            "Choose a .md, .pdf, .docx, .png, .jpg or .webp file".into(),
-                        ));
+                        return Err(refuse(MessageCodeWire::ChooseMaterialFile));
                     }
                     let upload = match (kind, attachment) {
                         (Some(kind), Some(upload)) => Some((kind, upload)),
                         (Some((channel, _)), None) => {
-                            return Err(WorkbenchError::Invalid(format!(
-                                "Upload the {} original before registering",
-                                channel_label(channel)
-                            )))
+                            return Err(refuse(MessageCodeWire::UploadOriginalFirst {
+                                kind: original_kind(channel),
+                            }))
                         }
-                        (None, Some(_)) => return Err(WorkbenchError::Invalid(
-                            "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original"
-                                .into(),
-                        )),
+                        (None, Some(_)) => {
+                            return Err(refuse(MessageCodeWire::ChooseUploadedOriginal))
+                        }
                         (None, None) => {
-                            required(&body, "The Markdown file must not be empty")?;
+                            if body.trim().is_empty() {
+                                return Err(refuse(MessageCodeWire::MarkdownEmpty));
+                            }
                             None
                         }
                     };
@@ -3384,14 +3386,14 @@ async fn handle_workbench_inner(
                     (upload, interpreted, body, None)
                 }
             };
-            required(&title, "Material title is required")?;
+            required(&title, RefusalFieldWire::MaterialTitle)?;
             let audience = match audience.as_str() {
                 "Topic members" => MaterialAudience::TopicMembers,
                 "Only me" => MaterialAudience::Registrant,
                 _ => {
-                    return Err(WorkbenchError::Invalid(
-                        "Choose who can access this material".into(),
-                    ))
+                    return Err(refuse(MessageCodeWire::Choose {
+                        field: RefusalFieldWire::Audience,
+                    }))
                 }
             };
             let (attachment, body) = match upload {
@@ -3494,16 +3496,12 @@ async fn handle_workbench_inner(
                 return Err(domain_error(source::SourceError::MissingRecordRevision));
             }
             if material.registration.registered_by != principal_id {
-                return Err(WorkbenchError::Invalid(
-                    "Only the registrant can register a new version of material".into(),
-                ));
+                return Err(refuse(MessageCodeWire::RevisionNotRegistrant));
             }
             if material.registration.audience == MaterialAudience::Registrant
                 && material_actively_shared(&snapshot, material_id)
             {
-                return Err(WorkbenchError::Invalid(
-                    "Stop sharing this material before revising it".into(),
-                ));
+                return Err(refuse(MessageCodeWire::StopSharingFirst));
             }
             if material.version != version {
                 return Err(WorkbenchError::Conflict);
@@ -3518,9 +3516,7 @@ async fn handle_workbench_inner(
             let upload = match (offline_kind, current) {
                 (Some(offline), _) => {
                     if position.is_some() {
-                        return Err(WorkbenchError::Invalid(
-                            "Only an image takes an interpretation and position".into(),
-                        ));
+                        return Err(refuse(MessageCodeWire::ImageOnlyInterpretation));
                     }
                     offline_body =
                         Some(offline_correction(offline, &body, interpretation.clone())?);
@@ -3529,16 +3525,12 @@ async fn handle_workbench_inner(
                             Some((channel, media_type, upload))
                         }
                         (Some((channel, _)), None) => {
-                            return Err(WorkbenchError::Invalid(format!(
-                                "Upload the {} original before registering",
-                                channel_label(channel)
-                            )))
+                            return Err(refuse(MessageCodeWire::UploadOriginalFirst {
+                                kind: original_kind(channel),
+                            }))
                         }
                         (None, Some(_)) => {
-                            return Err(WorkbenchError::Invalid(
-                                "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original"
-                                    .into(),
-                            ))
+                            return Err(refuse(MessageCodeWire::ChooseUploadedOriginal))
                         }
                         (None, None) => None,
                     }
@@ -3548,9 +3540,11 @@ async fn handle_workbench_inner(
                         || !filename.to_ascii_lowercase().ends_with(".md")
                         || attachment.is_some()
                     {
-                        return Err(WorkbenchError::Invalid("Choose a .md file".into()));
+                        return Err(refuse(MessageCodeWire::ChooseMarkdownFile));
                     }
-                    required(&body, "The Markdown file must not be empty")?;
+                    if body.trim().is_empty() {
+                        return Err(refuse(MessageCodeWire::MarkdownEmpty));
+                    }
                     None
                 }
                 (None, Some(channel)) => {
@@ -3558,10 +3552,9 @@ async fn handle_workbench_inner(
                         return Err(choose_channel(channel));
                     };
                     let upload = attachment.ok_or_else(|| {
-                        WorkbenchError::Invalid(format!(
-                            "Upload the {} original before registering",
-                            channel_label(channel)
-                        ))
+                        refuse(MessageCodeWire::UploadOriginalFirst {
+                            kind: original_kind(channel),
+                        })
                     })?;
                     Some((channel, media_type, upload))
                 }
@@ -3571,7 +3564,7 @@ async fn handle_workbench_inner(
             } else {
                 interpreted_body(current, interpretation, position)?
             };
-            required(&reason, "Reason for new version is required")?;
+            required(&reason, RefusalFieldWire::VersionReason)?;
             let (attachment, body) = match upload {
                 Some((channel, media_type, upload)) => {
                     let bytes = verified_original(blobs, channel, media_type, &upload).await?;
@@ -3670,7 +3663,7 @@ async fn handle_workbench_inner(
             {
                 return Err(WorkbenchError::Unavailable);
             }
-            required(&reason, "A reason is required")?;
+            required(&reason, RefusalFieldWire::Reason)?;
             let mut state = source::MaterialState::default();
             for recorded in snapshot
                 .events
@@ -3732,7 +3725,7 @@ async fn handle_workbench_inner(
             review_result,
             interprets,
         } => {
-            required(&body, "Claim body is required")?;
+            required(&body, RefusalFieldWire::ClaimBody)?;
             let form = parse_form(&form)?;
             let state = parse_state(&state)?;
             if state == EpistemicState::ConditionalAssumption
@@ -3740,18 +3733,18 @@ async fn handle_workbench_inner(
                     .as_ref()
                     .is_none_or(|condition| condition.trim().is_empty())
             {
-                return Err(WorkbenchError::Invalid(
-                    "A confirmation condition is required for a conditional assumption".into(),
-                ));
+                return Err(refuse(MessageCodeWire::Required {
+                    field: RefusalFieldWire::ConfirmationCondition,
+                }));
             }
             if state == EpistemicState::VerifiedFact
                 && review_result
                     .as_ref()
                     .is_none_or(|result| result.trim().is_empty())
             {
-                return Err(WorkbenchError::Invalid(
-                    "A review result is required for a verified fact".into(),
-                ));
+                return Err(refuse(MessageCodeWire::Required {
+                    field: RefusalFieldWire::ReviewResult,
+                }));
             }
             let evidence = citations(evidence, &allowed, &fold, &mut expected)?;
             let interprets =
@@ -3791,7 +3784,7 @@ async fn handle_workbench_inner(
             if claim.version != version {
                 return Err(WorkbenchError::Conflict);
             }
-            required(&result, "A review result is required")?;
+            required(&result, RefusalFieldWire::ReviewResult)?;
             let interprets = interprets
                 .as_ref()
                 .map(|citations| {
@@ -3805,9 +3798,7 @@ async fn handle_workbench_inner(
             );
             let mut evidence = citations(evidence, &allowed, &fold, &mut expected)?;
             if state == EpistemicState::VerifiedFact && evidence.is_empty() {
-                return Err(WorkbenchError::Invalid(
-                    "A verified fact requires readable evidence".into(),
-                ));
+                return Err(refuse(MessageCodeWire::ReadableEvidenceRequired));
             }
             for citation in &claim.current.evidence {
                 if !allowed.contains(&citation.material_id) {
@@ -3874,7 +3865,11 @@ async fn handle_workbench_inner(
             let kind = match kind.as_str() {
                 "Depends on" => RelationKind::DependsOn,
                 "Disputes" => RelationKind::Disputes,
-                _ => return Err(WorkbenchError::Invalid("Choose a relation kind".into())),
+                _ => {
+                    return Err(refuse(MessageCodeWire::Choose {
+                        field: RefusalFieldWire::RelationKind,
+                    }))
+                }
             };
             for id in [claim_id, related_claim_id] {
                 expected.insert(id, fold.versions.get(&id).copied().unwrap_or_default());
@@ -3904,7 +3899,7 @@ async fn handle_workbench_inner(
             if current.version != version {
                 return Err(WorkbenchError::Conflict);
             }
-            required(&reason, "An objection reason is required")?;
+            required(&reason, RefusalFieldWire::ObjectionReason)?;
             expected.insert(claim_id, fold.versions[&claim_id]);
             let cited_evidence = cited_evidence
                 .map(|citation| {
@@ -4004,9 +3999,9 @@ async fn handle_workbench_inner(
                 "Unresolved" => claim::ObjectionStatus::Unresolved,
                 "Rejected" => claim::ObjectionStatus::Rejected,
                 _ => {
-                    return Err(WorkbenchError::Invalid(
-                        "Choose an objection resolution".into(),
-                    ))
+                    return Err(refuse(MessageCodeWire::Choose {
+                        field: RefusalFieldWire::Resolution,
+                    }))
                 }
             };
             expected.insert(objection_id, version);
@@ -4030,21 +4025,16 @@ async fn handle_workbench_inner(
             )
             .map_err(domain_error)?;
             if status == claim::ObjectionStatus::Accepted {
-                required(&result, "A review result is required")?;
+                required(&result, RefusalFieldWire::ReviewResult)?;
                 let mut evidence = citations(evidence, &allowed, &fold, &mut expected)?;
                 if evidence.is_empty() {
-                    return Err(WorkbenchError::Invalid(
-                        "Accepting an objection requires readable evidence".into(),
-                    ));
+                    return Err(refuse(MessageCodeWire::ObjectionAcceptNeedsEvidence));
                 }
                 if evidence.iter().any(|citation| {
                     fold.materials[&citation.material_id].registration.audience
                         != MaterialAudience::TopicMembers
                 }) {
-                    return Err(WorkbenchError::Invalid(
-                        "Use evidence that every topic member can see to accept an objection"
-                            .into(),
-                    ));
+                    return Err(refuse(MessageCodeWire::ObjectionEvidenceNotVisible));
                 }
                 // Match ordinary ReviewClaim: do not silently drop citations the
                 // reviewer cannot inspect. They are not new confirming evidence.

@@ -30,15 +30,15 @@ fn service(
             state
                 .workbench_read
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state
                 .topic_access
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state
                 .topic_content
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state.clock_port.clone(),
         ),
     )
@@ -48,7 +48,7 @@ fn service(
 pub(crate) async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::routes::request_principal(crate::app_state::app_state().identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("not found"))
+        .ok_or_else(crate::refusal::not_found)
 }
 
 /// The signed-in person and the topic and material a material read or a
@@ -70,21 +70,21 @@ fn parse_material_target(
     topic_id: &str,
     material_id: &str,
 ) -> Result<(Uuid, Uuid, Uuid), ServerFnError> {
-    let actor_id = Uuid::parse_str(actor_id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(topic_id).map_err(|_| ServerFnError::new("not found"))?;
-    let material_id = Uuid::parse_str(material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let actor_id = Uuid::parse_str(actor_id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = Uuid::parse_str(topic_id).map_err(|_| crate::refusal::not_found())?;
+    let material_id = Uuid::parse_str(material_id).map_err(|_| crate::refusal::not_found())?;
     Ok((actor_id, topic_id, material_id))
 }
 
 #[cfg(feature = "server")]
 pub async fn read_topic_workbench(topic_id: String) -> Result<TopicWorkbenchWire, ServerFnError> {
     let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .read(actor_id, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 #[component]
@@ -126,13 +126,13 @@ pub async fn read_workbench_material(
     version: Option<u64>,
 ) -> Result<MaterialDetailWire, ServerFnError> {
     let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
-    let material_id = Uuid::parse_str(&material_id).map_err(|_| ServerFnError::new("not found"))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
+    let material_id = Uuid::parse_str(&material_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .material(actor_id, topic_id, material_id, version)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// A failed workbench read or command as the screen is told: a missing or
@@ -145,8 +145,8 @@ pub(crate) fn workbench_failure(
 ) -> ServerFnError {
     use ideapot_application::services::workbench::WorkbenchError;
     match error {
-        WorkbenchError::NotFound => crate::routes::topic_refused("not found"),
-        other => ServerFnError::new(other.to_string()),
+        WorkbenchError::NotFound => crate::routes::topic_refused(),
+        other => crate::refusal::failed(other),
     }
 }
 #[server]
@@ -155,8 +155,8 @@ pub async fn read_topic_workbench_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<TopicWorkbenchWire>, ServerFnError> {
     let actor = principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| ServerFnError::new("not found"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .read_reflected(actor_id, topic_id)
         .await
@@ -178,7 +178,7 @@ pub async fn read_workbench_material_state(
     service()?
         .material_read(actor_id, topic_id, material_id, version)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 #[server]
@@ -192,7 +192,7 @@ pub async fn read_workbench_material_state_reflected(
     let (value, position) = service()?
         .material_read_reflected(actor_id, topic_id, material_id, version)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -213,27 +213,27 @@ pub async fn submit_workbench(
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             reads: state
                 .workbench_read
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             access: state
                 .topic_access
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             blobs: state
                 .blob_store
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             content_store: state
                 .topic_content
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             extraction: state
                 .extraction
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -256,7 +256,7 @@ fn deletion_ports<'a>(
     state: &'a crate::app_state::AppState,
     runtime: &'a crate::app_state::DeletionRuntime,
 ) -> Result<ideapot_application::DeletionProgressPorts<'a>, ServerFnError> {
-    let unavailable = || ServerFnError::new("unavailable");
+    let unavailable = crate::refusal::unavailable;
     let replay = ideapot_application::recovery_replay::ReplayPorts {
         commit: state.topic_commit.as_deref().ok_or_else(unavailable)?,
         ledger: runtime.ledger.as_ref(),
@@ -324,8 +324,7 @@ pub async fn read_workbench_deletion_progress(
     material_id: String,
 ) -> Result<DeletionProgressWire, ServerFnError> {
     let (actor_id, topic_id, material_id) = material_target(&topic_id, &material_id).await?;
-    let runtime =
-        crate::app_state::deletion_runtime().ok_or_else(|| ServerFnError::new("unavailable"))?;
+    let runtime = crate::app_state::deletion_runtime().ok_or_else(crate::refusal::unavailable)?;
     let ports = deletion_ports(crate::app_state::app_state(), runtime)?;
     ideapot_application::read_progress(&service()?, ports, actor_id, topic_id, material_id)
         .await
@@ -341,8 +340,7 @@ pub async fn retry_workbench_deletion(
     material_id: String,
 ) -> Result<DeletionProgressWire, ServerFnError> {
     let (actor_id, topic_id, material_id) = material_target(&topic_id, &material_id).await?;
-    let runtime =
-        crate::app_state::deletion_runtime().ok_or_else(|| ServerFnError::new("unavailable"))?;
+    let runtime = crate::app_state::deletion_runtime().ok_or_else(crate::refusal::unavailable)?;
     let ports = deletion_ports(crate::app_state::app_state(), runtime)?;
     ideapot_application::retry_removal(&service()?, ports, actor_id, topic_id, material_id)
         .await
@@ -1081,34 +1079,134 @@ pub(crate) fn focus_was_lost() -> bool {
 /// The server's limit and wording.
 pub(crate) const MAX_CITED_STATEMENTS: usize = 8;
 
-/// The first `rendered` field a limit message names.
-pub(crate) fn limit_error_field(
-    message: &str,
-    rendered: impl Fn(&str) -> bool,
-) -> Option<&'static str> {
-    crate::machine_text::SERVER_LIMIT_ERRORS
-        .iter()
-        .find_map(|(prefix, field)| {
-            message
-                .strip_prefix(prefix)
-                .and_then(|rest| rest.strip_suffix(crate::machine_text::LIMIT_CHARACTERS_SUFFIX))
-                .is_some_and(|limit| !limit.is_empty() && limit.bytes().all(|b| b.is_ascii_digit()))
-                .then_some(*field)
-                .filter(|field| rendered(field))
-        })
+/// The key of the form input a refusal's field names (the controls' field
+/// names the forms draw), or none for an input no form of this crate draws.
+pub(crate) fn field_key(field: ideapot_wire::RefusalFieldWire) -> Option<&'static str> {
+    use ideapot_wire::RefusalFieldWire as F;
+    Some(match field {
+        F::Purpose => crate::machine_text::PURPOSE,
+        F::ChangeReason => crate::machine_text::CHANGE_REASON,
+        F::Reason | F::ObjectionReason => crate::machine_text::REASON,
+        F::InvariantStatement => crate::machine_text::STATEMENT,
+        F::InvariantSource => crate::machine_text::SOURCE,
+        F::InvariantApplicability => crate::machine_text::APPLICABILITY,
+        F::MarkdownFile => crate::machine_text::MARKDOWN_FILE,
+        F::MaterialFile => crate::machine_text::MATERIAL_FILE,
+        F::Interpretation => crate::machine_text::INTERPRETATION,
+        F::Position => crate::machine_text::POSITION,
+        F::MaterialTitle => crate::machine_text::MATERIAL_TITLE,
+        F::Audience => crate::machine_text::AUDIENCE,
+        F::VersionReason => crate::machine_text::VERSION_REASON,
+        F::MaterialInput => crate::machine_text::MATERIAL_INPUT,
+        F::OfflineKind => crate::machine_text::OFFLINE_KIND,
+        F::ParticipationContext => crate::machine_text::PARTICIPATION_CONTEXT,
+        F::DirectQuote => crate::machine_text::DIRECT_QUOTE,
+        F::RecorderInterpretation => crate::machine_text::RECORDER_INTERPRETATION,
+        F::MissingReason => crate::machine_text::MISSING_REASON,
+        F::ClaimBody => crate::machine_text::CLAIM_BODY,
+        F::ContributionForm => crate::machine_text::CONTRIBUTION_FORM,
+        F::VerificationState => crate::machine_text::VERIFICATION_STATE,
+        F::ConfirmationCondition => crate::machine_text::CONFIRMATION_CONDITION,
+        F::ReviewResult => crate::machine_text::REVIEW_RESULT,
+        F::ReadableEvidence => crate::machine_text::READABLE_EVIDENCE,
+        F::Resolution => crate::machine_text::RESOLUTION,
+        F::TargetCitedEvidence => crate::machine_text::TARGET_CITED_EVIDENCE,
+        F::RelationKind => crate::machine_text::RELATION_KIND,
+        F::ToClaim => crate::machine_text::TO_CLAIM,
+        F::ClientStatements => crate::machine_text::CLIENT_STATEMENTS,
+        F::KeyQuestion => crate::machine_text::KEY_QUESTION,
+        F::AlignmentReason => crate::machine_text::ALIGNMENT_REASON,
+        F::StancePosition => crate::machine_text::STANCE_POSITION,
+        F::StatementPosition => crate::machine_text::STATEMENT_POSITION,
+        F::Visibility => crate::machine_text::VISIBILITY,
+        F::ReasonVisibility => crate::machine_text::REASON_VISIBILITY,
+        F::DecisionWording => crate::machine_text::DECISION_WORDING,
+        F::RevisionReason => crate::machine_text::REVISION_REASON,
+        F::Premises => crate::machine_text::PREMISES,
+        F::Term => crate::machine_text::CONCEPT_TERM,
+        F::Meaning => crate::machine_text::CONCEPT_MEANING,
+        F::CorrectionReason => crate::machine_text::CONCEPT_REASON,
+        F::Sources => crate::machine_text::CONCEPT_SOURCES,
+        F::ConceptTo => crate::machine_text::CONCEPT_TO,
+        F::ConceptCondition => crate::machine_text::CONCEPT_CONDITION,
+        F::ConceptChangeReason => crate::machine_text::CONCEPT_CHANGE_REASON,
+        F::ObjectionImpact => crate::machine_text::SCOPE_OBJECTION_IMPACT,
+        F::ObjectionParticipationReason => crate::machine_text::SCOPE_OBJECTION_REASON,
+        F::ObjectionJudgeReason => crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
+        F::ExecutionName => crate::machine_text::EXECUTION_NAME,
+        F::ExecutionDescription => crate::machine_text::EXECUTION_DESCRIPTION,
+        F::ExecutionAssignee => crate::machine_text::EXECUTION_ASSIGNEE,
+        F::ExecutionProgressNote => crate::machine_text::EXECUTION_PROGRESS_NOTE,
+        F::ExecutionCompletionNote => crate::machine_text::EXECUTION_COMPLETION_NOTE,
+        F::ExecutionJudgment => crate::machine_text::EXECUTION_JUDGMENT,
+        F::ExecutionReason => crate::machine_text::EXECUTION_REASON,
+        F::ExecutionConditions => crate::machine_text::EXECUTION_CONDITIONS,
+        F::ExecutionReviewCondition => crate::machine_text::EXECUTION_REVIEW_CONDITION,
+        F::ReconsiderationReason => crate::machine_text::RECONSIDERATION_REASON,
+        F::DraftKind => crate::machine_text::ARTIFACTS_DRAFT_KIND,
+        F::HandoffTarget => crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD,
+        F::HandoffPurpose => crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD,
+        F::HandoffItems => crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
+        F::DeliveryDate => crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD,
+        F::DeliveryConfirmation => crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_CONFIRM_FIELD,
+        F::ClientQuestion => crate::machine_text::CLIENT_RELAY_QUESTION_FIELD,
+        F::ClientQuote => crate::machine_text::CLIENT_RELAY_QUOTE_FIELD,
+        F::ClientSpeaker => crate::machine_text::CLIENT_RELAY_SPEAKER_FIELD,
+        F::ClientChannel => crate::machine_text::CLIENT_RELAY_CHANNEL_FIELD,
+        F::ClientSaidOn => crate::machine_text::CLIENT_RELAY_SAID_ON_FIELD,
+        F::ClientChanges => crate::machine_text::CLIENT_RELAY_CHANGES_FIELD,
+        F::ClientCorrectionReason => crate::machine_text::CLIENT_RELAY_CORRECTION_REASON_FIELD,
+        F::ClientRelayedOn => crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
+        F::ClientNoResponseReason => crate::machine_text::CLIENT_RELAY_NO_RESPONSE_REASON_FIELD,
+        F::ClientCheckedOn => crate::machine_text::CLIENT_RELAY_CHECKED_ON_FIELD,
+        F::ClientOutcome => crate::machine_text::CLIENT_RELAY_OUTCOME_FIELD,
+        F::ClientConditions => crate::machine_text::CLIENT_RELAY_CONDITIONS_FIELD,
+        F::ClientEvidence => crate::machine_text::CLIENT_RELAY_EVIDENCE_FIELD,
+        F::ClientReviewReason => crate::machine_text::CLIENT_RELAY_REVIEW_REASON_FIELD,
+        F::WorkspaceAudience => crate::machine_text::SHARING_POLICY_WORKSPACE_AUDIENCE_FIELD,
+        F::TopicAudience => crate::machine_text::SHARING_POLICY_TOPIC_AUDIENCE_FIELD,
+        F::OnlineSource
+        | F::OnlineAddress
+        | F::GitSource
+        | F::GitRepository
+        | F::GitPath
+        | F::GitRefKind
+        | F::GitRef
+        | F::ConversationSource
+        | F::ConversationChannel
+        | F::ConversationUnit
+        | F::ConversationLink
+        | F::ConversationWindow
+        | F::Question
+        | F::Answer
+        | F::ProposalSelection
+        | F::Areas
+        | F::DraftMaterials
+        | F::ShareItems
+        | F::AttentionItem => return None,
+    })
 }
 
-/// The field a server refusal's sentence names, through the one table
-/// (`SERVER_FIELD_ERRORS`), among the fields `accepts` says the asking form
-/// draws.
+/// The key of the field a server refusal is tied to: the input its code
+/// names, and the two concept refusals and two handoff refusals that name
+/// their input by their meaning alone.
+fn refusal_key(refusal: crate::refusal::Rejection) -> Option<&'static str> {
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+    match refusal.code()? {
+        C::SourceUnavailable => Some(crate::machine_text::CONCEPT_SOURCES),
+        C::TargetUnavailable => Some(crate::machine_text::CONCEPT_LINKED_TARGET),
+        C::HandoffSelectionChanged | C::HandoffTooLarge => field_key(F::HandoffItems),
+        _ => field_key(refusal.field()?),
+    }
+}
+
+/// The key of the field a server refusal is tied to, if the asking form draws
+/// it: `accepts` says which fields the form draws.
 pub(crate) fn server_field_name(
-    message: &str,
+    refusal: crate::refusal::Rejection,
     accepts: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
-    crate::machine_text::SERVER_FIELD_ERRORS
-        .iter()
-        .find(|(text, field)| *text == message && accepts(field))
-        .map(|(_, field)| *field)
+    refusal_key(refusal).filter(|key| accepts(key))
 }
 
 /// The id of a relation's list item: the kind in lower case and hyphenated,
@@ -1142,7 +1240,7 @@ mod tests {
         .expect("three UUIDs parse");
         assert_eq!(parsed, (actor, topic, material));
 
-        let not_found = ServerFnError::new("not found").to_string();
+        let not_found = crate::refusal::not_found().to_string();
         let (a, t, m) = (actor.to_string(), topic.to_string(), material.to_string());
         let bad = "not-a-uuid";
         let each_bad: [[&str; 3]; 3] = [[bad, &t, &m], [&a, bad, &m], [&a, &t, bad]];
@@ -1154,124 +1252,131 @@ mod tests {
     }
 
     #[test]
-    fn server_errors_link_only_exact_messages_to_rendered_fields() {
-        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-            // Every authoring form reads the same table through its own spec,
-            // and its rendered form must show the message on the field's
-            // control: a row no form draws is unreachable.
-            let rendered = crate::claim_form::tests::server_message_is_linked(message)
-                || crate::review_form::tests::server_message_is_linked(message)
-                || crate::objection_forms::tests::server_message_is_linked(message)
-                || crate::topic_forms::tests::server_message_is_linked(message)
-                || crate::relation_form::tests::server_message_is_linked(message)
-                || crate::material_forms::tests::server_message_is_linked(message)
-                || crate::understanding_forms::tests::server_message_is_linked(message)
-                || crate::agreement_forms::tests::server_message_is_linked(message)
-                || crate::concept_forms::tests::server_message_is_linked(message)
-                || crate::impact_forms::tests::server_message_is_linked(message)
-                || crate::artifact_forms::tests::server_message_is_linked(message)
-                || crate::handoff_forms::tests::server_message_is_linked(message)
-                || crate::handoff_forms::tests::delivery_message_is_linked(message)
-                || crate::client_relay_forms::tests::server_message_is_linked(message)
-                || crate::settings_forms::tests::server_message_is_linked(message);
-            assert!(rendered, "unreachable field mapping: {message}");
+    fn refusal_codes_link_to_rendered_fields() {
+        use crate::test_support::refusal;
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+        for code in C::SAMPLES {
+            // A code that names a field a form of this crate draws is shown
+            // on that field's control by some authoring form: a code no form
+            // draws would be unreachable.
+            if refusal_key(refusal(*code)).is_none() {
+                continue;
+            }
+            let rendered = crate::claim_form::tests::server_code_is_linked(*code)
+                || crate::review_form::tests::server_code_is_linked(*code)
+                || crate::objection_forms::tests::server_code_is_linked(*code)
+                || crate::topic_forms::tests::server_code_is_linked(*code)
+                || crate::relation_form::tests::server_code_is_linked(*code)
+                || crate::material_forms::tests::server_code_is_linked(*code)
+                || crate::understanding_forms::tests::server_code_is_linked(*code)
+                || crate::agreement_forms::tests::server_code_is_linked(*code)
+                || crate::concept_forms::tests::server_code_is_linked(*code)
+                || crate::impact_forms::tests::server_code_is_linked(*code)
+                || crate::artifact_forms::tests::server_code_is_linked(*code)
+                || crate::handoff_forms::tests::server_code_is_linked(*code)
+                || crate::handoff_forms::tests::delivery_code_is_linked(*code)
+                || crate::client_relay_forms::tests::server_code_is_linked(*code)
+                || crate::settings_forms::tests::server_code_is_linked(*code);
+            assert!(rendered, "unreachable field mapping: {code:?}");
         }
-        // The rows this table gained for the relation and review forms are
-        // there, each tied to its field and shown on a rendered form.
-        for (message, field) in [
+        let key_of = |code| server_field_name(refusal(code), |_| true);
+        // The codes of the relation and review forms are tied to their field
+        // and shown on a rendered form.
+        for (code, field) in [
             (
-                "an if-premise cannot become a verified fact directly",
+                C::IfPremiseNotVerifiable,
                 crate::machine_text::VERIFICATION_STATE,
             ),
-            (
-                "a claim cannot relate to itself",
-                crate::machine_text::TO_CLAIM,
-            ),
-            (
-                "this claim relation already exists",
-                crate::machine_text::TO_CLAIM,
-            ),
+            (C::ClaimSelfRelation, crate::machine_text::TO_CLAIM),
+            (C::ClaimRelationExists, crate::machine_text::TO_CLAIM),
         ] {
+            assert_eq!(key_of(code), Some(field), "{code:?}");
             assert!(
-                crate::machine_text::SERVER_FIELD_ERRORS.contains(&(message, field)),
-                "no row for {message}"
+                crate::relation_form::tests::server_code_is_linked(code)
+                    || crate::review_form::tests::server_code_is_linked(code),
+                "{code:?}"
             );
         }
-        // The rows the S-06 relation and link forms brought are there, each
-        // tied to its field and shown on the form that draws it; the screen's
-        // one "unavailable" sentence of before and the S-02 change reason are
-        // shown on no S-06 form.
-        for (message, field) in [
+        // The codes the S-06 relation and link forms brought are tied to
+        // their field and shown on the form that draws it; the change reason
+        // of S-02 and the screen's generic "unavailable" are shown on no S-06
+        // form.
+        for (code, field) in [
             (
-                "Enter why this is changed.",
+                C::Required {
+                    field: F::ConceptChangeReason,
+                },
                 crate::machine_text::CONCEPT_CHANGE_REASON,
             ),
             (
-                "Remove control characters from the reason.",
+                C::ControlCharacters {
+                    field: F::ConceptChangeReason,
+                },
                 crate::machine_text::CONCEPT_CHANGE_REASON,
             ),
             (
-                "Enter the condition.",
+                C::Required {
+                    field: F::ConceptCondition,
+                },
                 crate::machine_text::CONCEPT_CONDITION,
             ),
             (
-                ideapot_wire::concept::CONCEPT_TARGET_UNAVAILABLE,
+                C::TargetUnavailable,
                 crate::machine_text::CONCEPT_LINKED_TARGET,
             ),
-            (
-                "A meaning cannot be related to itself.",
-                crate::machine_text::CONCEPT_TO,
-            ),
+            (C::MeaningSelfRelation, crate::machine_text::CONCEPT_TO),
         ] {
+            assert_eq!(key_of(code), Some(field), "{code:?}");
             assert!(
-                crate::machine_text::SERVER_FIELD_ERRORS.contains(&(message, field)),
-                "no row for {message}"
-            );
-            assert!(
-                crate::concept_forms::tests::server_message_is_linked(message),
-                "{message}"
+                crate::concept_forms::tests::server_code_is_linked(code),
+                "{code:?}"
             );
         }
-        for message in [
-            "The selected target or source is unavailable.",
-            "A change reason is required",
+        for code in [
+            C::Required {
+                field: F::ChangeReason,
+            },
+            C::Unavailable,
+            C::NotFound,
         ] {
             assert!(
-                !crate::concept_forms::tests::server_message_is_linked(message),
-                "{message}"
+                !crate::concept_forms::tests::server_code_is_linked(code),
+                "{code:?}"
             );
         }
-        // The file sentences the material forms name replaced the older,
-        // narrower ones.
-        for replaced in [
-            "Choose a .md or .pdf file",
-            "Choose a .md, .pdf or .docx file",
-            "Choose a .pdf or .docx file for an uploaded original",
-        ] {
-            assert!(!crate::machine_text::SERVER_FIELD_ERRORS
-                .iter()
-                .any(|(text, _)| *text == replaced));
-        }
-        // Sentences that are not the server's exact ones are tied to nothing.
-        for message in [
-            "A reason is required.",
-            "not found",
-            "Topic workbench unavailable",
-            "Context changed since you loaded it; reload to compare",
-            "Unmapped validation",
+        // Refusals that name no field are tied to nothing, and neither is a
+        // code this build does not know.
+        for code in [
+            C::NotFound,
+            C::Unavailable,
+            C::ContextChanged,
+            C::InvalidRequest,
         ] {
             assert!(
-                !crate::material_forms::tests::server_message_is_linked(message),
-                "{message}"
+                !crate::material_forms::tests::server_code_is_linked(code),
+                "{code:?}"
             );
+            assert_eq!(key_of(code), None, "{code:?}");
         }
-        // A limit sentence is tied by its prefix whatever limit the budget sets.
         assert_eq!(
-            limit_error_field("The interpretation exceeds 4000 characters", |_| true),
-            Some(crate::machine_text::INTERPRETATION)
+            server_field_name(crate::refusal::Rejection::unknown(), |_| true),
+            None
         );
+        // A limit is tied to its field whatever limit the budget sets.
+        for limit in [1, 4000, u64::MAX] {
+            assert_eq!(
+                key_of(C::TooLong {
+                    field: F::Interpretation,
+                    limit
+                }),
+                Some(crate::machine_text::INTERPRETATION)
+            );
+        }
+        // A field no form of this crate draws is tied to nothing.
         assert_eq!(
-            limit_error_field("The interpretation exceeds many characters", |_| true),
+            key_of(C::Required {
+                field: F::OnlineSource
+            }),
             None
         );
     }
@@ -1294,142 +1399,174 @@ mod tests {
         ],
     ];
 
-    /// Every S-10 server sentence a form ties to a field, written out form by
+    /// Every S-10 refusal code a form ties to a field, written out form by
     /// form (in [`S10_FORMS`]' order): the field it is shown on.
-    fn s10_expected() -> Vec<(&'static str, [Option<&'static str>; 5])> {
-        use ideapot_wire::delivery::*;
+    fn s10_expected() -> Vec<(ideapot_wire::MessageCodeWire, [Option<&'static str>; 5])> {
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
         let generate = |field| [Some(field), None, None, None, None];
         let choose = |field| [None, None, None, Some(field), None];
         let delivery = |field| [None, None, None, None, Some(field)];
         let kind = crate::machine_text::ARTIFACTS_DRAFT_KIND;
+        let target = crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD;
+        let purpose = crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD;
+        let items = crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD;
+        let date = crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD;
         vec![
-            ("Choose the kind of artifact to generate.", generate(kind)),
             (
-                "Remove control characters from the artifact kind.",
+                C::Choose {
+                    field: F::DraftKind,
+                },
                 generate(kind),
             ),
             (
-                "Choose PRD, UX, Architecture, Epic or Story.",
+                C::ControlCharacters {
+                    field: F::DraftKind,
+                },
                 generate(kind),
             ),
+            (C::UnknownDraftKind, generate(kind)),
             (
-                HANDOFF_TARGET_MESSAGES[0],
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD),
+                C::Required {
+                    field: F::HandoffTarget,
+                },
+                choose(target),
             ),
             (
-                HANDOFF_TARGET_MESSAGES[1],
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD),
+                C::ControlCharacters {
+                    field: F::HandoffTarget,
+                },
+                choose(target),
             ),
             (
-                HANDOFF_TARGET_MESSAGES[2],
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD),
+                C::TooLong {
+                    field: F::HandoffTarget,
+                    limit: 200,
+                },
+                choose(target),
             ),
             (
-                HANDOFF_PURPOSE_MESSAGES[0],
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD),
+                C::Required {
+                    field: F::HandoffPurpose,
+                },
+                choose(purpose),
             ),
             (
-                HANDOFF_PURPOSE_MESSAGES[1],
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD),
+                C::ControlCharacters {
+                    field: F::HandoffPurpose,
+                },
+                choose(purpose),
             ),
             (
-                HANDOFF_PURPOSE_MESSAGES[2],
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD),
+                C::TooLong {
+                    field: F::HandoffPurpose,
+                    limit: 2000,
+                },
+                choose(purpose),
             ),
             (
-                HANDOFF_NO_ITEMS,
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
+                C::Choose {
+                    field: F::HandoffItems,
+                },
+                choose(items),
             ),
+            (C::TooManyHandoffItems, choose(items)),
+            (C::DuplicateHandoffItem, choose(items)),
+            (C::HandoffSelectionChanged, choose(items)),
+            (C::HandoffTooLarge, choose(items)),
             (
-                HANDOFF_TOO_MANY_ITEMS,
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
+                C::Required {
+                    field: F::DeliveryDate,
+                },
+                delivery(date),
             ),
+            (C::DeliveryInFuture, delivery(date)),
+            (C::DeliveryBeforeExport, delivery(date)),
             (
-                HANDOFF_DUPLICATE_ITEM,
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
-            ),
-            (
-                HANDOFF_SELECTION_CHANGED,
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
-            ),
-            (
-                HANDOFF_TOO_LARGE,
-                choose(crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD),
-            ),
-            (
-                HANDOFF_ENTER_DELIVERY_DATE,
-                delivery(crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD),
-            ),
-            (
-                HANDOFF_DELIVERED_IN_FUTURE,
-                delivery(crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD),
-            ),
-            (
-                HANDOFF_DELIVERED_BEFORE_EXPORT,
-                delivery(crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD),
-            ),
-            (
-                HANDOFF_CONFIRM_FILE,
+                C::ConfirmDelivery,
                 delivery(crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_CONFIRM_FIELD),
             ),
         ]
     }
 
     #[test]
-    fn every_s10_server_sentence_has_its_explicit_form_and_field() {
-        let tied = |message: &str, form: &[&str]| {
-            server_field_name(message, |field| form.contains(&field))
-        };
-        for (message, expected) in s10_expected() {
+    fn every_s10_refusal_code_has_its_explicit_form_and_field() {
+        use crate::test_support::refusal;
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+        let tied =
+            |code, form: &[&str]| server_field_name(refusal(code), |field| form.contains(&field));
+        for (code, expected) in s10_expected() {
             for (index, form) in S10_FORMS.iter().enumerate() {
                 assert_eq!(
-                    tied(message, form),
+                    tied(code, form),
                     expected[index],
-                    "{message} on form {index}"
+                    "{code:?} on form {index}"
                 );
             }
         }
-        // The table holds exactly these S-10 rows: none more, none fewer.
+        // The wire's codes that name an S-10 field by their meaning alone are
+        // exactly these: none more, none fewer. (The codes that take a field
+        // as an argument are listed above, by field.)
         let s10_fields: Vec<&str> = S10_FORMS
             .iter()
             .flat_map(|form| form.iter().copied())
             .collect();
-        let mut rows: Vec<&str> = crate::machine_text::SERVER_FIELD_ERRORS
+        let takes_field = |code: &C| {
+            matches!(
+                code,
+                C::Required { .. }
+                    | C::Choose { .. }
+                    | C::ControlCharacters { .. }
+                    | C::OneLine { .. }
+                    | C::TooLong { .. }
+                    | C::MarkerLine { .. }
+                    | C::DateFormat { .. }
+            )
+        };
+        let mut wire: Vec<String> = C::SAMPLES
             .iter()
-            .filter(|(_, field)| s10_fields.contains(field))
-            .map(|(message, _)| *message)
+            .filter(|code| !takes_field(code))
+            .filter(|code| {
+                refusal_key(refusal(**code)).is_some_and(|key| s10_fields.contains(&key))
+            })
+            .map(|code| format!("{code:?}"))
             .collect();
-        let mut listed: Vec<&str> = s10_expected().iter().map(|(message, _)| *message).collect();
-        rows.sort_unstable();
+        let mut listed: Vec<String> = s10_expected()
+            .iter()
+            .filter(|(code, _)| !takes_field(code))
+            .map(|(code, _)| format!("{code:?}"))
+            .collect();
+        wire.sort_unstable();
         listed.sort_unstable();
-        assert_eq!(rows, listed);
+        assert_eq!(wire, listed);
         // The refusals that name no field reach no S-10 field: the form's
         // status line says them.
-        for message in [
-            "Only related members can mark an artifact version as official.",
-            "Only the newest artifact version can be changed or marked.",
-            ideapot_wire::delivery::HANDOFF_PREVIEW_AGAIN,
-            ideapot_wire::delivery::HANDOFF_CONFIRM_EVERY_ITEM,
-            ideapot_wire::delivery::HANDOFF_NOT_ALL_INCLUDED,
-            ideapot_wire::delivery::HANDOFF_BUNDLE_CHANGED,
-            ideapot_wire::delivery::HANDOFF_ALREADY_DELIVERED,
-            ideapot_wire::delivery::HANDOFF_EXPORT_CHANGED,
-            "not found",
+        for code in [
+            C::ArtifactNotRelated,
+            C::ArtifactAlreadyMarked,
+            C::HandoffPreviewAgain,
+            C::HandoffConfirmItems,
+            C::HandoffNotAllIncluded,
+            C::HandoffBundleChanged,
+            C::AlreadyDelivered,
+            C::HandoffExportChanged,
+            C::NotFound,
         ] {
             for (index, form) in S10_FORMS.iter().enumerate() {
-                assert_eq!(tied(message, form), None, "{message} on form {index}");
+                assert_eq!(tied(code, form), None, "{code:?} on form {index}");
             }
         }
         // The topic purpose form never takes a handoff purpose refusal, and
         // the handoff never takes the topic purpose's.
         assert_eq!(
             tied(
-                ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[0],
+                C::Required {
+                    field: F::HandoffPurpose
+                },
                 &[crate::machine_text::PURPOSE]
             ),
             None
         );
-        assert_eq!(tied("Purpose is required", S10_FORMS[3]), None);
+        assert_eq!(tied(C::Required { field: F::Purpose }, S10_FORMS[3]), None);
     }
 
     #[test]

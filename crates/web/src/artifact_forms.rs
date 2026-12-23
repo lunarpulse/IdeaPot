@@ -40,6 +40,7 @@ use crate::form::{
     Landing, LandingReads, OnDemand,
 };
 use crate::i18n::{use_text, Msg};
+use crate::refusal::Rejection;
 use crate::topic_frame::{ArtifactsSnapshot, PanelRead, TopicFrameState};
 use crate::workbench::server_field_name;
 
@@ -294,8 +295,8 @@ impl FormSpec for GenerateSpec {
         format!("{base}-kind")
     }
 
-    fn server_field(message: &str) -> Option<GenerateField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<GenerateField> {
+        server_field_name(refusal, |name| {
             name == crate::machine_text::ARTIFACTS_DRAFT_KIND
         })
         .map(|_| GenerateField::Kind)
@@ -391,7 +392,7 @@ impl FormSpec for UpdateSpec {
     }
 
     /// Every update refusal is the form's status line: none names a field.
-    fn server_field(_: &str) -> Option<UpdateField> {
+    fn server_field(_: Rejection) -> Option<UpdateField> {
         None
     }
 }
@@ -486,7 +487,7 @@ impl FormSpec for MarkSpec {
     }
 
     /// Every mark refusal is the form's status line: none names a field.
-    fn server_field(_: &str) -> Option<MarkField> {
+    fn server_field(_: Rejection) -> Option<MarkField> {
         None
     }
 }

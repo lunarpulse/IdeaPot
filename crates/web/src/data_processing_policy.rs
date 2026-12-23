@@ -23,20 +23,21 @@ use crate::permission_panel::PanelRow;
 #[cfg(feature = "server")]
 fn policy_error(error: ideapot_application::DataProcessingCommandError) -> ServerFnError {
     use ideapot_application::DataProcessingCommandError;
-    ServerFnError::new(match error {
+    use ideapot_wire::MessageCodeWire as C;
+    crate::refusal::refused(match error {
         DataProcessingCommandError::Unauthenticated | DataProcessingCommandError::NotFound => {
-            "not found".into()
+            C::NotFound
         }
-        DataProcessingCommandError::Denied => "denied".into(),
-        DataProcessingCommandError::Conflict => crate::machine_text::DATA_APPROVAL_CONFLICT.into(),
-        DataProcessingCommandError::Storage => "unavailable".into(),
-        DataProcessingCommandError::Invalid(message) => message,
+        DataProcessingCommandError::Denied => C::Denied,
+        DataProcessingCommandError::Conflict => C::DataApprovalConflict,
+        DataProcessingCommandError::Storage => C::Unavailable,
+        DataProcessingCommandError::Invalid(code) => code,
     })
 }
 
 #[cfg(feature = "server")]
 fn unavailable() -> ServerFnError {
-    ServerFnError::new("unavailable")
+    crate::refusal::unavailable()
 }
 
 #[cfg(feature = "server")]
@@ -59,7 +60,7 @@ fn command_ports(
 /// The authenticated account; anything else is told as an unknown topic.
 #[cfg(feature = "server")]
 fn actor_of(principal: &ideapot_application::Principal) -> Result<Uuid, ServerFnError> {
-    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
+    Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::not_found())
 }
 
 /// The change a request asks for. The approver or reviser is always the
@@ -198,7 +199,7 @@ pub async fn read_data_processing_policy(
     topic_id: String,
 ) -> Result<DataProcessingWire, ServerFnError> {
     let principal = crate::workbench::principal().await?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let state = crate::app_state::app_state();
     let ports = command_ports(state)?;
     let view = ideapot_application::read_data_processing(ports, &principal, topic_id)

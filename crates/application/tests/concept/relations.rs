@@ -17,6 +17,7 @@ use ideapot_application::{
     OfficializeDecisionRequest, RecordLinkRequest, RecordRelationRequest, RelationReceipt,
     RetractLinkRequest, RetractRelationRequest, UnderstandingReads,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire},
     understanding::{
@@ -27,14 +28,13 @@ use ideapot_wire::{
     CONCEPT_REASON_MAX_CHARS,
 };
 
-const SELF_RELATION: &str = "A meaning cannot be related to itself.";
-const DUPLICATE_RELATION: &str =
-    "That relation is already recorded. Correct the existing relation instead.";
-const DUPLICATE_LINK: &str = "That link is already recorded. Correct the existing link instead.";
-const RETRACTED: &str = "A retracted relation or link cannot be changed.";
-const NO_RELATION: &str = "That relation or link is not in this topic.";
-const TARGET_UNAVAILABLE: &str = "The selected target is unavailable.";
-const RELATION_NOT_PERSON: &str = "Only a person can record relations and links.";
+const SELF_RELATION: MessageCodeWire = MessageCodeWire::MeaningSelfRelation;
+const DUPLICATE_RELATION: MessageCodeWire = MessageCodeWire::RelationExists;
+const DUPLICATE_LINK: MessageCodeWire = MessageCodeWire::LinkExists;
+const RETRACTED: MessageCodeWire = MessageCodeWire::RecordRetracted;
+const NO_RELATION: MessageCodeWire = MessageCodeWire::RelationNotInTopic;
+const TARGET_UNAVAILABLE: MessageCodeWire = MessageCodeWire::TargetUnavailable;
+const RELATION_NOT_PERSON: MessageCodeWire = MessageCodeWire::PersonRequired;
 const CONDITION: &str = "Only while billing is monthly";
 const WORDING: &str = "Pilot with two teams";
 const WORDING_2: &str = "Pilot with three teams";
@@ -860,13 +860,13 @@ async fn relation_text_is_validated_before_any_port_call_and_the_boundaries_are_
     many.sources = (1..=11).map(|handle| material(handle, 1)).collect();
     assert_eq!(
         record_relation(&ports, &human(B), many).await,
-        Err(invalid("Choose at most 10 sources."))
+        Err(invalid(MessageCodeWire::TooManySources))
     );
     let mut twice = f.relation_request(end(2, 2, 1), end(1, 1, 1), RelationTypeWire::RelatedTo);
     twice.sources = vec![statement(1, 1), statement(1, 1)];
     assert_eq!(
         record_relation(&ports, &human(B), twice).await,
-        Err(invalid("Choose each source only once."))
+        Err(invalid(MessageCodeWire::DuplicateSource))
     );
     assert_eq!(
         record_relation(

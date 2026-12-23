@@ -7,6 +7,9 @@
 //! response carries an identifier beyond the topic id.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     execution_stream_id, handle_membership, handle_open_topic,
@@ -45,6 +48,7 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
     execution::*,
@@ -59,9 +63,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+use support::refusal::refusal;
 
-const HALTED: &str = "This execution is halted pending a joint judgment. Progress and completion are recorded again only after every required judge states Resume.";
-const NOT_RECORDER: &str = "Only related members and the assignee can record progress.";
+const HALTED: MessageCodeWire = MessageCodeWire::ExecutionHalted;
+const NOT_RECORDER: MessageCodeWire = MessageCodeWire::ExecutionNotRecorder;
 const HALTED_ITEM: &str =
     "Execution 1 is halted pending a joint judgment after reconsideration 1 of official version 1 opened.";
 const NEEDED_ITEM: &str =
@@ -77,10 +82,6 @@ fn actor(id: Uuid) -> Principal {
 }
 
 /// The server function's error text for `message`.
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
-}
-
 /// The read without the read time and the viewer's own permissions, so
 /// members compare on the records they all see.
 fn shared(mut read: ExecutionsWire) -> String {
@@ -371,7 +372,7 @@ async fn execution_freeze_is_read_alike_judged_by_permission_first_and_asked_of_
         extraction: Some(Arc::new(StubExtractionPort::new())),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // C registers the Topic members material; both related members check
     // their understanding, agree with private reasons and B officializes
@@ -625,7 +626,7 @@ async fn execution_freeze_is_read_alike_judged_by_permission_first_and_asked_of_
         .iter()
         .all(|answer| *answer == not_found));
     assert!(
-        outsider_answers[0][4].contains("not found"),
+        outsider_answers[0][4].contains(&refusal(MessageCodeWire::NotFound)),
         "{}",
         outsider_answers[0][4]
     );

@@ -8,7 +8,7 @@ import {
   adoptKeyQuestions, checkForm, checkOpener as opener, disagree, draftProvenance, endsBreadthDepthCheck, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, keyQuestions, kinds,
   latestCheck, noLeaks, openPrivatePanel, openReview, openSession, openUnderstanding, privateBlock, probe, proposalsOf, readAgainReflected, readyUnderstanding as readyAll, recordAnchor, remaining, replay,
   reviewForm, run, runBreadthDepthCheck, signIn, submitForm, submitUnderstanding, topicCommit, topicVersion, understand, understanding, registerMaterial, workbench,
-  answerQuestion, fillCheckReason, markPoint, toQuestion, toStepShowing,
+  answerQuestion, fillCheckReason, markPoint, toQuestion, toStepShowing, expectUnknownTarget,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -232,7 +232,7 @@ test("each member adds their own reviewed private key questions; another member 
     const foreign = await replay(observer, adoption.request, forged(checked.session_id, check.check_id));
     const unknown = await replay(observer, adoption.request, forged(randomUUID(), randomUUID()));
     expect(foreign.ok).toBe(false);
-    expect(foreign.text).toContain("not found");
+    expectUnknownTarget(foreign.text);
     expect(foreign).toEqual(unknown);
     for (const secret of [...ownerSecrets, checked.session_id, check.check_id]) expect(foreign.text).not.toContain(secret);
     await owner.reload(); await readyAll(owner);

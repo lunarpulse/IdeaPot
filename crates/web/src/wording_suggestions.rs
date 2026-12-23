@@ -33,21 +33,23 @@ const RECOVER_REASON_ID: &str = "wording-clarification-recover-reason";
 /// What the web says of a refused or lost request. Anything that is not a
 /// definitive server answer leaves the outcome unknown.
 pub(crate) fn clarification_failure(error: &ServerFnError) -> Msg {
-    let ServerFnError::ServerError { message, .. } = error else {
+    use ideapot_wire::MessageCodeWire as C;
+    if !matches!(error, ServerFnError::ServerError { .. }) {
         return Msg::WordingUnknown;
-    };
-    if let Some(charged) = crate::machine_text::model_call_failure(message) {
+    }
+    let refusal = crate::refusal::rejection_of(error);
+    if let Some(charged) = refusal.model_call_failure() {
         return charged;
     }
-    match message.as_str() {
-        crate::machine_text::REQUEST_CONFLICT => Msg::WordingFailConflict,
-        crate::machine_text::BUDGET_EXHAUSTED => Msg::WordingFailBudget,
-        crate::machine_text::REQUEST_DENIED => Msg::WordingFailDenied,
-        crate::machine_text::AI_UNAVAILABLE => Msg::WordingFailUnavailable,
-        crate::machine_text::NOT_RELATED => Msg::WordingNotRelated,
-        crate::machine_text::NO_WORDING => Msg::WordingNoWording,
-        crate::machine_text::SOURCE_NOT_SENT => Msg::ConnectorSourceNotSent,
-        crate::machine_text::NOT_FOUND => Msg::WordingTopicUnavailable,
+    match refusal.code() {
+        Some(C::RequestConflict) => Msg::WordingFailConflict,
+        Some(C::BudgetExhausted) => Msg::WordingFailBudget,
+        Some(C::Denied) => Msg::WordingFailDenied,
+        Some(C::AiUnavailable) => Msg::WordingFailUnavailable,
+        Some(C::NotRelated) => Msg::WordingNotRelated,
+        Some(C::NoWording) => Msg::WordingNoWording,
+        Some(C::SourceNotSent) => Msg::ConnectorSourceNotSent,
+        Some(C::NotFound) => Msg::WordingTopicUnavailable,
         _ => Msg::WordingUnknown,
     }
 }
@@ -57,9 +59,8 @@ pub(crate) fn clarification_failure(error: &ServerFnError) -> Msg {
 /// next explicit attempt is new work. Any other failure, `CallInterrupted`
 /// included, keeps it so a retry can never spend a second question.
 pub(crate) fn failure_resets_request(error: &ServerFnError) -> bool {
-    matches!(error, ServerFnError::ServerError { message, .. }
-        if message == crate::machine_text::REQUEST_CONFLICT
-            || crate::machine_text::settled_model_failure(message))
+    let refusal = crate::refusal::rejection_of(error);
+    refusal.is(ideapot_wire::MessageCodeWire::RequestConflict) || refusal.settled_model_failure()
 }
 
 /// The request for `(session, topic_version, wording_version)`: the retained
@@ -1571,42 +1572,41 @@ mod tests {
     #[test]
     fn failures_map_to_exact_text_and_only_conflict_resets_the_request() {
         let en = Text::english();
-        for (server, shown) in [
-            ("request conflicts with current state", "The suggestion was not made: the topic or the decision wording changed. No question was used."),
-            ("question budget exhausted", "The suggestion was not made: your private session has no questions left."),
-            ("request denied", "The suggestion was not made: AI processing is not approved for this topic. No question was used."),
-            ("AI response unavailable", "The suggestion could not be made. No question was used; try again."),
-            (crate::machine_text::NOT_RELATED, crate::machine_text::NOT_RELATED),
-            (crate::machine_text::NO_WORDING, crate::machine_text::NO_WORDING),
+        use ideapot_wire::MessageCodeWire as C;
+        for (code, shown) in [
+            (C::RequestConflict, "The suggestion was not made: the topic or the decision wording changed. No question was used."),
+            (C::BudgetExhausted, "The suggestion was not made: your private session has no questions left."),
+            (C::Denied, "The suggestion was not made: AI processing is not approved for this topic. No question was used."),
+            (C::AiUnavailable, "The suggestion could not be made. No question was used; try again."),
+            (C::NotRelated, "Only related members can request an AI wording suggestion."),
+            (C::NoWording, "There is no decision wording to clarify."),
             (
-                crate::machine_text::SOURCE_NOT_SENT,
+                C::SourceNotSent,
                 "Nothing was sent: this request used material whose source cannot be sent to the AI. No question was used, and you do not need to retry.",
             ),
-            ("not found", "Topic unavailable"),
-            ("session unavailable", UNKNOWN),
+            (C::NotFound, "Topic unavailable"),
+            (C::SessionUnavailable, UNKNOWN),
         ] {
-            let error = ServerFnError::new(server);
-            assert_eq!(en.get(clarification_failure(&error)), shown, "{server}");
+            let error = crate::test_support::coded(code);
+            assert_eq!(en.get(clarification_failure(&error)), shown, "{code:?}");
             assert_eq!(
                 failure_resets_request(&error),
-                server == "request conflicts with current state"
+                code == C::RequestConflict,
+                "{code:?}"
             );
         }
-        for sentence in [
-            crate::machine_text::MODEL_CALL_INTERRUPTED,
-            crate::machine_text::MODEL_CALL_CONFLICT,
-            crate::machine_text::MODEL_CALL_DENIED,
-            crate::machine_text::MODEL_CALL_UNAVAILABLE,
+        for (code, expected) in [
+            (C::CallInterrupted, Msg::ModelCallInterrupted),
+            (C::CallConflict, Msg::ModelCallConflict),
+            (C::CallDenied, Msg::ModelCallDenied),
+            (C::CallUnavailable, Msg::ModelCallUnavailable),
         ] {
-            let error = ServerFnError::new(sentence);
-            assert_eq!(
-                clarification_failure(&error),
-                crate::machine_text::model_call_failure(sentence).unwrap()
-            );
+            let error = crate::test_support::coded(code);
+            assert_eq!(clarification_failure(&error), expected, "{code:?}");
             assert_eq!(
                 failure_resets_request(&error),
-                sentence != crate::machine_text::MODEL_CALL_INTERRUPTED,
-                "{sentence}"
+                code != C::CallInterrupted,
+                "{code:?}"
             );
         }
         let lost = ServerFnError::StreamError("lost response".into());
@@ -2255,7 +2255,9 @@ mod tests {
             let recording = shown(ProgressStageWire::Recording, 4).unwrap();
             for result in [
                 Err(ServerFnError::StreamError("lost".into())),
-                Err(ServerFnError::new(crate::machine_text::REQUEST_CONFLICT)),
+                Err(crate::test_support::coded(
+                    ideapot_wire::MessageCodeWire::RequestConflict,
+                )),
                 Ok(session(vec![clarification(1)], 1)),
             ] {
                 sent(state);

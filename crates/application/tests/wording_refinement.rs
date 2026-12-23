@@ -8,6 +8,7 @@
 //! and official record, carries the 5.4 premises it is given, and adds no
 //! attention item beyond the existing D5 conditions item.
 
+use ideapot_wire::MessageCodeWire;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -58,7 +59,7 @@ const B: u128 = 3;
 const C: u128 = 4;
 const VIEWERS: [u128; 4] = [OWNER, A, B, C];
 
-const NOT_CONSENSUS: &str = "Officializing requires explicit agreement from every related member on the current wording at the current topic version.";
+const NOT_CONSENSUS: MessageCodeWire = MessageCodeWire::OfficializeNeedsAgreement;
 const D5_REASON_V3: &str = "The conditions of decision wording v3 changed.";
 
 const TITLE: &str = "Pilot";
@@ -87,8 +88,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// The revision a refinement submits: the edited fields as typed, the reason

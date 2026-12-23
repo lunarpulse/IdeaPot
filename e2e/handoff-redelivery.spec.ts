@@ -6,7 +6,7 @@ import {
   exportStatus, form, formUnknown, generatePrd, handoffChanges as changes, handoffCompare as compare, handoffExport, handoffForm, handoffPanel, handoffRead, handoffRecord,
   handoffRecordPart as part, handoffRecords, live, loseNextResponse, noChange, noLeaks, noRecall, notified, notRecorded, officializedWithPremise, openArtifacts, openConcepts, openHandoff,
   prepareButton, previewedHandoff, probe, recordLink, recordRelation, refusedTopicRead, reloadConcepts, replay, retractRelation, routes, run, seedTopicAccounts, selectBox, stateDelivery,
-  targetCandidate, utcDay, workbench, notConfirmed, reachedResult,
+  targetCandidate, utcDay, workbench, notConfirmed, reachedResult, expectUnknownTarget, refusalCode, showKorean,
 } from "./support";
 
 const OWNER = "tracer_owner";
@@ -300,6 +300,47 @@ test("a re-delivery opens the choice form from the delivered head with its targe
   }
 });
 
+test("a Korean client previewing the re-delivery of an export that was already re-delivered is refused with a code and the two export numbers, and reads the refusal in Korean", async ({ browser }) => {
+  test.setTimeout(600_000);
+  const d = await delivered(browser, "handoff-redeliver-ko", false);
+  try {
+    const { owner, observer } = d;
+    // The observer reads in Korean and prepares the re-delivery of Export 1: every earlier item chosen, each confirmed, nothing previewed yet.
+    await showKorean(observer);
+    await handoffRecord(observer, 1).getByRole("button", { name: "재전달 준비하기", exact: true }).click();
+    for (const suffix of all) {
+      await expect(selectBox(observer, suffix)).toBeChecked();
+      await confirmBox(observer, suffix).check();
+    }
+
+    // Meanwhile the owner re-delivers Export 1 as Export 2 and states it delivered, so Export 1 is no longer the head.
+    await prepareButton(owner, 1).click();
+    await form(handoffPanel(owner), handoffForm);
+    await choose(owner, { confirm: all });
+    await previewed(owner);
+    const exported = await handoffExport<{ bundle_sha256: string }>(owner);
+    expect(exported.response.ok(), exported.text).toBe(true);
+    expect((JSON.parse(exported.text) as Receipt).export).toBe(2);
+    await stateDelivery(owner, 2, utcDay(0));
+
+    // The observer's preview of the stale choice is refused with the code and the two export numbers, never a sentence, in any language.
+    const [response] = await Promise.all([
+      observer.waitForResponse(candidate => candidate.request().method() === "POST" && candidate.url().includes("preview_handoff")),
+      handoffPanel(observer).getByRole("button", { name: "묶음 미리보기", exact: true }).click(),
+    ]);
+    const text = await response.text();
+    expect(response.ok(), text).toBe(false);
+    expect(refusalCode(text)).toEqual({ RedeliveredAs: { export: 1, by: 2 } });
+    expect(text).not.toMatch(/re-delivered|Start from the latest|다시 전달|가장 최근/);
+    // The refusal is worded by the Korean catalog from the code and the numbers.
+    await expect(observer.locator("html")).toHaveAttribute("lang", "ko");
+    await expect(handoffPanel(observer).getByText("내보내기 1번은 이미 내보내기 2번으로 다시 전달되었습니다. 가장 최근 전달에서 시작하세요.", { exact: false })).toBeVisible();
+    await expect(handoffPanel(observer)).not.toContainText("already re-delivered");
+  } finally {
+    await d.close();
+  }
+});
+
 test("a source withdrawn after delivery shows the withdrawn-sources count and the copies notice without any title, a re-delivery preview leaves the unavailable PRD draft out, and a removed member gets the frame's refusal, the same as for a topic that does not exist, with no record", async ({ browser }) => {
   test.setTimeout(600_000);
   const d = await delivered(browser, "handoff-withdrawn", false);
@@ -356,7 +397,7 @@ test("a source withdrawn after delivery shows the withdrawn-sources count and th
     for (const secret of [target, purpose, sha, "Sources used by"]) expect(refused).not.toContain(secret);
     const denied = await replay(observer, candidatesRequest, candidatesRequest.postDataJSON());
     expect(denied.ok).toBe(false);
-    expect(denied.text).toContain("not found");
+    expectUnknownTarget(denied.text);
     for (const secret of [target, purpose, sha, "Sources used by"]) expect(denied.text).not.toContain(secret);
     await expect(handoffRecords(observer)).toHaveCount(0);
     await noLeaks(observer, [target, purpose, sha, "Sources used by", compareHeading, noRecall]);

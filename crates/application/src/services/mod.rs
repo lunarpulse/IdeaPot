@@ -49,6 +49,7 @@ pub mod official;
 pub mod premise;
 pub mod presence;
 pub mod reconsideration;
+pub(crate) mod refusal;
 pub mod reuse_candidates;
 pub mod round_opening;
 pub mod scope_objection;

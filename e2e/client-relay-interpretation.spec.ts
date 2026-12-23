@@ -8,7 +8,7 @@ import {
   poseClientQuestion, probe, readAgainButton, readyClientRelay, recordAnchor, recordClientAnswer, recordClientOpinion, relaySubmit, relaySummary, reloadClientRelay, reloadWorkbench, replay,
   routes, run, seedTopicAccounts, setupDecisionTopic, statementChoice, statementCitations, teamInterpretation, tooManyStatements, topicLine, topicRevoked, utcDay,
   utcMidnight, uuid, workbenchRead,
-  formUnknown, recordCitationHelp, register, answerKind,
+  formUnknown, recordCitationHelp, register, answerKind, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { ClientOpinionResult } from "./support";
 
@@ -437,24 +437,24 @@ test("citations are checked against this topic's client relay: another topic's n
     const unknown = await send([{ statement: 999, version: 1 }]);
     const zero = await send([{ statement: 1, version: 0 }]);
     expect(unknown.ok).toBe(false);
-    expect(unknown.text).toContain(noSuchStatement);
+    expect(refusalCode(unknown.text)).toEqual("UnknownClientStatement");
     expect(unknown.text).not.toMatch(uuid);
     expect(foreign).toEqual(unknown);
     expect(zero).toEqual(unknown);
     // A version the statement does not have yet conflicts; too many and repeated citations are refused by name.
     const later = await send([{ statement: 1, version: 2 }]);
     expect(later.ok).toBe(false);
-    expect(later.text).toContain(conflict);
+    expect(refusalCode(later.text)).toEqual("ContextChanged");
     const many = await send(Array.from({ length: 9 }, (_, index) => ({ statement: index + 1, version: 1 })));
     expect(many.ok).toBe(false);
-    expect(many.text).toContain(tooManyStatements);
+    expect(refusalCode(many.text)).toEqual("TooManyClientStatements");
     const twice = await send([{ statement: 1, version: 1 }, { statement: 1, version: 1 }]);
     expect(twice.ok).toBe(false);
-    expect(twice.text).toContain(duplicateStatement);
+    expect(refusalCode(twice.text)).toEqual("DuplicateClientStatement");
     // R's own command with the citation removed is a different request under the same key.
     const differing = await send([], R.payload.request.command_id);
     expect(differing.ok).toBe(false);
-    expect(differing.text).toContain(conflict);
+    expect(refusalCode(differing.text)).toEqual("ContextChanged");
 
     // Nothing was written: one claim on S-02, and statement 1 on S-11 is interpreted by C alone.
     const unchanged = workbenchRead<WorkbenchView>(consultant, () => true);
@@ -471,7 +471,7 @@ test("citations are checked against this topic's client relay: another topic's n
     const nonmember = await replay(consultant, R.request, { request: { ...cite([{ statement: 1, version: 1 }]).request, topic_id: outside.y } });
     const missingTopic = await replay(consultant, R.request, { request: { ...cite([{ statement: 1, version: 1 }]).request, topic_id: randomUUID() } });
     expect(nonmember.ok).toBe(false);
-    expect(nonmember.text).toContain("not found");
+    expectUnknownTarget(nonmember.text);
     expect(nonmember).toEqual(missingTopic);
     expect(nonmember.text).not.toContain(outside.y);
     await noLeaks(consultant, [outside.yTitle]);
@@ -481,7 +481,7 @@ test("citations are checked against this topic's client relay: another topic's n
     await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     const revoked = await replay(consultant, R.request, R.payload);
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(missingTopic);
     await openClientRelay<ClientRelayView>(owner, topic);
     await expect(interpretations(owner, 1)).toHaveCount(1);

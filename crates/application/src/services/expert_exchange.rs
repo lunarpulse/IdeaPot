@@ -29,9 +29,6 @@ use crate::{
     TopicAccessFacts,
 };
 
-const NOT_OPEN: &str = "This request is no longer open";
-const NOT_ANSWERED: &str = "There is no answer to withdraw";
-
 /// Immutable receipt payload; the current state is read again on every replay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ExpertExchangeReceipt {
@@ -44,8 +41,12 @@ struct ExpertExchangeReceipt {
 fn map_decision(error: ExpertExchangeError) -> AiSessionCommandError {
     match error {
         ExpertExchangeError::NotVisible => AiSessionCommandError::NotFound,
-        ExpertExchangeError::NotOpen => AiSessionCommandError::Invalid(NOT_OPEN.into()),
-        ExpertExchangeError::NotAnswered => AiSessionCommandError::Invalid(NOT_ANSWERED.into()),
+        ExpertExchangeError::NotOpen => {
+            AiSessionCommandError::Invalid(ideapot_wire::MessageCodeWire::ExchangeNotOpen)
+        }
+        ExpertExchangeError::NotAnswered => {
+            AiSessionCommandError::Invalid(ideapot_wire::MessageCodeWire::NoAnswerToWithdraw)
+        }
     }
 }
 
@@ -304,7 +305,11 @@ pub async fn answer_expert_request(
     } = request;
     let responder = require_human(principal)?;
     if answer.trim().is_empty() {
-        return Err(AiSessionCommandError::Invalid("Write your answer".into()));
+        return Err(AiSessionCommandError::Invalid(
+            ideapot_wire::MessageCodeWire::Required {
+                field: ideapot_wire::RefusalFieldWire::Answer,
+            },
+        ));
     }
     let key = key(responder, "AnswerExpertRequest", request_id, command_id);
     let request_digest = digest(

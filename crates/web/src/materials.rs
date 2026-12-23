@@ -225,7 +225,7 @@ fn channel_msg(channel: &str) -> Msg {
         crate::machine_text::CHANNEL_ONLINE => Msg::ChannelOnline,
         crate::machine_text::CHANNEL_GIT => Msg::ChannelGit,
         crate::machine_text::CHANNEL_CONVERSATION => Msg::ChannelConversation,
-        other => Msg::ServerSentence(other.to_owned()),
+        other => Msg::Verbatim(other.to_owned()),
     }
 }
 
@@ -234,7 +234,7 @@ fn audience_msg(audience: &str) -> Msg {
     match audience {
         crate::machine_text::AUDIENCE_TOPIC_MEMBERS => Msg::AudienceTopicMembers,
         crate::machine_text::AUDIENCE_ONLY_ME => Msg::AudienceOnlyMe,
-        other => Msg::ServerSentence(other.to_owned()),
+        other => Msg::Verbatim(other.to_owned()),
     }
 }
 
@@ -1237,7 +1237,7 @@ pub(crate) fn SourceRecord(
                                 h4 { class: "type-label", "{t.get(Msg::OriginalHeading)}" }
                                 a {
                                     class: "link-control",
-                                    href: original_href(topic_id, material_id, original_version),
+                                    href: original_href(topic_id, material_id, Some(shown_version)),
                                     download: "",
                                     "{t.get(Msg::OpenOriginalLink)}"
                                 }
@@ -4838,7 +4838,11 @@ pub(crate) mod tests {
             material_id: Uuid::from_u128(7),
             expected_version: 1,
         };
-        let not_found = || Err::<(), _>(ServerFnError::new(crate::machine_text::NOT_FOUND));
+        let not_found = || {
+            Err::<(), _>(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::NotFound,
+            ))
+        };
         // A first send the server refuses: the refusal alone, and nothing to retry.
         dom.in_runtime(|| {
             let mut retry = online.refresh.retry;

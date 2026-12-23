@@ -5,7 +5,7 @@ import type { OfficializePayload } from "./support";
 import {
   agreeOnWording, commandId, conflict, decisionPanel, expectTopicVersion, expectTopicVersionOf, live, officialContent, officialize, openDisclosure, openOfficialView, openPreview,
   openRefinement, previewOpener, previewRegion, readAgainReflected, refinementRegion, register, reloadReflected, replay, setupDecisionTopic, stateDecision, submitRefinement, wordingChange,
-  expectExperienceFloor, workbench,
+  expectExperienceFloor, workbench, refusalCode,
 } from "./support";
 
 const passwords = [process.env.TRACER_OWNER_PASSWORD, process.env.TRACER_OBSERVER_PASSWORD, process.env.TRACER_CONSULTANT_PASSWORD];
@@ -368,7 +368,7 @@ test("a refinement keeps its draft through discard rules, a topic change, a conf
     // The revision pinned to the previewed topic version conflicts and keeps the draft.
     const stale = await submitRefinement(owner);
     expect(stale.response.ok()).toBe(false);
-    expect(await stale.response.text()).toContain(conflict);
+    expect(refusalCode(await stale.response.text())).toEqual("ContextChanged");
     expect(stale.payload.request.action.ReviseDecision).toMatchObject({ topic_version: t, wording_version: 1, wording: refined, reason: why });
     await expect(error).toHaveText(conflictShown);
     await expectDraft();

@@ -9,6 +9,8 @@
 //! attention item and notification shows it without identifiers or text the
 //! viewer may not read.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -73,13 +75,20 @@ const C: u128 = 4;
 const D: u128 = 5;
 const OUTSIDER: u128 = 99;
 
-const NOT_RELATED: &str = "Only related members can confirm that no change is needed.";
-const NOT_OPEN: &str = "There is no open reconsideration to confirm.";
-const ALREADY: &str = "You already confirmed at this topic version that no change is needed.";
-const NOT_HUMAN: &str = "Only a person can confirm that no change is needed.";
-const EMPTY_REASON: &str = "Give a reason why no change is needed.";
-const CONTROL_REASON: &str = "Remove control characters from the reason.";
-const LONG_REASON: &str = "Keep the reason to 1000 characters or fewer.";
+const NOT_RELATED: MessageCodeWire = MessageCodeWire::ReconsiderationNotRelated;
+const NOT_OPEN: MessageCodeWire = MessageCodeWire::NoOpenReconsideration;
+const ALREADY: MessageCodeWire = MessageCodeWire::ReconsiderationConfirmed;
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const EMPTY_REASON: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ReconsiderationReason,
+};
+const CONTROL_REASON: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ReconsiderationReason,
+};
+const LONG_REASON: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ReconsiderationReason,
+    limit: 1000,
+};
 const GENERIC: &str = "Topic context changed — review your understanding again.";
 const FORMER: &str = "a former member";
 const MEMO: &str = "Pilot memo";
@@ -101,8 +110,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn cite(material_id: Uuid, version: u64) -> MaterialCitationWire {

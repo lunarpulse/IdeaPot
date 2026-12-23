@@ -21,10 +21,12 @@ use crate::git_material::{
     GitEdit, GitPreviewStart,
 };
 use crate::i18n::{use_text, Msg, Text};
+use crate::refusal::Rejection;
 use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::connector::*;
+use ideapot_wire::MessageCodeWire;
 
 impl Command for ImportOnlineMaterialAgainRequestWire {
     fn command_id(&self) -> Uuid {
@@ -69,7 +71,7 @@ impl Command for OnlineMaterialRegisterWire {
 #[cfg(feature = "server")]
 pub(crate) fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, ServerFnError> {
     let state = crate::app_state::app_state();
-    let missing = || ServerFnError::new(crate::machine_text::SERVICE_UNAVAILABLE);
+    let missing = crate::refusal::unavailable;
     Ok(ideapot_application::ConnectorPorts {
         commit: state.topic_commit.as_deref().ok_or_else(missing)?,
         reads: state.workbench_read.as_deref().ok_or_else(missing)?,
@@ -88,12 +90,11 @@ pub(crate) fn ports<'a>() -> Result<ideapot_application::ConnectorPorts<'a>, Ser
 pub async fn online_sources(topic_id: String) -> Result<OnlineSourcesWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
-    let topic = Uuid::parse_str(&topic_id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     ideapot_application::online_sources(&ports()?, &principal, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// Fetches and shows what registering would store; writes nothing.
@@ -103,10 +104,10 @@ pub async fn preview_online_material(
 ) -> Result<OnlineMaterialPreviewWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::preview_online_material(&ports()?, &principal, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 #[server]
@@ -115,10 +116,10 @@ pub async fn register_online_material(
 ) -> Result<OnlineMaterialReceiptWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::register_online_material(&ports()?, &principal, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// Imports an unconfirmed online material again; a failed fetch is a normal
@@ -129,10 +130,10 @@ pub async fn import_online_material_again(
 ) -> Result<ImportOnlineMaterialAgainWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::import_online_material_again(&ports()?, &principal, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// Refreshes an online material from its source; a refresh that reaches no
@@ -143,10 +144,10 @@ pub async fn refresh_online_material(
 ) -> Result<RefreshOnlineMaterialWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::refresh_online_material(&ports()?, &principal, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// Adopts the newer version the registrant reviewed; nothing is fetched.
@@ -156,10 +157,10 @@ pub async fn adopt_online_material_version(
 ) -> Result<AdoptOnlineVersionWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::adopt_online_material_version(&ports()?, &principal, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// What differs between the version in use and the newer version found at the
@@ -170,10 +171,10 @@ pub async fn online_version_diff(
 ) -> Result<OnlineVersionDiffWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::compare_online_versions(&ports()?, &principal, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// Whether a failed request is a definitive refusal of the request itself,
@@ -182,7 +183,7 @@ pub async fn online_version_diff(
 /// already unconfirmed (`recovering`) it may be a replay after membership
 /// ended, and the original request stays unresolved.
 fn resets_identity(failure: &Failure, recovering: bool) -> bool {
-    matches!(failure, Failure::Rejected(text) if !recovering || text != crate::machine_text::UNAVAILABLE)
+    matches!(failure, Failure::Rejected(refusal) if !recovering || !refusal.is(MessageCodeWire::NotFound))
 }
 
 /// A preview answers the connection and address it was requested for; it is
@@ -261,22 +262,22 @@ pub(crate) enum OnlineEdit {
 
 /// The sentence of an address the browser can judge without the connection's
 /// origins.
-fn address_message(problem: &str) -> Msg {
+fn address_message(problem: MessageCodeWire) -> Msg {
     match problem {
-        ONLINE_ADDRESS_EMPTY => Msg::OnlineAddressEmpty,
-        ONLINE_ADDRESS_CONTROL => Msg::OnlineAddressControl,
-        ONLINE_ADDRESS_TOO_LONG => Msg::OnlineAddressTooLong,
-        other => Msg::ServerSentence(other.to_owned()),
+        MessageCodeWire::Required { .. } => Msg::OnlineAddressEmpty,
+        MessageCodeWire::ControlCharacters { .. } => Msg::OnlineAddressControl,
+        MessageCodeWire::TooLong { .. } => Msg::OnlineAddressTooLong,
+        other => Msg::Refused(Rejection::of(other)),
     }
 }
 
 /// The sentence of a title the browser can judge.
-pub(crate) fn title_message(problem: &str) -> Msg {
+pub(crate) fn title_message(problem: MessageCodeWire) -> Msg {
     match problem {
-        ONLINE_TITLE_EMPTY => Msg::OnlineTitleEmpty,
-        ONLINE_TITLE_CONTROL => Msg::OnlineTitleControl,
-        ONLINE_TITLE_TOO_LONG => Msg::OnlineTitleTooLong,
-        other => Msg::ServerSentence(other.to_owned()),
+        MessageCodeWire::Required { .. } => Msg::OnlineTitleEmpty,
+        MessageCodeWire::ControlCharacters { .. } => Msg::OnlineTitleControl,
+        MessageCodeWire::TooLong { .. } => Msg::OnlineTitleTooLong,
+        other => Msg::Refused(Rejection::of(other)),
     }
 }
 
@@ -404,7 +405,7 @@ impl FormSpec for OnlineSpec {
 
     /// A refusal of the registration is the form's status line; the server's
     /// sentences name no field here.
-    fn server_field(_: &str) -> Option<OnlineField> {
+    fn server_field(_: Rejection) -> Option<OnlineField> {
         None
     }
 
@@ -505,8 +506,8 @@ pub(crate) fn finish_preview(
         Err(error) => {
             model.draft.preview = None;
             model.draft.preview_problem = Some(match failure(&error) {
-                Failure::Rejected(text) => Msg::ServerSentence(text),
-                Failure::Conflict => Msg::ServerSentence(crate::machine_text::CONFLICT.into()),
+                Failure::Rejected(refusal) => Msg::Refused(refusal),
+                Failure::Conflict => Msg::Refused(Rejection::of(MessageCodeWire::ContextChanged)),
                 Failure::Unknown => Msg::OnlinePreviewUnknown,
             });
         }
@@ -1100,7 +1101,7 @@ pub(crate) fn settle_online<T: Command + 'static, R>(
     let resets = refused
         .as_ref()
         .is_some_and(|refusal| resets_identity(refusal, recovering));
-    let answer = command.settle(sent, crate::machine_text::CONFLICT);
+    let answer = command.settle(sent);
     if answer.is_none() {
         let mut retained = command.retry;
         if resets {
@@ -1594,15 +1595,15 @@ mod tests {
         assert_eq!(retry.submit(0, |_| request("Doc")), None);
         assert_eq!(retry.recover(), Some(first.clone()));
         // A confirmed refusal frees the identity for a changed request.
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&rejected(MessageCodeWire::Denied));
         retry.request = None;
         let second = retry.submit(0, |_| request("Doc")).unwrap();
         assert_ne!(second.command_id, first.command_id);
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&rejected(MessageCodeWire::Denied));
         // Unchanged input reuses the retained command; a change starts a new one.
         let same = retry.submit(0, |_| request("Doc")).unwrap();
         assert_eq!(same.command_id, second.command_id);
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&rejected(MessageCodeWire::Denied));
         assert_ne!(
             retry.submit(0, |_| request("Other")).unwrap().command_id,
             second.command_id
@@ -1680,26 +1681,23 @@ mod tests {
     #[test]
     fn only_a_definitive_refusal_of_the_request_resets_its_identity() {
         assert!(resets_identity(
-            &Failure::Rejected(ONLINE_CHANGED.into()),
+            &rejected(MessageCodeWire::OnlineChanged),
             true
         ));
         assert!(resets_identity(
-            &Failure::Rejected(ONLINE_ADDRESS_NOT_ALLOWED.into()),
+            &rejected(MessageCodeWire::OnlineAddressNotAllowed),
             false
         ));
-        let not_found = Failure::Rejected(crate::machine_text::UNAVAILABLE.into());
+        let not_found = rejected(MessageCodeWire::NotFound);
         // `not found` answering a first send refuses it; answering a request
         // already unconfirmed (a replay after membership ended) it is unresolved.
         assert!(resets_identity(&not_found, false));
         assert!(!resets_identity(&not_found, true));
         assert!(!resets_identity(&Failure::Unknown, false));
         assert!(!resets_identity(&Failure::Conflict, false));
-        // The server's `not found` is what maps to the unavailable sentence.
-        let error = ServerFnError::new(crate::machine_text::NOT_FOUND);
-        assert_eq!(
-            failure(&error),
-            Failure::Rejected(crate::machine_text::UNAVAILABLE.into())
-        );
+        // The server's `NotFound` is what maps to the unavailable sentence.
+        let error = crate::test_support::coded(ideapot_wire::MessageCodeWire::NotFound);
+        assert_eq!(failure(&error), rejected(MessageCodeWire::NotFound));
     }
 
     #[test]
@@ -1732,6 +1730,19 @@ mod tests {
     use ideapot_wire::UiLocale;
 
     const TOPIC: Uuid = Uuid::from_u128(9);
+
+    /// The catalog's English of the browser's own pre-checks.
+    const ONLINE_CHOOSE_SOURCE: &str = "Choose an online source.";
+    const ONLINE_ADDRESS_EMPTY: &str = "Enter the address of the document.";
+    const ONLINE_ADDRESS_CONTROL: &str = "Remove control characters from the address.";
+    const ONLINE_ADDRESS_TOO_LONG: &str = "The address is too long (2048 characters at most).";
+    const ONLINE_TITLE_EMPTY: &str = "Enter a material title.";
+    const ONLINE_TITLE_CONTROL: &str = "Remove control characters from the material title.";
+    const ONLINE_TITLE_TOO_LONG: &str = "The material title is too long (200 characters at most).";
+
+    fn rejected(code: MessageCodeWire) -> Failure {
+        Failure::Rejected(Rejection::of(code))
+    }
 
     fn fetched(sha: &str) -> OnlineMaterialPreviewWire {
         OnlineMaterialPreviewWire::Fetched {
@@ -1962,10 +1973,15 @@ mod tests {
             panic!("a request");
         };
         let generation = model.generation;
-        let _ = model.settle(generation, Err(ServerFnError::new(ONLINE_CHANGED)));
+        let _ = model.settle(
+            generation,
+            Err(crate::test_support::coded(MessageCodeWire::OnlineChanged)),
+        );
         assert_eq!(
             model.status,
-            Some(FormStatus::Rejected(ONLINE_CHANGED.into()))
+            Some(FormStatus::Rejected(Rejection::of(
+                MessageCodeWire::OnlineChanged
+            )))
         );
         assert_eq!(
             model
@@ -1973,7 +1989,8 @@ mod tests {
                 .as_ref()
                 .map(|status| sentence(status.message())),
             Some(format!(
-                "Not committed: {ONLINE_CHANGED} Your inputs are retained."
+                "Not committed: {} Your inputs are retained.",
+                crate::test_support::said(MessageCodeWire::OnlineChanged)
             )),
             "one period"
         );
@@ -1983,13 +2000,9 @@ mod tests {
         assert_ne!(second.command_id, first.command_id);
         // An unreachable topic, an unknown outcome and a conflict keep it.
         for error in [
-            ServerFnError::new(crate::machine_text::NOT_FOUND),
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::NotFound),
             ServerFnError::Request(dioxus::fullstack::RequestError::Request("offline".into())),
-            ServerFnError::ServerError {
-                message: crate::machine_text::CONFLICT.into(),
-                code: 500,
-                details: None,
-            },
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged),
         ] {
             let mut model = ready();
             let Submission::Send(first) = model.submit(TOPIC) else {
@@ -2128,14 +2141,21 @@ mod tests {
             html.contains("Allowed addresses start with: http://a.test/"),
             "{html}"
         );
-        // A preview that was refused says so in the server's words, in an alert.
+        // A preview that was refused says so in the catalog's words, in an alert.
         let refused = OnlineDraft {
-            preview_problem: Some(Msg::ServerSentence(ONLINE_ADDRESS_NOT_ALLOWED.into())),
+            preview_problem: Some(Msg::Refused(Rejection::of(
+                MessageCodeWire::OnlineAddressNotAllowed,
+            ))),
             ..OnlineDraft::default()
         };
         let html = render_view(refused, vec![], false);
         assert!(html.contains("role=\"alert\""), "{html}");
-        assert!(html.contains(ONLINE_ADDRESS_NOT_ALLOWED), "{html}");
+        assert!(
+            html.contains(&crate::test_support::said(
+                MessageCodeWire::OnlineAddressNotAllowed
+            )),
+            "{html}"
+        );
         // A fetched preview offers the plain register; a failed fetch offers
         // the unconfirmed one, with the reason.
         let html = render_view(ready().draft, vec![], false);
@@ -2201,9 +2221,9 @@ mod tests {
     }
 
     #[test]
-    fn the_online_english_equals_the_wire_sentences() {
-        // Where the browser judges what the server also judges, the catalog's
-        // English is the wire's sentence.
+    fn the_online_prechecks_say_their_catalog_sentences() {
+        // Where the browser judges what the server also judges, the catalog
+        // words it.
         for (msg, wire) in [
             (Msg::OnlineChooseSource, ONLINE_CHOOSE_SOURCE),
             (Msg::OnlineAddressEmpty, ONLINE_ADDRESS_EMPTY),
@@ -2215,26 +2235,54 @@ mod tests {
         ] {
             assert_eq!(sentence(msg), wire);
         }
-        for (wire, msg) in [
-            (ONLINE_ADDRESS_EMPTY, address_message(ONLINE_ADDRESS_EMPTY)),
+        use ideapot_wire::RefusalFieldWire as F;
+        // The browser's pre-checks are the wire's codes, in these words.
+        for (msg, expected) in [
             (
+                address_message(MessageCodeWire::Required {
+                    field: F::OnlineAddress,
+                }),
+                ONLINE_ADDRESS_EMPTY,
+            ),
+            (
+                address_message(MessageCodeWire::ControlCharacters {
+                    field: F::OnlineAddress,
+                }),
                 ONLINE_ADDRESS_CONTROL,
-                address_message(ONLINE_ADDRESS_CONTROL),
             ),
             (
+                address_message(MessageCodeWire::TooLong {
+                    field: F::OnlineAddress,
+                    limit: 2048,
+                }),
                 ONLINE_ADDRESS_TOO_LONG,
-                address_message(ONLINE_ADDRESS_TOO_LONG),
             ),
-            (ONLINE_TITLE_EMPTY, title_message(ONLINE_TITLE_EMPTY)),
-            (ONLINE_TITLE_CONTROL, title_message(ONLINE_TITLE_CONTROL)),
-            (ONLINE_TITLE_TOO_LONG, title_message(ONLINE_TITLE_TOO_LONG)),
+            (
+                title_message(MessageCodeWire::Required {
+                    field: F::MaterialTitle,
+                }),
+                ONLINE_TITLE_EMPTY,
+            ),
+            (
+                title_message(MessageCodeWire::ControlCharacters {
+                    field: F::MaterialTitle,
+                }),
+                ONLINE_TITLE_CONTROL,
+            ),
+            (
+                title_message(MessageCodeWire::TooLong {
+                    field: F::MaterialTitle,
+                    limit: 200,
+                }),
+                ONLINE_TITLE_TOO_LONG,
+            ),
         ] {
-            assert_eq!(sentence(msg), wire);
+            assert_eq!(sentence(msg), expected);
         }
-        // A sentence the browser does not know is the server's, as it came.
+        // A code the browser does not judge is worded from the catalog.
         assert_eq!(
-            address_message("Something new"),
-            Msg::ServerSentence("Something new".into())
+            address_message(MessageCodeWire::OnlineAddressQuery),
+            Msg::Refused(Rejection::of(MessageCodeWire::OnlineAddressQuery))
         );
         assert_eq!(
             sentence(Msg::OnlineImported { version: 3 }),
@@ -2298,12 +2346,16 @@ mod tests {
             generation,
             connection,
             address,
-            Err(ServerFnError::new(ONLINE_ADDRESS_NOT_ALLOWED))
+            Err(crate::test_support::coded(
+                MessageCodeWire::OnlineAddressNotAllowed
+            ))
         ));
         assert!(!refused.draft.previewing);
         assert_eq!(
             refused.draft.preview_problem,
-            Some(Msg::ServerSentence(ONLINE_ADDRESS_NOT_ALLOWED.into()))
+            Some(Msg::Refused(Rejection::of(
+                MessageCodeWire::OnlineAddressNotAllowed
+            )))
         );
         // A reset (the topic was refused) clears the draft, and the answer that
         // was on its way settles nothing of the new one.
@@ -2355,7 +2407,7 @@ mod tests {
         // An unknown outcome keeps the step; a definite refusal ends it.
         retry.failed(&Failure::Unknown);
         assert_eq!(held_by(&retry), 1);
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&rejected(MessageCodeWire::Denied));
         retry.request = None;
         assert_eq!(held_by(&retry), 0);
     }

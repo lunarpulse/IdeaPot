@@ -6,7 +6,7 @@ import {
   expectTopicVersion, expectTopicVersionOf, fillNoChange, form, formOpener, formOutcome, formRegion, formStatus, formUnknown, goToArea, impactChange, impactReview,
   impactSubmit, kinds, noChangeCommit, officialContent, officialize, opened, openHeading, openImpactReview, openOfficialView,
   openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationClosed, reconsiderationPanel, reconsiderationRecord, reloadReflected, reofficializedLine, replay,
-  routes, setupDecisionTopic, stateDecision, statusLine, submitTo, understanding, uuids, workbench, consensusOn, reconsiderationReason as attentionReason,
+  routes, setupDecisionTopic, stateDecision, statusLine, submitTo, understanding, uuids, workbench, consensusOn, reconsiderationReason as attentionReason, refusalCode,
 } from "./support";
 import type { AgreedWording, DecisionFixture, NoChangePayload, NoChangeResult } from "./support";
 
@@ -212,7 +212,7 @@ test("a change without a recorded cause only marks the official version not curr
     await expect(formOpener(decisionPanel(consultant), "Confirm no change needed")).toHaveCount(0);
     const unrelated = await replay(consultant, first.request, { request: { ...first.payload.request, command_id: randomUUID() } });
     expect(unrelated.ok).toBe(false);
-    expect(unrelated.text).toContain(onlyRelated);
+    expect(refusalCode(unrelated.text)).toEqual("ReconsiderationNotRelated");
     await expect(reconsiderationPanel(consultant).locator("#decision-no-change-tally")).toHaveText(tally(1, 2, now));
 
     // The observer's closing confirmation commits but its response is lost. The form after the section stays open with its reason and the
@@ -279,7 +279,7 @@ test("a change without a recorded cause only marks the official version not curr
     // With nothing open, the owner's retained request under a new command is refused.
     const late = await replay(owner, first.request, { request: { ...first.payload.request, command_id: randomUUID() } });
     expect(late.ok).toBe(false);
-    expect(late.text).toContain(notOpen);
+    expect(refusalCode(late.text)).toEqual("NoOpenReconsideration");
   } finally { await fixture.close(); }
 });
 

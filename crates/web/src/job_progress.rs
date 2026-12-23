@@ -21,8 +21,9 @@
 //! change feed or log.
 //!
 //! On the client [`read_job_stream`] reads the frames to the job's outcome
-//! and turns a refusal code back into the sentence the server used to send,
-//! so each form classifies it exactly as before; [`stage_text`] words each
+//! and turns a refusal code back into the coded error a server function
+//! sends, so each form classifies it exactly as a refusal before the stream;
+//! [`stage_text`] words each
 //! stage it reports from the catalog, and [`ProgressLine`] shows it at the
 //! control that started the job.
 
@@ -36,29 +37,28 @@ use ideapot_wire::{
 use crate::form::ProgressShown;
 use crate::i18n::{use_text, Msg};
 
-/// The sentence the server sent for `code` before the stream: each form's
-/// classification and retry rules stay byte for byte what they were. A code
-/// this build does not know is the general refusal.
+/// The refusal the server sent for `code` before the stream, as the coded
+/// error every form classifies by code. A code this build does not know is the
+/// general refusal.
 pub(crate) fn refusal_error(code: JobFailureWire) -> ServerFnError {
-    ServerFnError::new(match code {
-        JobFailureWire::NotFound => crate::machine_text::NOT_FOUND,
-        JobFailureWire::Unauthenticated => crate::machine_text::UNAUTHENTICATED_MESSAGE,
-        JobFailureWire::Denied => crate::machine_text::REQUEST_DENIED,
-        JobFailureWire::BudgetExhausted => crate::machine_text::BUDGET_EXHAUSTED,
-        JobFailureWire::Conflict => crate::machine_text::REQUEST_CONFLICT,
-        JobFailureWire::AiUnavailable => crate::machine_text::AI_UNAVAILABLE,
-        JobFailureWire::InvalidRequest => crate::machine_text::INVALID_REQUEST,
-        JobFailureWire::EvidenceChanged => crate::machine_text::EVIDENCE_CHANGED,
-        JobFailureWire::NotRelated => crate::machine_text::NOT_RELATED,
-        JobFailureWire::NoWording => crate::machine_text::NO_WORDING,
-        JobFailureWire::SourceNotSent => crate::machine_text::SOURCE_NOT_SENT,
-        JobFailureWire::CallInterrupted => crate::machine_text::MODEL_CALL_INTERRUPTED,
-        JobFailureWire::CallConflict => crate::machine_text::MODEL_CALL_CONFLICT,
-        JobFailureWire::CallDenied => crate::machine_text::MODEL_CALL_DENIED,
-        JobFailureWire::CallUnavailable => crate::machine_text::MODEL_CALL_UNAVAILABLE,
-        JobFailureWire::Unavailable | JobFailureWire::Unknown => {
-            crate::machine_text::SESSION_UNAVAILABLE
-        }
+    use ideapot_wire::MessageCodeWire as C;
+    crate::refusal::refused(match code {
+        JobFailureWire::NotFound => C::NotFound,
+        JobFailureWire::Unauthenticated => C::Unauthenticated,
+        JobFailureWire::Denied => C::Denied,
+        JobFailureWire::BudgetExhausted => C::BudgetExhausted,
+        JobFailureWire::Conflict => C::RequestConflict,
+        JobFailureWire::AiUnavailable => C::AiUnavailable,
+        JobFailureWire::InvalidRequest => C::InvalidRequest,
+        JobFailureWire::EvidenceChanged => C::EvidenceChanged,
+        JobFailureWire::NotRelated => C::NotRelated,
+        JobFailureWire::NoWording => C::NoWording,
+        JobFailureWire::SourceNotSent => C::SourceNotSent,
+        JobFailureWire::CallInterrupted => C::CallInterrupted,
+        JobFailureWire::CallConflict => C::CallConflict,
+        JobFailureWire::CallDenied => C::CallDenied,
+        JobFailureWire::CallUnavailable => C::CallUnavailable,
+        JobFailureWire::Unavailable | JobFailureWire::Unknown => C::SessionUnavailable,
     })
 }
 
@@ -69,23 +69,12 @@ fn outcome_unknown(reason: &str) -> ServerFnError {
     ServerFnError::Request(RequestError::Decode(reason.to_owned()))
 }
 
-/// The error payload a layer in front of the server function writes instead
-/// of a stream (an expired session, for one).
-#[derive(serde::Deserialize)]
-struct UnframedError {
-    message: String,
-    code: u16,
-}
-
+/// The error a layer in front of the server function wrote instead of a
+/// stream (an expired session, for one); a body that is not one leaves the
+/// outcome unknown.
 fn unframed_error(body: &[u8]) -> ServerFnError {
-    serde_json::from_slice::<UnframedError>(body).map_or_else(
-        |_| outcome_unknown("unframed_body_unreadable"),
-        |error| ServerFnError::ServerError {
-            message: error.message,
-            code: error.code,
-            details: None,
-        },
-    )
+    crate::refusal::from_error_body(body)
+        .unwrap_or_else(|| outcome_unknown("unframed_body_unreadable"))
 }
 
 /// The sentence that says the stage a job entered. Progress carries codes
@@ -306,44 +295,42 @@ mod server {
     use crate::app_state::{app_state, AppState};
     use crate::routes::{owned_ai_session, session_payload};
 
-    /// The code of a sentence a server function writes, the inverse of
-    /// [`super::refusal_error`]. `None` when the sentence leaves the outcome
+    /// The code of a refusal a server function writes, the inverse of
+    /// [`super::refusal_error`]. `None` when the refusal leaves the outcome
     /// unknown (`command::failure` reads an unreachable service that way):
-    /// the stream then ends without `Completed`. Any other sentence (a store
-    /// that failed, for one) is the general refusal.
+    /// the stream then ends without `Completed`. Any other code (a store that
+    /// failed, for one) is the general refusal.
     pub(super) fn served_failure(error: &ServerFnError) -> Option<JobFailureWire> {
-        let ServerFnError::ServerError { message, .. } = error else {
+        use ideapot_wire::MessageCodeWire as C;
+        let ServerFnError::ServerError { .. } = error else {
             return None;
         };
-        Some(match message.as_str() {
-            crate::machine_text::NOT_FOUND => JobFailureWire::NotFound,
-            crate::machine_text::UNAUTHENTICATED_MESSAGE => JobFailureWire::Unauthenticated,
-            crate::machine_text::REQUEST_DENIED => JobFailureWire::Denied,
-            crate::machine_text::BUDGET_EXHAUSTED => JobFailureWire::BudgetExhausted,
-            crate::machine_text::REQUEST_CONFLICT => JobFailureWire::Conflict,
-            crate::machine_text::AI_UNAVAILABLE => JobFailureWire::AiUnavailable,
-            crate::machine_text::INVALID_REQUEST => JobFailureWire::InvalidRequest,
-            crate::machine_text::EVIDENCE_CHANGED => JobFailureWire::EvidenceChanged,
-            crate::machine_text::NOT_RELATED => JobFailureWire::NotRelated,
-            crate::machine_text::NO_WORDING => JobFailureWire::NoWording,
-            crate::machine_text::SOURCE_NOT_SENT => JobFailureWire::SourceNotSent,
-            crate::machine_text::MODEL_CALL_INTERRUPTED => JobFailureWire::CallInterrupted,
-            crate::machine_text::MODEL_CALL_CONFLICT => JobFailureWire::CallConflict,
-            crate::machine_text::MODEL_CALL_DENIED => JobFailureWire::CallDenied,
-            crate::machine_text::MODEL_CALL_UNAVAILABLE => JobFailureWire::CallUnavailable,
-            crate::machine_text::SERVICE_UNAVAILABLE
-            | crate::machine_text::TOPIC_WORKBENCH_UNAVAILABLE => return None,
+        Some(match crate::refusal::rejection_of(error).code() {
+            Some(C::NotFound) => JobFailureWire::NotFound,
+            Some(C::Unauthenticated) => JobFailureWire::Unauthenticated,
+            Some(C::Denied) => JobFailureWire::Denied,
+            Some(C::BudgetExhausted) => JobFailureWire::BudgetExhausted,
+            Some(C::RequestConflict) => JobFailureWire::Conflict,
+            Some(C::AiUnavailable) => JobFailureWire::AiUnavailable,
+            Some(C::InvalidRequest) => JobFailureWire::InvalidRequest,
+            Some(C::EvidenceChanged) => JobFailureWire::EvidenceChanged,
+            Some(C::NotRelated) => JobFailureWire::NotRelated,
+            Some(C::NoWording) => JobFailureWire::NoWording,
+            Some(C::SourceNotSent) => JobFailureWire::SourceNotSent,
+            Some(C::CallInterrupted) => JobFailureWire::CallInterrupted,
+            Some(C::CallConflict) => JobFailureWire::CallConflict,
+            Some(C::CallDenied) => JobFailureWire::CallDenied,
+            Some(C::CallUnavailable) => JobFailureWire::CallUnavailable,
+            Some(C::Unavailable) => return None,
             _ => JobFailureWire::Unavailable,
         })
     }
 
-    /// The code of a job the application refused. An `Invalid` reason a
-    /// screen tells apart by its sentence has a code of its own: the
-    /// application's sentence is compared with the same bytes in
-    /// `machine_text` (a bridge until refusals are typed); any other reason is
-    /// the general invalid request, which every form reads as it read the
-    /// sentence.
+    /// The code of a job the application refused. A refusal a screen tells
+    /// apart has a code of its own; any other reason is the general invalid
+    /// request, which every form reads as it read the sentence.
     pub(super) fn failure_code(error: AiSessionCommandError) -> JobFailureWire {
+        use ideapot_wire::MessageCodeWire as C;
         use AiSessionCommandError as E;
         match error {
             E::Unauthenticated => JobFailureWire::Unauthenticated,
@@ -357,31 +344,28 @@ mod server {
             E::CallConflict => JobFailureWire::CallConflict,
             E::CallDenied => JobFailureWire::CallDenied,
             E::CallUnavailable => JobFailureWire::CallUnavailable,
-            E::Invalid(reason) => match reason.as_str() {
-                crate::machine_text::EVIDENCE_CHANGED => JobFailureWire::EvidenceChanged,
-                crate::machine_text::NOT_RELATED => JobFailureWire::NotRelated,
-                crate::machine_text::NO_WORDING => JobFailureWire::NoWording,
-                crate::machine_text::SOURCE_NOT_SENT => JobFailureWire::SourceNotSent,
-                _ => JobFailureWire::InvalidRequest,
-            },
+            E::Invalid(C::EvidenceChanged) => JobFailureWire::EvidenceChanged,
+            E::Invalid(C::NotRelated) => JobFailureWire::NotRelated,
+            E::Invalid(C::NoWording) => JobFailureWire::NoWording,
+            E::Invalid(C::SourceNotSent) => JobFailureWire::SourceNotSent,
+            E::Invalid(_) => JobFailureWire::InvalidRequest,
         }
     }
 
-    /// The code of a job whose store ports are missing: what the sentence its
-    /// server function wrote reads as (`None` for the summary's
-    /// `"unavailable"`, an unknown outcome).
+    /// The code of a job whose store ports are missing: the summary's
+    /// unavailable service is an unknown outcome (`None`), every other job's
+    /// unavailable session a refusal.
     pub(super) fn missing_store_port(job: JobKindWire) -> Option<JobFailureWire> {
-        let sentence = match job {
-            JobKindWire::ShareSummary => crate::machine_text::SERVICE_UNAVAILABLE,
+        match job {
+            JobKindWire::ShareSummary => None,
             JobKindWire::PrivateQuestion
             | JobKindWire::BreadthDepthCheck
             | JobKindWire::WordingClarification
             | JobKindWire::ClaimDraftProposal
             | JobKindWire::AutomaticQuestions
             | JobKindWire::AutomaticAnswerReview
-            | JobKindWire::AutomaticContextCheck => crate::machine_text::SESSION_UNAVAILABLE,
-        };
-        served_failure(&ServerFnError::new(sentence))
+            | JobKindWire::AutomaticContextCheck => Some(JobFailureWire::Unavailable),
+        }
     }
 
     fn completed(outcome: JobOutcomeWire) -> ProgressFrameWire {
@@ -510,12 +494,12 @@ mod server {
             request: JobRequest,
         ) -> Result<Self, ServerFnError> {
             let viewer = Uuid::parse_str(&principal.actor.id)
-                .map_err(|_| ServerFnError::new(crate::machine_text::UNAUTHENTICATED_MESSAGE))?;
+                .map_err(|_| crate::refusal::unauthenticated())?;
             let access = AccessService::new(
                 state
                     .topic_access
                     .clone()
-                    .ok_or_else(|| ServerFnError::new(crate::machine_text::NOT_FOUND))?,
+                    .ok_or_else(crate::refusal::not_found)?,
             );
             Ok(Self {
                 principal,
@@ -918,7 +902,7 @@ mod tests {
     /// What the question form says of a failed send.
     fn said(error: &ServerFnError) -> Result<Msg, FormStatus> {
         match classify(error) {
-            FormStatus::Rejected(sentence) => Ok(ask_failure(&sentence)),
+            FormStatus::Rejected(refusal) => Ok(ask_failure(refusal)),
             other => Err(other),
         }
     }
@@ -952,7 +936,7 @@ mod tests {
     }
 
     /// Every refusal the application can give `job`: the shared ones and the
-    /// job's own `Invalid` sentences.
+    /// job's own `Invalid` codes.
     fn refusals(job: JobKindWire) -> Vec<AiSessionCommandError> {
         use AiSessionCommandError as E;
         let mut errors = vec![
@@ -969,36 +953,31 @@ mod tests {
             E::CallDenied,
             E::CallUnavailable,
         ];
-        let invalid: &[&str] = match job {
-            JobKindWire::PrivateQuestion => &[
-                "unknown facilitation mode",
-                crate::machine_text::SOURCE_NOT_SENT,
-            ],
-            JobKindWire::ShareSummary => &[
-                crate::machine_text::EVIDENCE_CHANGED,
-                crate::machine_text::SOURCE_NOT_SENT,
-            ],
+        use ideapot_wire::MessageCodeWire as C;
+        let invalid: &[C] = match job {
+            JobKindWire::PrivateQuestion => &[C::InvalidRequest, C::SourceNotSent],
+            JobKindWire::ShareSummary => &[C::EvidenceChanged, C::SourceNotSent],
             JobKindWire::BreadthDepthCheck => &[
-                "Use at most 5 areas",
-                "Name every area or remove it",
-                "Keep each area name on one line",
-                "Keep each area name to 80 characters or fewer",
-                "Area names must be different",
+                C::TooManyAreas { limit: 5 },
+                C::AreaBlank,
+                C::AreaMultiline,
+                C::AreaTooLong { limit: 80 },
+                C::DuplicateArea,
             ],
             JobKindWire::WordingClarification => &[
-                "Only a person can request an AI wording suggestion.",
-                crate::machine_text::NOT_RELATED,
-                crate::machine_text::NO_WORDING,
-                crate::machine_text::SOURCE_NOT_SENT,
+                C::PersonRequired,
+                C::NotRelated,
+                C::NoWording,
+                C::SourceNotSent,
             ],
-            JobKindWire::ClaimDraftProposal => {
-                &["Select at least one material for the claim draft."]
-            }
+            JobKindWire::ClaimDraftProposal => &[C::Choose {
+                field: ideapot_wire::RefusalFieldWire::DraftMaterials,
+            }],
             JobKindWire::AutomaticQuestions
             | JobKindWire::AutomaticAnswerReview
-            | JobKindWire::AutomaticContextCheck => &[crate::machine_text::SOURCE_NOT_SENT],
+            | JobKindWire::AutomaticContextCheck => &[C::SourceNotSent],
         };
-        errors.extend(invalid.iter().map(|reason| E::Invalid((*reason).into())));
+        errors.extend(invalid.iter().map(|code| E::Invalid(*code)));
         errors
     }
 
@@ -1029,21 +1008,16 @@ mod tests {
             }
         }
         // The codes a screen tells apart by sentence keep their sentence.
+        use ideapot_wire::MessageCodeWire as C;
         use AiSessionCommandError as E;
         for (reason, code) in [
-            (
-                crate::machine_text::EVIDENCE_CHANGED,
-                JobFailureWire::EvidenceChanged,
-            ),
-            (crate::machine_text::NOT_RELATED, JobFailureWire::NotRelated),
-            (crate::machine_text::NO_WORDING, JobFailureWire::NoWording),
-            (
-                crate::machine_text::SOURCE_NOT_SENT,
-                JobFailureWire::SourceNotSent,
-            ),
-            ("Use at most 5 areas", JobFailureWire::InvalidRequest),
+            (C::EvidenceChanged, JobFailureWire::EvidenceChanged),
+            (C::NotRelated, JobFailureWire::NotRelated),
+            (C::NoWording, JobFailureWire::NoWording),
+            (C::SourceNotSent, JobFailureWire::SourceNotSent),
+            (C::TooManyAreas { limit: 5 }, JobFailureWire::InvalidRequest),
         ] {
-            assert_eq!(server::failure_code(E::Invalid(reason.into())), code);
+            assert_eq!(server::failure_code(E::Invalid(reason)), code);
         }
         // A request that used material the AI never receives is refused with
         // its own code, and every screen that starts such a job says so
@@ -1064,10 +1038,11 @@ mod tests {
     fn every_refusal_code_says_what_its_sentence_said() {
         for code in CODES {
             // A charged call keeps its own sentence, never a pre-charge one.
-            if let ServerFnError::ServerError { message, .. } = refusal_error(code) {
-                if crate::machine_text::model_call_failure(&message).is_some() {
-                    continue;
-                }
+            if crate::refusal::rejection_of(&refusal_error(code))
+                .model_call_failure()
+                .is_some()
+            {
+                continue;
             }
             let expected = match code {
                 JobFailureWire::Denied => Msg::AskFailDenied,
@@ -1111,34 +1086,33 @@ mod tests {
                 "{code:?}"
             );
         }
-        let storage = crate::routes::persistence_failure(
-            PortError::Unavailable("store_down".into()),
-            "session",
-        );
         for (served, code) in [
             (
-                ServerFnError::new(crate::machine_text::NOT_FOUND),
+                crate::test_support::coded(ideapot_wire::MessageCodeWire::NotFound),
                 JobFailureWire::NotFound,
             ),
             (
-                ServerFnError::new(crate::machine_text::UNAUTHENTICATED_MESSAGE),
+                crate::test_support::coded(ideapot_wire::MessageCodeWire::Unauthenticated),
                 JobFailureWire::Unauthenticated,
             ),
             (
-                ServerFnError::new(crate::machine_text::REQUEST_DENIED),
+                crate::test_support::coded(ideapot_wire::MessageCodeWire::Denied),
                 JobFailureWire::Denied,
             ),
             (
-                ServerFnError::new(crate::machine_text::AI_UNAVAILABLE),
+                crate::test_support::coded(ideapot_wire::MessageCodeWire::AiUnavailable),
                 JobFailureWire::AiUnavailable,
             ),
             (
-                ServerFnError::new(crate::machine_text::INVALID_REQUEST),
+                crate::test_support::coded(ideapot_wire::MessageCodeWire::InvalidRequest),
                 JobFailureWire::InvalidRequest,
             ),
-            // Any other sentence (here a session read that failed) is the
-            // general refusal, as its sentence was.
-            (storage, JobFailureWire::Unavailable),
+            // Any other code (here a session that could not be read or
+            // written) is the general refusal, as its sentence was.
+            (
+                crate::test_support::coded(ideapot_wire::MessageCodeWire::SessionUnavailable),
+                JobFailureWire::Unavailable,
+            ),
         ] {
             assert_eq!(server::served_failure(&served), Some(code), "{served:?}");
             for job in JOBS {
@@ -1149,16 +1123,15 @@ mod tests {
                 );
             }
         }
-        // An unreachable service is no refusal: `command::failure` reads these
-        // two sentences as an unknown outcome, so they have no code and the
-        // stream ends without `Completed`; the form keeps the command.
-        for sentence in [
-            crate::machine_text::SERVICE_UNAVAILABLE,
-            crate::machine_text::TOPIC_WORKBENCH_UNAVAILABLE,
+        // An unreachable service is no refusal: `command::failure` reads the
+        // `Unavailable` code as an unknown outcome, so it has no job code and
+        // the stream ends without `Completed`; the form keeps the command.
+        for served in [
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable),
+            crate::routes::persistence_failure(PortError::Unavailable("store_down".into())),
         ] {
-            let served = ServerFnError::new(sentence);
-            assert_eq!(server::served_failure(&served), None, "{sentence}");
-            assert_eq!(said(&served), Err(FormStatus::Unknown), "{sentence}");
+            assert_eq!(server::served_failure(&served), None, "{served:?}");
+            assert_eq!(said(&served), Err(FormStatus::Unknown), "{served:?}");
         }
         // Neither has an error that carries no server sentence.
         let unframed = outcome_unknown("progress_stream_broke");
@@ -1167,15 +1140,18 @@ mod tests {
     }
 
     /// A missing store port is what each server function said of it: the
-    /// summary's `"unavailable"` an unknown outcome (no `Completed`), every
-    /// other job's `"session unavailable"` the general refusal.
+    /// summary's `Unavailable` an unknown outcome (no `Completed`), every
+    /// other job's `SessionUnavailable` the general refusal.
     #[test]
     fn a_missing_store_port_reads_as_its_server_functions_sentence() {
         for job in JOBS {
-            let (sentence, code) = match job {
-                JobKindWire::ShareSummary => (crate::machine_text::SERVICE_UNAVAILABLE, None),
+            let (said_by_server, code) = match job {
+                JobKindWire::ShareSummary => (
+                    crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable),
+                    None,
+                ),
                 _ => (
-                    crate::machine_text::SESSION_UNAVAILABLE,
+                    crate::test_support::coded(ideapot_wire::MessageCodeWire::SessionUnavailable),
                     Some(JobFailureWire::Unavailable),
                 ),
             };
@@ -1186,7 +1162,7 @@ mod tests {
             );
             assert_eq!(
                 shown(job, &streamed),
-                shown(job, &ServerFnError::new(sentence)),
+                shown(job, &said_by_server),
                 "{job:?}"
             );
         }
@@ -1199,18 +1175,17 @@ mod tests {
     fn a_recorded_job_is_refused_only_when_its_session_is_out_of_sight() {
         use ideapot_application::PortError;
         assert_eq!(
-            server::read_back(Err(ServerFnError::new(crate::machine_text::NOT_FOUND))),
+            server::read_back(Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::NotFound
+            ))),
             Some(JobOutcomeWire::Refused(JobFailureWire::NotFound))
         );
         for error in [
-            crate::routes::persistence_failure(
-                PortError::Unavailable("store_down".into()),
-                "session",
-            ),
-            ServerFnError::new(crate::machine_text::UNAUTHENTICATED_MESSAGE),
-            ServerFnError::new(crate::machine_text::REQUEST_DENIED),
-            ServerFnError::new(crate::machine_text::AI_UNAVAILABLE),
-            ServerFnError::new(crate::machine_text::SERVICE_UNAVAILABLE),
+            crate::routes::persistence_failure(PortError::Unavailable("store_down".into())),
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::Unauthenticated),
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::Denied),
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::AiUnavailable),
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable),
             outcome_unknown("progress_stream_broke"),
         ] {
             let shown = format!("{error:?}");
@@ -1297,7 +1272,7 @@ mod tests {
             matches!(
                 &error,
                 ServerFnError::ServerError { message, code: 401, details: None }
-                    if message == crate::machine_text::UNAUTHENTICATED_MESSAGE
+                    if message == "unauthenticated"
             ),
             "{error:?}"
         );
@@ -1648,9 +1623,10 @@ mod tests {
         ] {
             assert_eq!(work.kind(), JobKindWire::AutomaticQuestions);
         }
-        let sentence = |error: ServerFnError| match error {
-            ServerFnError::ServerError { message, .. } => message,
-            other => panic!("{other:?}"),
+        let charged_of = |error: &ServerFnError| {
+            crate::refusal::rejection_of(error)
+                .model_call_failure()
+                .is_some()
         };
         let mut charged = Vec::new();
         for (code, error) in [
@@ -1659,21 +1635,23 @@ mod tests {
             (JobFailureWire::CallDenied, E::CallDenied),
             (JobFailureWire::CallUnavailable, E::CallUnavailable),
         ] {
-            let said = sentence(refusal_error(code));
+            let served = refusal_error(code);
             assert_eq!(server::failure_code(error.clone()), code);
+            assert_eq!(server::served_failure(&served), Some(code));
             assert_eq!(
-                server::served_failure(&ServerFnError::new(&said)),
-                Some(code)
+                crate::refusal::rejection_of(&crate::routes::ai_session_failure(error)),
+                crate::refusal::rejection_of(&served)
             );
-            assert_eq!(sentence(crate::routes::ai_session_failure(error)), said);
-            assert!(crate::machine_text::model_call_failure(&said).is_some());
-            assert!(!charged.contains(&said), "{said}");
-            charged.push(said);
+            assert!(charged_of(&served));
+            assert!(!charged.contains(&code), "{code:?}");
+            charged.push(code);
         }
         for code in CODES {
-            let said = sentence(refusal_error(code));
-            let is_charged = crate::machine_text::model_call_failure(&said).is_some();
-            assert_eq!(is_charged, charged.contains(&said), "{code:?}");
+            assert_eq!(
+                charged_of(&refusal_error(code)),
+                charged.contains(&code),
+                "{code:?}"
+            );
         }
     }
 

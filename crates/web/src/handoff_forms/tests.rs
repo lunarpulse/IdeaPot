@@ -20,6 +20,7 @@ use crate::handoff_area::{
 use crate::i18n::Text;
 use crate::topic_frame::{FrameLatch, ReadTriggers};
 use ideapot_wire::ChangeKind;
+use ideapot_wire::MessageCodeWire;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -249,7 +250,9 @@ fn FrameHarness() -> Element {
             let gone = *probe.gone.peek();
             async move {
                 if gone {
-                    Err(ServerFnError::new(crate::machine_text::NOT_FOUND))
+                    Err(crate::test_support::coded(
+                        ideapot_wire::MessageCodeWire::NotFound,
+                    ))
                 } else {
                     Ok(ideapot_wire::ReflectedReadWire::Ready {
                         value: candidates_read(),
@@ -370,11 +373,6 @@ fn a_preview_reports_target_purpose_and_items_at_once() {
             (HandoffField::Purpose, Msg::HandoffPurposeRequired),
             (HandoffField::Items, Msg::HandoffNoItems),
         ]
-    );
-    assert_eq!(
-        en(Msg::HandoffTargetRequired),
-        HANDOFF_TARGET_MESSAGES[0],
-        "the server's own sentence"
     );
     // Each problem is its field's own: a broken target and purpose with too
     // many items.
@@ -652,7 +650,12 @@ async fn a_choice_edited_after_a_refused_export_blocks_export_with_the_refusal_k
     });
     let _ = settled(&mut dom).await;
     assert_eq!(sent(&EXPORTS).len(), 1);
-    answer(&EXPORTS, Err(ServerFnError::new(HANDOFF_BUNDLE_CHANGED)));
+    answer(
+        &EXPORTS,
+        Err(crate::test_support::coded(
+            MessageCodeWire::HandoffBundleChanged,
+        )),
+    );
     let _ = settled(&mut dom).await;
     // The member edits the choice: the preview goes, the refusal stays in
     // the execution area, and `Export bundle` is blocked with the way
@@ -672,7 +675,13 @@ async fn a_choice_edited_after_a_refused_export_blocks_export_with_the_refusal_k
     let status = &html[html
         .find("id=\"handoff-export-status\"")
         .unwrap_or_else(|| panic!("{html}"))..];
-    assert!(status.contains(HANDOFF_BUNDLE_CHANGED), "{status}");
+    assert!(
+        status.contains(
+            &crate::test_support::said(MessageCodeWire::HandoffBundleChanged)
+                .replace('\'', "&#39;")
+        ),
+        "{status}"
+    );
     assert_eq!(sent(&EXPORTS).len(), 1);
 }
 
@@ -930,7 +939,9 @@ async fn a_lost_command_refuses_the_frame_through_the_handoff_read() {
     // handoff read runs again and is refused, so the frame is refused.
     answer(
         &EXPORTS,
-        Err(ServerFnError::new(crate::machine_text::NOT_FOUND)),
+        Err(crate::test_support::coded(
+            ideapot_wire::MessageCodeWire::NotFound,
+        )),
     );
     let html = settled(&mut dom).await;
     assert!(dom.in_runtime(|| *probe.reads.peek()) > reads);
@@ -1205,19 +1216,18 @@ fn refusal_dom() -> (VirtualDom, Probe) {
 
 // ── The server's sentences on the drawn fields ─────────────────────────────
 
-/// The choice form drawn with the server's `message` on `field`.
+/// The choice form drawn with the refusal of `code` on `field`.
 #[component]
-fn ChoiceHarness(field: HandoffField, message: String) -> Element {
+fn ChoiceHarness(field: HandoffField, code: MessageCodeWire) -> Element {
     let state = use_idle_handoff(topic().to_string());
     use_hook(|| {
         let (mut issues, mut status) = (state.issues, state.status);
+        let refusal = crate::test_support::refusal(code);
         issues.set(Issues::new(vec![Issue {
             field,
-            message: Msg::ServerSentence(message.clone()),
+            message: Msg::Refused(refusal),
         }]));
-        status.set(Some(ChoiceStatus::Form(FormStatus::Rejected(
-            message.clone(),
-        ))));
+        status.set(Some(ChoiceStatus::Form(FormStatus::Rejected(refusal))));
     });
     rsx! { ChoiceForm { state, data: Rc::new(candidates_read()) } }
 }
@@ -1237,49 +1247,62 @@ fn linked(html: &str, id: &str, message: &str) -> bool {
         && html.contains(&message.replace('\'', "&#39;"))
 }
 
-/// Whether the choice form maps `message` to one of its fields and shows it
-/// on that field's control (the target, the purpose or the items' group).
-pub(crate) fn server_message_is_linked(message: &str) -> bool {
-    let PreviewFailure::Refused { field, text } = preview_failure(&ServerFnError::new(message))
+/// Whether the choice form maps the refusal of `code` to one of its fields
+/// and shows it on that field's control (the target, the purpose or the
+/// items' group).
+pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+    let PreviewFailure::Refused { field, .. } = preview_failure(&crate::test_support::coded(code))
     else {
         return false;
     };
-    let mut dom = VirtualDom::new_with_props(
-        ChoiceHarness,
-        ChoiceHarnessProps {
-            field,
-            message: text,
-        },
-    );
+    let mut dom = VirtualDom::new_with_props(ChoiceHarness, ChoiceHarnessProps { field, code });
     dom.rebuild_in_place();
     let html = dioxus_ssr::render(&dom);
-    linked(&html, field.id(), message)
+    linked(&html, field.id(), &crate::test_support::said(code))
 }
 
 #[test]
-fn the_choice_ties_the_servers_sentences_to_its_three_fields() {
-    for (message, field) in [
-        (HANDOFF_TARGET_MESSAGES[0], HandoffField::Target),
-        (HANDOFF_PURPOSE_MESSAGES[2], HandoffField::Purpose),
-        (HANDOFF_SELECTION_CHANGED, HandoffField::Items),
+fn the_choice_ties_the_servers_refusals_to_its_three_fields() {
+    use ideapot_wire::RefusalFieldWire as F;
+    for (code, field) in [
+        (
+            MessageCodeWire::Required {
+                field: F::HandoffTarget,
+            },
+            HandoffField::Target,
+        ),
+        (
+            MessageCodeWire::TooLong {
+                field: F::HandoffPurpose,
+                limit: 2000,
+            },
+            HandoffField::Purpose,
+        ),
+        (
+            MessageCodeWire::HandoffSelectionChanged,
+            HandoffField::Items,
+        ),
+        (MessageCodeWire::HandoffTooLarge, HandoffField::Items),
     ] {
-        assert!(server_message_is_linked(message), "{message}");
+        assert!(server_code_is_linked(code), "{code:?}");
         assert_eq!(
-            preview_failure(&ServerFnError::new(message)),
+            preview_failure(&crate::test_support::coded(code)),
             PreviewFailure::Refused {
                 field,
-                text: message.to_owned()
+                refusal: crate::test_support::refusal(code)
             }
         );
     }
     // The delivery's and the export's refusals are not the choice's.
-    for message in [
-        HANDOFF_ENTER_DELIVERY_DATE,
-        HANDOFF_CONFIRM_FILE,
-        HANDOFF_BUNDLE_CHANGED,
-        "not found",
+    for code in [
+        MessageCodeWire::DateFormat {
+            field: F::DeliveryDate,
+        },
+        MessageCodeWire::ConfirmDelivery,
+        MessageCodeWire::HandoffBundleChanged,
+        MessageCodeWire::NotFound,
     ] {
-        assert!(!server_message_is_linked(message), "{message}");
+        assert!(!server_code_is_linked(code), "{code:?}");
     }
 }
 
@@ -1634,7 +1657,9 @@ async fn an_unknown_delivery_stays_resendable_outside_the_window() {
     // Positive control: a definite refusal releases it, and the form goes.
     answer(
         &DELIVERIES,
-        Err(ServerFnError::new(HANDOFF_ALREADY_DELIVERED)),
+        Err(crate::test_support::coded(
+            MessageCodeWire::AlreadyDelivered,
+        )),
     );
     let html = settled(&mut dom).await;
     assert!(
@@ -1727,9 +1752,10 @@ async fn every_other_delivery_form_waits_while_a_statement_is_unconfirmed() {
     dom.in_runtime(|| assert_eq!(state.delivery_slot(2).draft.peek().status, None));
 }
 
-/// A delivery statement form drawn with the server's `message` on `field`.
+/// A delivery statement form drawn with the refusal of `code` on `field`.
 #[component]
-fn DeliveryHarness(field: DeliveryField, message: String) -> Element {
+fn DeliveryHarness(field: DeliveryField, code: MessageCodeWire) -> Element {
+    let refusal = crate::test_support::refusal(code);
     rsx! {
         DeliveryView {
             export: 1,
@@ -1738,51 +1764,58 @@ fn DeliveryHarness(field: DeliveryField, message: String) -> Element {
             acknowledgement: Msg::DeliveryAcknowledgement { prefix: "0123456789ab".into() },
             issues: Issues::new(vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.clone()),
+                message: Msg::Refused(refusal),
             }]),
-            status: Some(FormStatus::Rejected(message.clone())),
+            status: Some(FormStatus::Rejected(refusal)),
             busy: false,
         }
     }
 }
 
-/// Whether the delivery statement form maps `message` to one of its fields
-/// and shows it on that field's control (the date or the confirmation).
-pub(crate) fn delivery_message_is_linked(message: &str) -> bool {
-    let Some(field) = delivery_refusal_field(message) else {
+/// Whether the delivery statement form maps the refusal of `code` to one of
+/// its fields and shows it on that field's control (the date or the
+/// confirmation).
+pub(crate) fn delivery_code_is_linked(code: MessageCodeWire) -> bool {
+    let Some(field) = delivery_refusal_field(crate::test_support::refusal(code)) else {
         return false;
     };
-    let mut dom = VirtualDom::new_with_props(
-        DeliveryHarness,
-        DeliveryHarnessProps {
-            field,
-            message: message.to_owned(),
-        },
-    );
+    let mut dom = VirtualDom::new_with_props(DeliveryHarness, DeliveryHarnessProps { field, code });
     dom.rebuild_in_place();
     let html = dioxus_ssr::render(&dom);
-    linked(&html, &field.id(1), message)
+    linked(&html, &field.id(1), &crate::test_support::said(code))
 }
 
 #[test]
-fn the_delivery_ties_the_servers_sentences_to_its_two_fields() {
-    for (message, field) in [
-        (HANDOFF_ENTER_DELIVERY_DATE, DeliveryField::Date),
-        (HANDOFF_DELIVERED_IN_FUTURE, DeliveryField::Date),
-        (HANDOFF_DELIVERED_BEFORE_EXPORT, DeliveryField::Date),
-        (HANDOFF_CONFIRM_FILE, DeliveryField::Confirm),
+fn the_delivery_ties_the_servers_refusals_to_its_two_fields() {
+    use ideapot_wire::RefusalFieldWire as F;
+    for (code, field) in [
+        (
+            MessageCodeWire::Required {
+                field: F::DeliveryDate,
+            },
+            DeliveryField::Date,
+        ),
+        (MessageCodeWire::DeliveryInFuture, DeliveryField::Date),
+        (MessageCodeWire::DeliveryBeforeExport, DeliveryField::Date),
+        (MessageCodeWire::ConfirmDelivery, DeliveryField::Confirm),
     ] {
-        assert_eq!(delivery_refusal_field(message), Some(field), "{message}");
-        assert!(delivery_message_is_linked(message), "{message}");
+        assert_eq!(
+            delivery_refusal_field(crate::test_support::refusal(code)),
+            Some(field),
+            "{code:?}"
+        );
+        assert!(delivery_code_is_linked(code), "{code:?}");
     }
     // The choice's and the statement's own refusals name no field of it.
-    for message in [
-        HANDOFF_ALREADY_DELIVERED,
-        HANDOFF_EXPORT_CHANGED,
-        HANDOFF_TARGET_MESSAGES[0],
-        "not found",
+    for code in [
+        MessageCodeWire::AlreadyDelivered,
+        MessageCodeWire::HandoffExportChanged,
+        MessageCodeWire::Required {
+            field: F::HandoffTarget,
+        },
+        MessageCodeWire::NotFound,
     ] {
-        assert!(!delivery_message_is_linked(message), "{message}");
+        assert!(!delivery_code_is_linked(code), "{code:?}");
     }
 }
 

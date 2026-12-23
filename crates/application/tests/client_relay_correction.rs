@@ -16,6 +16,8 @@
 //! wordings to every member alike; S-02 marks the claims whose cited
 //! statement changed.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -78,20 +80,35 @@ const D: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, B, C, D];
 
-const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
-const QUOTE_EMPTY: &str = "Enter the client's words.";
-const QUOTE_CONTROL: &str = "Remove control characters from the client's words.";
-const SPEAKER_CONTROL: &str = "Remove control characters and line breaks from who said it.";
-const REASON_EMPTY: &str = "Give the reason for the correction.";
-const REASON_CONTROL: &str = "Remove control characters from the reason.";
-const REASON_LONG: &str = "Keep the reason to 1000 characters or fewer.";
-const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
-const SAID_AFTER: &str = "The date the client said it cannot be later than today.";
-const TOO_MANY_MARKS: &str = "Mark at most 8 records the client's words change.";
-const DUPLICATE_MARK: &str = "Mark each claim, invariant or the decision only once.";
-const NO_SUCH_STATEMENT: &str = "There is no such client statement in this topic.";
-const NOT_RECORDER: &str = "Only the member who recorded this client statement can correct it.";
-const ALREADY_SUPERSEDED: &str = "This client statement was already superseded. Record what the client said later against the latest statement.";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const QUOTE_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientQuote,
+};
+const QUOTE_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientQuote,
+};
+const SPEAKER_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientSpeaker,
+};
+const REASON_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientCorrectionReason,
+};
+const REASON_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientCorrectionReason,
+};
+const REASON_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ClientCorrectionReason,
+    limit: 1000,
+};
+const DATE_FORMAT: MessageCodeWire = MessageCodeWire::DateFormat {
+    field: RefusalFieldWire::ClientSaidOn,
+};
+const SAID_AFTER: MessageCodeWire = MessageCodeWire::ClientSaidInFuture;
+const TOO_MANY_MARKS: MessageCodeWire = MessageCodeWire::TooManyClientChanges;
+const DUPLICATE_MARK: MessageCodeWire = MessageCodeWire::DuplicateClientChange;
+const NO_SUCH_STATEMENT: MessageCodeWire = MessageCodeWire::NoSuchClientStatement;
+const NOT_RECORDER: MessageCodeWire = MessageCodeWire::NotStatementRecorder;
+const ALREADY_SUPERSEDED: MessageCodeWire = MessageCodeWire::StatementSuperseded;
 
 const QUESTION: &str = "Does the pilot need the finance team's sign-off?";
 const ANSWER: &str = "Yes. Finance signs off before any rollout.";
@@ -128,8 +145,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {
@@ -1716,7 +1733,7 @@ async fn input_validation_makes_no_port_call() {
     assert_eq!(f.answer(C, ANSWER, Vec::new()).await, 1);
     // A trailing NEL is whitespace to `trim`; the words are checked as sent.
     assert_eq!("Typo\u{85}".trim(), "Typo");
-    let corrections: Vec<(CorrectClientStatementRequest, &str)> = vec![
+    let corrections: Vec<(CorrectClientStatementRequest, MessageCodeWire)> = vec![
         (
             CorrectClientStatementRequest {
                 quote: " ".into(),
@@ -1775,7 +1792,7 @@ async fn input_validation_makes_no_port_call() {
             correct_client_statement(&recording.ports(), &human(C), request).await,
             Err(invalid(message))
         );
-        assert_eq!(recording.calls(), 0, "{message}");
+        assert_eq!(recording.calls(), 0, "{message:?}");
     }
     // A reason of exactly 1000 characters and line breaks is accepted.
     let long = CorrectClientStatementRequest {
@@ -1791,7 +1808,7 @@ async fn input_validation_makes_no_port_call() {
         })
         .collect::<Vec<_>>();
     let twice = vec![f.claim_mark(f.claim_a), f.claim_mark(f.claim_a)];
-    let later: Vec<(SupersedeClientStatementRequest, &str)> = vec![
+    let later: Vec<(SupersedeClientStatementRequest, MessageCodeWire)> = vec![
         (
             SupersedeClientStatementRequest {
                 quote: "\u{85}Later".into(),
@@ -1816,7 +1833,7 @@ async fn input_validation_makes_no_port_call() {
             supersede_client_statement(&recording.ports(), &human(D), request).await,
             Err(invalid(message))
         );
-        assert_eq!(recording.calls(), 0, "{message}");
+        assert_eq!(recording.calls(), 0, "{message:?}");
     }
     // The person check comes first.
     for kind in [ActorKind::Agent, ActorKind::System] {

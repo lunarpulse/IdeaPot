@@ -70,6 +70,7 @@ use crate::form::{
     FormStore, Issue, Issues, Landing, LandingReads, OnDemand,
 };
 use crate::i18n::{use_text, Msg, Text};
+use crate::refusal::Rejection;
 use crate::topic_frame::{ClientRelaySnapshot, PanelRead, TopicFrameState};
 use crate::workbench::{date_micros, server_field_name};
 use ideapot_wire::workbench::MaterialCitationWire;
@@ -328,7 +329,7 @@ pub(crate) enum RelayField {
 }
 
 impl RelayField {
-    /// The field's name in `SERVER_FIELD_ERRORS`.
+    /// The field's name in `workbench::field_key`.
     pub(crate) fn name(self) -> &'static str {
         match self {
             RelayField::Question => crate::machine_text::CLIENT_RELAY_QUESTION_FIELD,
@@ -375,12 +376,24 @@ impl RelayField {
     }
 }
 
-/// The field among `drawn` a server refusal's sentence is tied to.
-fn server_field_among(message: &str, drawn: &[RelayField]) -> Option<RelayField> {
-    let name = server_field_name(message, |name| {
-        drawn.iter().any(|field| field.name() == name)
-    })?;
-    drawn.iter().copied().find(|field| field.name() == name)
+/// The field among `drawn` a server refusal is tied to. The refusals of the
+/// marks name one input; the review form draws it as its own group.
+fn server_field_among(refusal: Rejection, drawn: &[RelayField]) -> Option<RelayField> {
+    let name = server_field_name(refusal, |_| true)?;
+    drawn
+        .iter()
+        .copied()
+        .find(|field| field.name() == name)
+        .or_else(|| {
+            (name == crate::machine_text::CLIENT_RELAY_CHANGES_FIELD)
+                .then(|| {
+                    drawn
+                        .iter()
+                        .copied()
+                        .find(|field| *field == RelayField::ReviewChanges)
+                })
+                .flatten()
+        })
 }
 
 /// An edit of a form of this screen: a text or choice typed into a field,
@@ -543,8 +556,8 @@ impl FormSpec for PoseSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
-        server_field_among(message, &[RelayField::Question])
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &[RelayField::Question])
     }
 
     fn forgets_refused() -> bool {
@@ -763,8 +776,8 @@ impl FormSpec for AnswerSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
-        server_field_among(message, &STATEMENT_FIELDS)
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &STATEMENT_FIELDS)
     }
 
     fn forgets_refused() -> bool {
@@ -822,8 +835,8 @@ impl FormSpec for OpinionSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
-        server_field_among(message, &STATEMENT_FIELDS)
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &STATEMENT_FIELDS)
     }
 
     fn forgets_refused() -> bool {
@@ -881,8 +894,8 @@ impl FormSpec for LaterSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
-        server_field_among(message, &STATEMENT_FIELDS)
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &STATEMENT_FIELDS)
     }
 
     fn forgets_refused() -> bool {
@@ -1039,8 +1052,8 @@ impl FormSpec for CorrectSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
-        server_field_among(message, &CORRECT_FIELDS)
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &CORRECT_FIELDS)
     }
 
     fn forgets_refused() -> bool {
@@ -1124,8 +1137,8 @@ impl FormSpec for RelaySpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
-        server_field_among(message, &[RelayField::Channel, RelayField::RelayedOn])
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &[RelayField::Channel, RelayField::RelayedOn])
     }
 
     fn forgets_refused() -> bool {
@@ -1248,9 +1261,9 @@ impl FormSpec for NoResponseSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
         server_field_among(
-            message,
+            refusal,
             &[RelayField::CheckedOn, RelayField::NoResponseReason],
         )
     }
@@ -1388,8 +1401,8 @@ impl FormSpec for ResultRelaySpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
-        server_field_among(message, &[RelayField::Channel, RelayField::RelayedOn])
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &[RelayField::Channel, RelayField::RelayedOn])
     }
 
     fn forgets_refused() -> bool {
@@ -1828,13 +1841,13 @@ impl FormSpec for ReviewSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RelayField> {
-        server_field_among(message, &REVIEW_FIELDS)
+    fn server_field(refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &REVIEW_FIELDS)
     }
 
     /// A refusal is tied to a field the draft draws.
-    fn server_field_in(draft: &ReviewDraft, message: &str) -> Option<RelayField> {
-        server_field_among(message, &draft.fields())
+    fn server_field_in(draft: &ReviewDraft, refusal: Rejection) -> Option<RelayField> {
+        server_field_among(refusal, &draft.fields())
     }
 
     fn forgets_refused() -> bool {

@@ -14,7 +14,7 @@ import {
   openMaterialShare, openSession, openSettings, partialPerspectiveNotice, permissionPanel, permissionRow, privateCitationRevised, privatePanel, probe, receivedMaterialHeading,
   receivedShares, recordAnchor, refreshButton, refreshOnline, refusedTopicRead, registerMaterial, reloadWorkbench, revokeScope, routes, run, settledTopicText, sharedMaterialMetadata,
   sharedStancesText, shownTopicVersion, signIn, slackPreview, slackRegister, slackRegistered, slackSecretFile, storedCopyNote, surfacesOf, understanding, versionDiff, visitGateScreen,
-  withdrawHint, workbench,
+  withdrawHint, workbench, refusalCode,
 } from "./support";
 import type { AttentionListRead, FakeDocument } from "./support";
 
@@ -508,7 +508,7 @@ test("an administrator's grants show to the topic's members and a nonmember sees
     const refusedTexts: string[] = [];
     const expectRefused = (refused: { response: Response; text: string }, label: string) => {
       expect(refused.response.status(), `${label}: ${refused.text}`).toBe(500);
-      expect(refused.text).toContain(addressNotAllowed);
+      expect(refusalCode(refused.text)).toEqual("OnlineAddressNotAllowed");
       expectNoneOf(`refusal body ${label}`, [refused.text], [ids.owner, ids.registrant, ids.bystander, ids.outsider, topic, outsideTopic]);
       refusedTexts.push(refused.text);
       expect(refused.text).toBe(refusedTexts[0]);

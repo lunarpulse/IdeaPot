@@ -53,22 +53,22 @@ pub(crate) enum Step {
 /// a lost connection, an interrupted call and anything else leave the
 /// outcome unknown and the command retained.
 pub(crate) fn automatic_failure(error: &ServerFnError) -> (Msg, bool) {
-    let ServerFnError::ServerError { message, .. } = error else {
+    use ideapot_wire::MessageCodeWire as C;
+    if !matches!(error, ServerFnError::ServerError { .. }) {
         return (Msg::AutomaticUnknown, true);
-    };
-    if let Some(call) = crate::machine_text::model_call_failure(message) {
+    }
+    let refusal = crate::refusal::rejection_of(error);
+    if let Some(call) = refusal.model_call_failure() {
         // A charged call: only an interruption leaves its result unknown.
         return (call.clone(), call == Msg::ModelCallInterrupted);
     }
-    match message.as_str() {
-        crate::machine_text::REQUEST_CONFLICT => (Msg::AutomaticFailConflict, false),
-        crate::machine_text::BUDGET_EXHAUSTED => (Msg::AutomaticFailBudget, false),
-        crate::machine_text::REQUEST_DENIED => (Msg::AutomaticFailDenied, false),
-        crate::machine_text::AI_UNAVAILABLE => (Msg::AutomaticFailUnavailable, false),
-        crate::machine_text::SOURCE_NOT_SENT => (Msg::ConnectorSourceNotSent, false),
-        crate::machine_text::INVALID_REQUEST | crate::machine_text::NOT_FOUND => {
-            (Msg::AutomaticFailRequest, false)
-        }
+    match refusal.code() {
+        Some(C::RequestConflict) => (Msg::AutomaticFailConflict, false),
+        Some(C::BudgetExhausted) => (Msg::AutomaticFailBudget, false),
+        Some(C::Denied) => (Msg::AutomaticFailDenied, false),
+        Some(C::AiUnavailable) => (Msg::AutomaticFailUnavailable, false),
+        Some(C::SourceNotSent) => (Msg::ConnectorSourceNotSent, false),
+        Some(C::InvalidRequest | C::NotFound) => (Msg::AutomaticFailRequest, false),
         _ => (Msg::AutomaticUnknown, true),
     }
 }
@@ -206,22 +206,30 @@ impl AutomaticProgress {
 pub(crate) fn answerable(
     session: &AiSessionWire,
 ) -> Option<(&AutomaticRunWire, &AutomaticQuestionWire)> {
-    session.automatic_runs.iter().find_map(|run| {
-        let last = run.questions.last()?;
-        // A completed run still takes the answer of a question it covered
-        // with existing evidence but did not ask.
-        let covered =
-            run.status == AutomaticRunStatusWire::Completed && !last.covered_by.is_empty();
-        if !covered
-            && !matches!(
-                run.status,
-                AutomaticRunStatusWire::WaitingForAnswer | AutomaticRunStatusWire::Exhausted
-            )
-        {
-            return None;
-        }
-        (last.answer.is_none() && last.question.is_some() && last.answerable).then_some((run, last))
-    })
+    // A completed run still takes the answer of a question it covered with
+    // existing evidence but did not ask. That optional answer comes last: a
+    // question that was asked always gets the form, whatever run it is in.
+    let pick = |covered_only: bool| {
+        session.automatic_runs.iter().find_map(|run| {
+            let last = run.questions.last()?;
+            let covered =
+                run.status == AutomaticRunStatusWire::Completed && !last.covered_by.is_empty();
+            if covered != covered_only {
+                return None;
+            }
+            if !covered
+                && !matches!(
+                    run.status,
+                    AutomaticRunStatusWire::WaitingForAnswer | AutomaticRunStatusWire::Exhausted
+                )
+            {
+                return None;
+            }
+            (last.answer.is_none() && last.question.is_some() && last.answerable)
+                .then_some((run, last))
+        })
+    };
+    pick(false).or_else(|| pick(true))
 }
 
 /// A request sent by the frame.
@@ -1210,6 +1218,44 @@ mod tests {
         session.remaining = remaining;
         session.automatic_runs = runs.iter().copied().map(run).collect();
         session
+    }
+
+    #[test]
+    fn a_covered_questions_optional_answer_never_hides_a_waiting_questions_form() {
+        use ideapot_wire::CoveredByWire;
+        let question = |n: u128, covered: bool| AutomaticQuestionWire {
+            question_id: Uuid::from_u128(n),
+            question: Some("Q".into()),
+            reason: None,
+            answer: None,
+            reused: false,
+            covered_by: if covered {
+                vec![CoveredByWire::UnderstandingCheck { topic_version: 1 }]
+            } else {
+                Vec::new()
+            },
+            answerable: true,
+            steps: Vec::new(),
+        };
+        let mut old = run(AutomaticRunStatusWire::Completed);
+        old.run_id = Uuid::from_u128(1);
+        old.questions = vec![question(10, true)];
+        let mut newer = run(AutomaticRunStatusWire::WaitingForAnswer);
+        newer.run_id = Uuid::from_u128(2);
+        newer.questions = vec![question(20, false)];
+        let mut session = session_read();
+        session.automatic_runs = vec![old.clone(), newer];
+        let (picked, asked) = answerable(&session).expect("the waiting question");
+        assert_eq!(
+            (picked.run_id, asked.question_id),
+            (Uuid::from_u128(2), Uuid::from_u128(20))
+        );
+        // Alone, the covered question still takes its optional answer.
+        session.automatic_runs = vec![old];
+        assert_eq!(
+            answerable(&session).map(|(_, asked)| asked.question_id),
+            Some(Uuid::from_u128(10))
+        );
     }
 
     #[test]

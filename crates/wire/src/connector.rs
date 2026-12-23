@@ -5,39 +5,13 @@
 //! application refuse the same raw input with the same words. The only
 //! identifiers are the request's `topic_id` and `command_id` and the
 //! receipt's own `material_id`; no member id and no secret appears.
+use crate::message::{MessageCodeWire, RefusalFieldWire};
 use ideapot_kernel::Uuid;
 use serde::{Deserialize, Serialize};
 
 pub const ONLINE_ADDRESS_MAX_CHARS: usize = 2048;
 pub const ONLINE_TITLE_MAX_CHARS: usize = 200;
 
-pub const ONLINE_NOT_HUMAN: &str = "Only a person can register online material.";
-pub const ONLINE_CHOOSE_SOURCE: &str = "Choose an online source.";
-pub const ONLINE_ADDRESS_EMPTY: &str = "Enter the address of the document.";
-pub const ONLINE_ADDRESS_CONTROL: &str = "Remove control characters from the address.";
-pub const ONLINE_ADDRESS_TOO_LONG: &str = "The address is too long (2048 characters at most).";
-pub const ONLINE_ADDRESS_NOT_ABSOLUTE: &str =
-    "Enter a full address starting with https:// or http://.";
-pub const ONLINE_ADDRESS_USERINFO: &str = "Remove the user name or password from the address.";
-pub const ONLINE_ADDRESS_QUERY: &str = "Remove the query (the part after ?) from the address.";
-pub const ONLINE_ADDRESS_NOT_ALLOWED: &str =
-    "This address is not among the allowed online sources.";
-pub const ONLINE_TITLE_EMPTY: &str = "Enter a material title.";
-pub const ONLINE_TITLE_CONTROL: &str = "Remove control characters from the material title.";
-pub const ONLINE_TITLE_TOO_LONG: &str = "The material title is too long (200 characters at most).";
-pub const ONLINE_PREVIEW_FIRST: &str = "Preview the online material before registering.";
-pub const ONLINE_CHANGED: &str = "The document changed since your preview. Preview it again.";
-pub const ONLINE_NOW_FETCHABLE: &str =
-    "The document can be fetched now. Preview it again before registering.";
-pub const ONLINE_MATERIAL_UNAVAILABLE: &str =
-    "The material is not available. Reload the workbench.";
-pub const ONLINE_IMPORT_NOT_HUMAN: &str = "Only a person can import online material.";
-pub const ONLINE_IMPORT_NOT_REGISTRANT: &str =
-    "Only the member who registered this material can import it again.";
-pub const ONLINE_IMPORT_NOT_UNCONFIRMED: &str =
-    "This material's current version is not an unconfirmed import.";
-/// Said only to the registrant who already sees the material.
-pub const ONLINE_IMPORT_SCOPE_REVOKED: &str = "The connector scope for this material was revoked.";
 /// The reason of the revision an import again records.
 pub const ONLINE_IMPORT_AGAIN_REASON: &str = "Imported again after an unconfirmed import.";
 /// What an unconfirmed version's detail shows in place of an empty copy.
@@ -53,36 +27,37 @@ pub fn online_imported(version: u64) -> String {
     format!("Imported as version {version}.")
 }
 
-/// The sentence for a registration whose second fetch failed.
-pub fn online_refetch_failed(reason: &str) -> String {
-    format!("The document could not be fetched again: {reason}. Preview it again.")
-}
-
 /// The refusal of a raw address the browser can judge without the
 /// connection's origins: control characters (checked before any trimming),
 /// empty and too long, in that order.
-pub fn online_address_problem(raw: &str) -> Option<&'static str> {
+pub fn online_address_problem(raw: &str) -> Option<MessageCodeWire> {
+    text_problem(
+        raw,
+        RefusalFieldWire::OnlineAddress,
+        ONLINE_ADDRESS_MAX_CHARS,
+    )
+}
+
+/// The refusal of a raw one-line `field`: control characters (before any
+/// trimming), empty, then longer than `max` characters.
+fn text_problem(raw: &str, field: RefusalFieldWire, max: usize) -> Option<MessageCodeWire> {
     if crate::client_text_has_controls(raw, false) {
-        return Some(ONLINE_ADDRESS_CONTROL);
+        return Some(MessageCodeWire::ControlCharacters { field });
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Some(ONLINE_ADDRESS_EMPTY);
+        return Some(MessageCodeWire::Required { field });
     }
-    (trimmed.chars().count() > ONLINE_ADDRESS_MAX_CHARS).then_some(ONLINE_ADDRESS_TOO_LONG)
+    (trimmed.chars().count() > max).then_some(MessageCodeWire::TooLong {
+        field,
+        limit: max as u64,
+    })
 }
 
 /// The refusal of a raw material title (control characters before trimming,
 /// then empty, then too long).
-pub fn online_title_problem(raw: &str) -> Option<&'static str> {
-    if crate::client_text_has_controls(raw, false) {
-        return Some(ONLINE_TITLE_CONTROL);
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Some(ONLINE_TITLE_EMPTY);
-    }
-    (trimmed.chars().count() > ONLINE_TITLE_MAX_CHARS).then_some(ONLINE_TITLE_TOO_LONG)
+pub fn online_title_problem(raw: &str) -> Option<MessageCodeWire> {
+    text_problem(raw, RefusalFieldWire::MaterialTitle, ONLINE_TITLE_MAX_CHARS)
 }
 
 /// One allowed online source of the deployment.
@@ -237,40 +212,10 @@ pub struct OnlineMaterialWire {
     pub conversation: Option<ConversationMaterialWire>,
 }
 
-pub const CONVERSATION_NOT_HUMAN: &str = "Only a person can register a conversation.";
-pub const CONVERSATION_CHOOSE_SOURCE: &str = "Choose a conversation source.";
-pub const CONVERSATION_CHOOSE_CHANNEL: &str = "Choose an allowed channel.";
-pub const CONVERSATION_CHOOSE_UNIT: &str = "Choose what to import.";
-pub const CONVERSATION_LINK_INVALID: &str = "Paste the link to the first message of the thread.";
-pub const CONVERSATION_LINK_OTHER_CHANNEL: &str = "The link points to a different channel.";
-pub const CONVERSATION_LINK_IS_REPLY: &str =
-    "This link points to a reply. Link the first message of the thread.";
-pub const CONVERSATION_WINDOW_FORMAT: &str =
-    "Enter the start and end of the time window as YYYY-MM-DD HH:MM in UTC.";
-pub const CONVERSATION_WINDOW_ORDER: &str = "The time window must end after it starts.";
-pub const CONVERSATION_WINDOW_FUTURE: &str = "The time window cannot end in the future.";
-pub const CONVERSATION_PREVIEW_FIRST: &str = "Preview the conversation before registering.";
-pub const CONVERSATION_NOT_ALLOWED: &str = "This conversation is not among the allowed sources.";
-pub const CONVERSATION_CHANGED: &str =
-    "The conversation changed since your preview. Preview it again.";
-pub const CONVERSATION_NOW_FETCHABLE: &str =
-    "The conversation can be fetched now. Preview it again before registering.";
-pub const CONVERSATION_DIRECT_REFUSED: &str =
-    "Direct messages and group direct messages cannot be imported.";
 /// Shown beside every conversation material and preview: a message that
 /// agrees is not the team's agreement.
 pub const CONVERSATION_AGREEMENT_NOTICE: &str = "Agreement in a message is not team agreement";
 pub const CONVERSATION_AGREEMENT_NOTE: &str = "Messages that agree, and reactions, never become claims, stances, decision agreement or alignment, and IdeaPot never asks the AI to look for agreement in them. Record your own position in the topic.";
-
-/// The sentence for a time window longer than the budget allows.
-pub fn conversation_window_too_long(max_window_days: u32) -> String {
-    format!("The time window is too long ({max_window_days} days at most).")
-}
-
-/// The sentence for a registration whose second fetch failed.
-pub fn conversation_refetch_failed(reason: &str) -> String {
-    format!("The conversation could not be fetched again: {reason}. Preview it again.")
-}
 
 /// One Slack connection with at least one channel allowed for the topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,27 +317,6 @@ pub struct ConversationMaterialWire {
 
 pub const GIT_MAX_PATH_CHARS: usize = 1024;
 
-pub const GIT_NOT_HUMAN: &str = "Only a person can register a Git document.";
-pub const GIT_CHOOSE_SOURCE: &str = "Choose a Git source.";
-pub const GIT_CHOOSE_REPOSITORY: &str = "Choose a repository.";
-pub const GIT_PATH_EMPTY: &str = "Enter the path of the document.";
-pub const GIT_PATH_CONTROL: &str = "Remove control characters from the path.";
-pub const GIT_PATH_TOO_LONG: &str = "The path is too long (1024 characters at most).";
-pub const GIT_CHOOSE_REF_KIND: &str = "Choose a branch, tag or commit.";
-pub const GIT_REF_EMPTY: &str = "Enter a branch, tag or commit.";
-pub const GIT_REF_CONTROL: &str = "Remove control characters from the reference.";
-pub const GIT_REF_NAME_INVALID: &str = "Enter a valid branch or tag name.";
-pub const GIT_REF_COMMIT_INVALID: &str =
-    "Enter the full commit SHA (40 or 64 hexadecimal characters).";
-pub const GIT_PREVIEW_FIRST: &str = "Preview the Git document before registering.";
-/// Every refusal of a repository, path or connection outside what the
-/// operator and the topic allow, whether or not the target exists.
-pub const GIT_NOT_ALLOWED: &str = "This document is not among the allowed Git sources.";
-/// The refusal of refreshing a Git document registered at a tag or a commit:
-/// only a branch has later versions.
-pub const GIT_REFRESH_FIXED_REF: &str =
-    "This document is pinned to a fixed revision and is not tracked.";
-
 /// The kind of reference a member names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -405,15 +329,8 @@ pub enum GitRefKindWire {
 /// The refusal of a raw Git path the browser can judge without the
 /// operator's configuration: control characters (before any trimming), empty
 /// and too long, in that order.
-pub fn git_path_problem(raw: &str) -> Option<&'static str> {
-    if crate::client_text_has_controls(raw, false) {
-        return Some(GIT_PATH_CONTROL);
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Some(GIT_PATH_EMPTY);
-    }
-    (trimmed.chars().count() > GIT_MAX_PATH_CHARS).then_some(GIT_PATH_TOO_LONG)
+pub fn git_path_problem(raw: &str) -> Option<MessageCodeWire> {
+    text_problem(raw, RefusalFieldWire::GitPath, GIT_MAX_PATH_CHARS)
 }
 
 /// A branch or tag name as `git check-ref-format` is narrowed here: 1 to 255
@@ -437,21 +354,25 @@ pub fn git_ref_name_is_valid(name: &str) -> bool {
 
 /// The refusal of a raw reference of `kind`: control characters (before any
 /// trimming), empty, then the kind's own syntax; a commit is the full id only.
-pub fn git_reference_problem(kind: GitRefKindWire, raw: &str) -> Option<&'static str> {
+pub fn git_reference_problem(kind: GitRefKindWire, raw: &str) -> Option<MessageCodeWire> {
     if crate::client_text_has_controls(raw, false) {
-        return Some(GIT_REF_CONTROL);
+        return Some(MessageCodeWire::ControlCharacters {
+            field: RefusalFieldWire::GitRef,
+        });
     }
     let text = raw.trim();
     if text.is_empty() {
-        return Some(GIT_REF_EMPTY);
+        return Some(MessageCodeWire::Required {
+            field: RefusalFieldWire::GitRef,
+        });
     }
     match kind {
         GitRefKindWire::Branch | GitRefKindWire::Tag => {
-            (!git_ref_name_is_valid(text)).then_some(GIT_REF_NAME_INVALID)
+            (!git_ref_name_is_valid(text)).then_some(MessageCodeWire::GitRefNameInvalid)
         }
         GitRefKindWire::Commit => (!matches!(text.len(), 40 | 64)
             || !text.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then_some(GIT_REF_COMMIT_INVALID),
+        .then_some(MessageCodeWire::GitRefCommitInvalid),
     }
 }
 
@@ -644,22 +565,6 @@ pub struct ImportOnlineMaterialAgainWire {
     pub cursor: Option<String>,
 }
 
-pub const ONLINE_REFRESH_NOT_HUMAN: &str = "Only a person can refresh online material.";
-pub const ONLINE_REFRESH_NOT_REGISTRANT: &str =
-    "Only the member who registered this material can refresh it.";
-pub const ONLINE_REFRESH_NO_SOURCE: &str = "This material has no online source to refresh.";
-pub const ONLINE_REFRESH_UNCONFIRMED: &str =
-    "This material's current version is unconfirmed. Use Import again.";
-pub const ONLINE_ADOPT_NOT_HUMAN: &str = "Only a person can adopt a newer version.";
-pub const ONLINE_ADOPT_NOT_REGISTRANT: &str =
-    "Only the member who registered this material can adopt a newer version.";
-/// The existing refusal of revising a material while it is shared.
-pub const ONLINE_ADOPT_SHARED: &str = "Stop sharing this material before revising it";
-pub const ONLINE_ADOPT_UNAVAILABLE: &str =
-    "The source is unavailable to you. Refresh it before adopting a newer version.";
-pub const ONLINE_ADOPT_NO_NEWER: &str = "There is no newer version to adopt.";
-pub const ONLINE_ADOPT_STALE: &str =
-    "A newer version was found since you reviewed it. Review it before adopting.";
 /// The reason of the access loss a refresh records, whatever the status was.
 pub const ONLINE_ACCESS_LOST_REASON: &str =
     "The source denied access or no longer has this document.";
@@ -771,11 +676,6 @@ pub struct AdoptOnlineVersionWire {
     pub cursor: String,
 }
 
-pub const ONLINE_COMPARE_NOT_HUMAN: &str = "Only a person can compare online versions.";
-pub const ONLINE_COMPARE_NOT_REGISTRANT: &str =
-    "Only the member who registered this material can compare its versions.";
-pub const ONLINE_COMPARE_NO_NEWER: &str = "There is no newer version to compare.";
-
 /// Read the difference between the version in use and the newer version found
 /// at the source, from the stored texts only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -863,27 +763,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_browser_pre_checks_use_the_servers_sentences_in_its_order() {
-        assert_eq!(online_address_problem(""), Some(ONLINE_ADDRESS_EMPTY));
-        assert_eq!(online_address_problem("  \t"), Some(ONLINE_ADDRESS_CONTROL));
-        assert_eq!(online_address_problem(" a\n"), Some(ONLINE_ADDRESS_CONTROL));
-        assert_eq!(online_address_problem("   "), Some(ONLINE_ADDRESS_EMPTY));
+    fn the_browser_pre_checks_use_the_servers_codes_in_its_order() {
+        let address = RefusalFieldWire::OnlineAddress;
+        let title = RefusalFieldWire::MaterialTitle;
+        assert_eq!(
+            online_address_problem(""),
+            Some(MessageCodeWire::Required { field: address })
+        );
+        assert_eq!(
+            online_address_problem("  \t"),
+            Some(MessageCodeWire::ControlCharacters { field: address })
+        );
+        assert_eq!(
+            online_address_problem(" a\n"),
+            Some(MessageCodeWire::ControlCharacters { field: address })
+        );
+        assert_eq!(
+            online_address_problem("   "),
+            Some(MessageCodeWire::Required { field: address })
+        );
         assert_eq!(
             online_address_problem(&"a".repeat(2049)),
-            Some(ONLINE_ADDRESS_TOO_LONG)
+            Some(MessageCodeWire::TooLong {
+                field: address,
+                limit: 2048
+            })
         );
         assert_eq!(online_address_problem(&"a".repeat(2048)), None);
-        assert_eq!(online_title_problem(""), Some(ONLINE_TITLE_EMPTY));
-        assert_eq!(online_title_problem("a\u{7}"), Some(ONLINE_TITLE_CONTROL));
+        assert_eq!(
+            online_title_problem(""),
+            Some(MessageCodeWire::Required { field: title })
+        );
+        assert_eq!(
+            online_title_problem("a\u{7}"),
+            Some(MessageCodeWire::ControlCharacters { field: title })
+        );
         assert_eq!(
             online_title_problem(&"t".repeat(201)),
-            Some(ONLINE_TITLE_TOO_LONG)
+            Some(MessageCodeWire::TooLong {
+                field: title,
+                limit: 200
+            })
         );
         assert_eq!(online_title_problem(&"t".repeat(200)), None);
-        assert_eq!(
-            online_refetch_failed("The source denied access"),
-            "The document could not be fetched again: The source denied access. Preview it again."
-        );
     }
 
     #[test]
@@ -941,22 +863,6 @@ mod tests {
             "Still unconfirmed: The source denied access. Nothing was changed."
         );
         assert_eq!(online_imported(2), "Imported as version 2.");
-        assert_eq!(
-            ONLINE_MATERIAL_UNAVAILABLE,
-            "The material is not available. Reload the workbench."
-        );
-        assert_eq!(
-            ONLINE_IMPORT_NOT_REGISTRANT,
-            "Only the member who registered this material can import it again."
-        );
-        assert_eq!(
-            ONLINE_IMPORT_NOT_UNCONFIRMED,
-            "This material's current version is not an unconfirmed import."
-        );
-        assert_eq!(
-            ONLINE_IMPORT_SCOPE_REVOKED,
-            "The connector scope for this material was revoked."
-        );
         assert_eq!(
             ONLINE_IMPORT_AGAIN_REASON,
             "Imported again after an unconfirmed import."
@@ -1395,43 +1301,7 @@ mod tests {
     }
 
     #[test]
-    fn the_git_sentences_are_fixed() {
-        for (sentence, expected) in [
-            (GIT_NOT_HUMAN, "Only a person can register a Git document."),
-            (GIT_CHOOSE_SOURCE, "Choose a Git source."),
-            (GIT_CHOOSE_REPOSITORY, "Choose a repository."),
-            (GIT_PATH_EMPTY, "Enter the path of the document."),
-            (GIT_PATH_CONTROL, "Remove control characters from the path."),
-            (
-                GIT_PATH_TOO_LONG,
-                "The path is too long (1024 characters at most).",
-            ),
-            (GIT_CHOOSE_REF_KIND, "Choose a branch, tag or commit."),
-            (GIT_REF_EMPTY, "Enter a branch, tag or commit."),
-            (
-                GIT_REF_CONTROL,
-                "Remove control characters from the reference.",
-            ),
-            (GIT_REF_NAME_INVALID, "Enter a valid branch or tag name."),
-            (
-                GIT_REF_COMMIT_INVALID,
-                "Enter the full commit SHA (40 or 64 hexadecimal characters).",
-            ),
-            (
-                GIT_PREVIEW_FIRST,
-                "Preview the Git document before registering.",
-            ),
-            (
-                GIT_NOT_ALLOWED,
-                "This document is not among the allowed Git sources.",
-            ),
-            (
-                GIT_REFRESH_FIXED_REF,
-                "This document is pinned to a fixed revision and is not tracked.",
-            ),
-        ] {
-            assert_eq!(sentence, expected);
-        }
+    fn the_git_path_limit_is_fixed() {
         assert_eq!(GIT_MAX_PATH_CHARS, 1024);
     }
 
@@ -1439,12 +1309,38 @@ mod tests {
     fn a_git_path_is_judged_for_controls_then_emptiness_then_length() {
         assert_eq!(git_path_problem("docs/guide.md"), None);
         assert_eq!(git_path_problem("  docs/guide.md  "), None);
-        assert_eq!(git_path_problem(""), Some(GIT_PATH_EMPTY));
-        assert_eq!(git_path_problem("   "), Some(GIT_PATH_EMPTY));
-        assert_eq!(git_path_problem(" a\n"), Some(GIT_PATH_CONTROL));
-        assert_eq!(git_path_problem("a\tb"), Some(GIT_PATH_CONTROL));
+        assert_eq!(
+            git_path_problem(""),
+            Some(MessageCodeWire::Required {
+                field: RefusalFieldWire::GitPath
+            })
+        );
+        assert_eq!(
+            git_path_problem("   "),
+            Some(MessageCodeWire::Required {
+                field: RefusalFieldWire::GitPath
+            })
+        );
+        assert_eq!(
+            git_path_problem(" a\n"),
+            Some(MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::GitPath
+            })
+        );
+        assert_eq!(
+            git_path_problem("a\tb"),
+            Some(MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::GitPath
+            })
+        );
         assert_eq!(git_path_problem(&"a".repeat(1024)), None);
-        assert_eq!(git_path_problem(&"a".repeat(1025)), Some(GIT_PATH_TOO_LONG));
+        assert_eq!(
+            git_path_problem(&"a".repeat(1025)),
+            Some(MessageCodeWire::TooLong {
+                field: RefusalFieldWire::GitPath,
+                limit: 1024
+            })
+        );
     }
 
     #[test]
@@ -1476,12 +1372,27 @@ mod tests {
         ] {
             assert!(!git_ref_name_is_valid(name), "{name}");
         }
-        assert_eq!(git_reference_problem(Branch, ""), Some(GIT_REF_EMPTY));
-        assert_eq!(git_reference_problem(Tag, "  "), Some(GIT_REF_EMPTY));
-        assert_eq!(git_reference_problem(Branch, "a\nb"), Some(GIT_REF_CONTROL));
+        assert_eq!(
+            git_reference_problem(Branch, ""),
+            Some(MessageCodeWire::Required {
+                field: RefusalFieldWire::GitRef
+            })
+        );
+        assert_eq!(
+            git_reference_problem(Tag, "  "),
+            Some(MessageCodeWire::Required {
+                field: RefusalFieldWire::GitRef
+            })
+        );
+        assert_eq!(
+            git_reference_problem(Branch, "a\nb"),
+            Some(MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::GitRef
+            })
+        );
         assert_eq!(
             git_reference_problem(Tag, "a..b"),
-            Some(GIT_REF_NAME_INVALID)
+            Some(MessageCodeWire::GitRefNameInvalid)
         );
         // A commit is the full id, 40 or 64 hexadecimal characters, never a name.
         let sha1 = "0123456789abcdef0123456789abcdef01234567";
@@ -1504,7 +1415,7 @@ mod tests {
         ] {
             assert_eq!(
                 git_reference_problem(Commit, text),
-                Some(GIT_REF_COMMIT_INVALID),
+                Some(MessageCodeWire::GitRefCommitInvalid),
                 "{text}"
             );
         }
@@ -1599,14 +1510,6 @@ mod tests {
             })
             .unwrap(),
             r#"{"kind":"too_different","max_changed_lines":6}"#
-        );
-        assert_eq!(
-            ONLINE_COMPARE_NOT_REGISTRANT,
-            "Only the member who registered this material can compare its versions."
-        );
-        assert_eq!(
-            ONLINE_COMPARE_NO_NEWER,
-            "There is no newer version to compare."
         );
     }
 
@@ -1722,14 +1625,6 @@ mod tests {
             })
             .unwrap(),
             r#"{"sources":[{"connection":"c","label":"L","provider":"Slack","channels":["C0ABCDEFGH"]}]}"#
-        );
-        assert_eq!(
-            conversation_window_too_long(7),
-            "The time window is too long (7 days at most)."
-        );
-        assert_eq!(
-            conversation_refetch_failed("The source denied access"),
-            "The conversation could not be fetched again: The source denied access. Preview it again."
         );
         assert_eq!(
             CONVERSATION_AGREEMENT_NOTICE,

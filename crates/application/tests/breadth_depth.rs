@@ -3,10 +3,15 @@
 //! records only the existing question events, is split off the Q&A turns, sees
 //! only records the requester may read, never lets a hidden contribution change
 //! its prompt or member result, and leaves understanding and agreement alone.
+use ideapot_wire::MessageCodeWire;
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc,
 };
+
+/// The documented area limits the service enforces.
+const MAX_AREAS: usize = 5;
+const MAX_AREA_CHARS: usize = 80;
 
 use async_trait::async_trait;
 use ideapot_application::{
@@ -1055,25 +1060,32 @@ async fn invalid_areas_are_rejected_before_any_read_model_call_or_write() {
                 area("Cost", AreaImportance::High),
                 area(" \t ", AreaImportance::Normal),
             ],
-            "Name every area or remove it",
+            MessageCodeWire::AreaBlank,
         ),
         (
             vec![area(&"é".repeat(81), AreaImportance::Normal)],
-            "Keep each area name to 80 characters or fewer",
+            MessageCodeWire::AreaTooLong {
+                limit: MAX_AREA_CHARS as u64,
+            },
         ),
-        (numbered(6), "Use at most 5 areas"),
+        (
+            numbered(6),
+            MessageCodeWire::TooManyAreas {
+                limit: MAX_AREAS as u64,
+            },
+        ),
         (
             vec![
                 area("Pilot Cost", AreaImportance::High),
                 area("  PILOT   cost? ", AreaImportance::Normal),
             ],
-            "Area names must be different",
+            MessageCodeWire::DuplicateArea,
         ),
     ] {
         assert_eq!(
             w.check(areas).await,
-            Err(Error::Invalid(message.into())),
-            "{message}"
+            Err(Error::Invalid(message)),
+            "{message:?}"
         );
     }
     // Areas are judged before the session is even looked up.
@@ -1086,7 +1098,7 @@ async fn invalid_areas_are_rejected_before_any_read_model_call_or_write() {
             vec![area("", AreaImportance::Normal)],
         )
         .await,
-        Err(Error::Invalid("Name every area or remove it".into()))
+        Err(Error::Invalid(MessageCodeWire::AreaBlank))
     );
     assert_eq!(w.model.calls(), 0);
     assert_eq!(w.store.event_count(), before);
@@ -2687,7 +2699,7 @@ async fn area_names_with_control_characters_cannot_forge_prompt_lines() {
     ] {
         assert_eq!(
             w.check(vec![area(label, AreaImportance::Normal)]).await,
-            Err(Error::Invalid("Keep each area name on one line".into())),
+            Err(Error::Invalid(MessageCodeWire::AreaMultiline)),
             "{label:?}"
         );
     }
@@ -3114,9 +3126,7 @@ async fn an_objection_resting_on_a_connector_material_is_refused_before_the_mode
     let (calls, events) = (w.model.calls(), w.store.events().len());
     assert_eq!(
         ask_about(&w, objection).await,
-        Err(Error::Invalid(
-            "This request used material whose source cannot be sent to the AI.".into()
-        ))
+        Err(Error::Invalid(MessageCodeWire::SourceNotSent))
     );
     assert_eq!(w.model.calls(), calls);
     assert_eq!(w.store.events().len(), events);
@@ -3170,7 +3180,7 @@ async fn a_share_summary_withholds_records_resting_on_a_connector_material() {
 
 #[tokio::test]
 async fn an_earlier_answer_resting_on_a_connector_material_is_not_sent_again() {
-    const NOT_SENT: &str = "This request used material whose source cannot be sent to the AI.";
+    const NOT_SENT: MessageCodeWire = MessageCodeWire::SourceNotSent;
     for connector in [true, false] {
         let w = World::new(6).await;
         let claim = w.claim(OWNER, "HISTORY-CLAIM-BODY", Vec::new()).await;
@@ -3221,7 +3231,7 @@ async fn an_earlier_answer_resting_on_a_connector_material_is_not_sent_again() {
             let calls = w.model.calls();
             assert_eq!(
                 summarize(&w, first.answer_ref.content_id).await,
-                Err(Error::Invalid(NOT_SENT.into()))
+                Err(Error::Invalid(NOT_SENT))
             );
             assert_eq!(w.model.calls(), calls);
         } else {
@@ -3324,7 +3334,9 @@ async fn check_refusals_before_authorization_enter_no_stage() {
         "invalid areas",
         w.attempt(),
         six,
-        Error::Invalid("Use at most 5 areas".into()),
+        Error::Invalid(MessageCodeWire::TooManyAreas {
+            limit: MAX_AREAS as u64,
+        }),
     )
     .await;
     for (case, attempt) in [

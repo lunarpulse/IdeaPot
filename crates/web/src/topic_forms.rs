@@ -18,6 +18,7 @@ use crate::form::{
     Issue, Issues,
 };
 use crate::i18n::{use_text, Msg};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::server_field_name;
 
@@ -134,8 +135,8 @@ impl FormSpec for PurposeSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<PurposeField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<PurposeField> {
+        server_field_name(refusal, |name| {
             PurposeField::from_server_name(name).is_some()
         })
         .and_then(PurposeField::from_server_name)
@@ -362,11 +363,11 @@ impl FormSpec for ProfileSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<ProfileField> {
-        match message {
-            crate::machine_text::PROFILE_OWNER_NOT_MEMBER
-            | crate::machine_text::PROFILE_OWNER_NOT_ALLOWED => Some(ProfileField::ProductOwner),
-            _ => server_field_name(message, |name| name == crate::machine_text::CHANGE_REASON)
+    fn server_field(refusal: Rejection) -> Option<ProfileField> {
+        use ideapot_wire::MessageCodeWire as C;
+        match refusal.code() {
+            Some(C::OwnerNotMember | C::OwnerChangeNotAllowed) => Some(ProfileField::ProductOwner),
+            _ => server_field_name(refusal, |name| name == crate::machine_text::CHANGE_REASON)
                 .map(|_| ProfileField::Reason),
         }
     }
@@ -577,8 +578,8 @@ pub(crate) fn invariant_validate(draft: &InvariantDraft, revision: bool) -> Issu
     Issues::new(issues)
 }
 
-fn invariant_server_field(message: &str, revision: bool) -> Option<InvariantField> {
-    server_field_name(message, |name| {
+fn invariant_server_field(refusal: Rejection, revision: bool) -> Option<InvariantField> {
+    server_field_name(refusal, |name| {
         InvariantField::from_server_name(name)
             .is_some_and(|field| revision || field != InvariantField::Reason)
     })
@@ -629,8 +630,8 @@ impl FormSpec for ProposeSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<InvariantField> {
-        invariant_server_field(message, false)
+    fn server_field(refusal: Rejection) -> Option<InvariantField> {
+        invariant_server_field(refusal, false)
     }
 }
 
@@ -706,8 +707,8 @@ impl FormSpec for ReviseInvariantSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<InvariantField> {
-        invariant_server_field(message, true)
+    fn server_field(refusal: Rejection) -> Option<InvariantField> {
+        invariant_server_field(refusal, true)
     }
 }
 
@@ -1266,41 +1267,46 @@ pub(crate) mod tests {
 
     // ── The server's refusals, tied to a field ──
 
+    /// The refusal of a required input.
+    fn required(field: ideapot_wire::RefusalFieldWire) -> Rejection {
+        crate::test_support::refusal(ideapot_wire::MessageCodeWire::Required { field })
+    }
+
     #[test]
-    fn the_purpose_and_invariant_sentences_are_tied_to_their_fields() {
+    fn the_purpose_and_invariant_refusals_are_tied_to_their_fields() {
+        use ideapot_wire::RefusalFieldWire as F;
         assert_eq!(
-            PurposeSpec::server_field("Purpose is required"),
+            PurposeSpec::server_field(required(F::Purpose)),
             Some(PurposeField::Purpose)
         );
         assert_eq!(
-            PurposeSpec::server_field("A change reason is required"),
+            PurposeSpec::server_field(required(F::ChangeReason)),
             Some(PurposeField::Reason)
         );
         assert_eq!(
-            ProposeSpec::server_field("Invariant source is required"),
+            ProposeSpec::server_field(required(F::InvariantSource)),
             Some(InvariantField::Source)
         );
         // A proposal draws no reason; a revision does.
+        assert_eq!(ProposeSpec::server_field(required(F::ChangeReason)), None);
         assert_eq!(
-            ProposeSpec::server_field("A change reason is required"),
-            None
-        );
-        assert_eq!(
-            ReviseInvariantSpec::server_field("A change reason is required"),
+            ReviseInvariantSpec::server_field(required(F::ChangeReason)),
             Some(InvariantField::Reason)
         );
         assert_eq!(
-            PurposeSpec::server_field("Invariant source is required"),
+            PurposeSpec::server_field(required(F::InvariantSource)),
             None
         );
-        assert_eq!(PurposeSpec::server_field("Purpose is required."), None);
+        assert_eq!(PurposeSpec::server_field(Rejection::unknown()), None);
     }
 
-    /// Whether the server's `message` shows on the rendered form of each of
-    /// the three forms that draw it, on its field's control, as it came:
-    /// `None` for a form that does not map the message (purpose, proposal,
-    /// revision, in that order).
-    fn linked_per_form(message: &str) -> [Option<bool>; 3] {
+    /// Whether the refusal of `code` shows on the rendered form of each of
+    /// the three forms that draw it, on its field's control, as the catalog
+    /// words it: `None` for a form that does not map the code (purpose,
+    /// proposal, revision, in that order).
+    fn linked_per_form(code: ideapot_wire::MessageCodeWire) -> [Option<bool>; 3] {
+        let refusal = crate::test_support::refusal(code);
+        let message = crate::test_support::said(code);
         let linked = |html: &str, id: &str| {
             let Some(at) = html.find(&format!(" id=\"{id}\"")) else {
                 return false;
@@ -1318,13 +1324,13 @@ pub(crate) mod tests {
                     "<p id=\"{id}-error\" class=\"input-control__error\">{sentence}</p>"
                 ))
         };
-        let status = Some(FormStatus::Rejected(message.into()));
-        let purpose = PurposeSpec::server_field(message).map(|field| {
+        let status = Some(FormStatus::Rejected(refusal));
+        let purpose = PurposeSpec::server_field(refusal).map(|field| {
             let html = render_purpose(PurposeShown {
                 draft: PurposeDraft::default(),
                 issues: vec![Issue {
                     field,
-                    message: Msg::ServerSentence(message.into()),
+                    message: Msg::Refused(refusal),
                 }],
                 status: status.clone(),
             });
@@ -1337,38 +1343,44 @@ pub(crate) mod tests {
                 draft: InvariantDraft::default(),
                 issues: vec![Issue {
                     field,
-                    message: Msg::ServerSentence(message.into()),
+                    message: Msg::Refused(refusal),
                 }],
                 status: status.clone(),
             });
             linked(&html, &ProposeSpec::field_id(field, base))
         };
-        let propose = ProposeSpec::server_field(message)
+        let propose = ProposeSpec::server_field(refusal)
             .map(|field| invariant(false, "propose-invariant", field));
-        let revise = ReviseInvariantSpec::server_field(message)
+        let revise = ReviseInvariantSpec::server_field(refusal)
             .map(|field| invariant(true, "revise-invariant-3", field));
         [purpose, propose, revise]
     }
 
-    /// Whether the server's `message` shows on every rendered form that maps
+    /// Whether the refusal of `code` shows on every rendered form that maps
     /// it, and on at least one.
-    pub(crate) fn server_message_is_linked(message: &str) -> bool {
-        let found = linked_per_form(message);
+    pub(crate) fn server_code_is_linked(code: ideapot_wire::MessageCodeWire) -> bool {
+        let found = linked_per_form(code);
         found.iter().flatten().any(|linked| *linked) && found.iter().flatten().all(|linked| *linked)
     }
 
     #[test]
-    fn every_mapped_purpose_and_invariant_message_is_linked_on_each_rendered_form() {
+    fn every_mapped_purpose_and_invariant_refusal_is_linked_on_each_rendered_form() {
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
         let mut checked = 0;
-        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-            let found = linked_per_form(message);
-            if found.iter().all(Option::is_none) {
-                continue;
-            }
-            // Each form that maps the message shows it, independently.
+        for field in [
+            F::Purpose,
+            F::ChangeReason,
+            F::InvariantStatement,
+            F::InvariantSource,
+            F::InvariantApplicability,
+        ] {
+            let code = C::Required { field };
+            let found = linked_per_form(code);
+            assert!(!found.iter().all(Option::is_none), "{code:?}");
+            // Each form that maps the code shows it, independently.
             for (form, linked) in ["purpose", "proposal", "revision"].iter().zip(found) {
                 if let Some(linked) = linked {
-                    assert!(linked, "{form}: {message}");
+                    assert!(linked, "{form}: {code:?}");
                 }
             }
             checked += 1;
@@ -1378,13 +1390,20 @@ pub(crate) mod tests {
             "purpose, reason, statement, source, applicability"
         );
         // The proposal is drawn and checked itself: three of the five.
-        let proposal_rows = crate::machine_text::SERVER_FIELD_ERRORS
-            .iter()
-            .filter(|(message, _)| linked_per_form(message)[1] == Some(true))
-            .count();
+        let proposal_rows = [
+            F::InvariantStatement,
+            F::InvariantSource,
+            F::InvariantApplicability,
+        ]
+        .into_iter()
+        .filter(|field| linked_per_form(C::Required { field: *field })[1] == Some(true))
+        .count();
         assert_eq!(proposal_rows, 3, "statement, source, applicability");
-        assert!(!server_message_is_linked("Claim body is required"));
+        assert!(!server_code_is_linked(C::Required {
+            field: F::ClaimBody
+        }));
     }
+
     #[test]
     fn profile_form_starts_from_the_read_and_ties_refusals_to_their_fields() {
         let mut data = fixtures::topic_data(vec![]);
@@ -1442,19 +1461,22 @@ pub(crate) mod tests {
             panic!("a profile revision");
         };
         assert_eq!((profile_version, product_owner.as_str()), (2, "jimin"));
-        for message in [
-            crate::machine_text::PROFILE_OWNER_NOT_MEMBER,
-            crate::machine_text::PROFILE_OWNER_NOT_ALLOWED,
+        for code in [
+            ideapot_wire::MessageCodeWire::OwnerNotMember,
+            ideapot_wire::MessageCodeWire::OwnerChangeNotAllowed,
         ] {
             assert_eq!(
-                ProfileSpec::server_field(message),
+                ProfileSpec::server_field(crate::test_support::refusal(code)),
                 Some(ProfileField::ProductOwner)
             );
         }
         assert_eq!(
-            ProfileSpec::server_field("A change reason is required"),
+            ProfileSpec::server_field(required(ideapot_wire::RefusalFieldWire::ChangeReason)),
             Some(ProfileField::Reason)
         );
-        assert_eq!(ProfileSpec::server_field("Purpose is required"), None);
+        assert_eq!(
+            ProfileSpec::server_field(required(ideapot_wire::RefusalFieldWire::Purpose)),
+            None
+        );
     }
 }

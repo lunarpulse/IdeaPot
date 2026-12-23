@@ -226,23 +226,6 @@ pub struct TopicListItemWire {
     pub cursor: String,
 }
 
-/// Error code used for a rejected request.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "PascalCase")]
-pub enum ErrorCodeWire {
-    Denied,
-    Conflict,
-    Unauthenticated,
-}
-
-/// Versioned error envelope returned by HTTP endpoints.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ErrorEnvelopeWire {
-    pub schema_version: u32,
-    pub code: ErrorCodeWire,
-    pub message: String,
-}
-
 /// Wire DTO for a comment event payload.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CommentAddedWire {

@@ -10,6 +10,9 @@
 //! test over one store.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     handle_membership, handle_open_topic,
@@ -47,6 +50,7 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
     understanding::{
@@ -60,6 +64,7 @@ use ideapot_wire::{
     MeaningEndWire, RecordRelationWire, ReflectedReadWire, RelationTypeWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const TOPIC_TITLE: &str = "Attention handoff topic";
 const WORDING: &str = "Run a bounded pilot";
@@ -101,10 +106,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn yes(item: HandoffItemWire) -> HandoffSelectionWire {
@@ -804,7 +805,7 @@ async fn artifact_and_handoff_attention_is_member_only_identical_and_identifier_
     }
 
     // Refusals are one `not found`; a removed member reads nothing.
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     for target in [topic.to_string(), Uuid::now_v7().to_string()] {
         assert_eq!(
             attention(Some(outsider), target)
@@ -825,7 +826,7 @@ async fn artifact_and_handoff_attention_is_member_only_identical_and_identifier_
         attention(None, topic.to_string())
             .await
             .expect_err("anonymous"),
-        refusal("unauthenticated")
+        refusal(MessageCodeWire::Unauthenticated)
     );
     membership.apply(topic, c, MembershipAction::Remove).await;
     assert_eq!(

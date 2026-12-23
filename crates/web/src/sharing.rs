@@ -11,26 +11,26 @@ fn service() -> Result<ideapot_application::services::sharing::SharingService, S
         state
             .workbench_read
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .ai_session_read
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_content
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
     ))
 }
 #[cfg(feature = "server")]
 async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::routes::request_principal(crate::app_state::app_state().identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("not found"))
+        .ok_or_else(crate::refusal::not_found)
 }
 #[cfg(feature = "server")]
 fn actor_id(principal: &ideapot_application::Principal) -> Result<Uuid, ServerFnError> {
-    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
+    Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::not_found())
 }
 #[cfg(feature = "server")]
 pub async fn preview_sharing(
@@ -40,7 +40,7 @@ pub async fn preview_sharing(
     service()?
         .preview(actor_id(&principal)?, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 #[cfg(feature = "server")]
 pub async fn read_received_shares(topic_id: Uuid) -> Result<Vec<SharedItemWire>, ServerFnError> {
@@ -48,7 +48,7 @@ pub async fn read_received_shares(topic_id: Uuid) -> Result<Vec<SharedItemWire>,
     service()?
         .received(actor_id(&principal)?, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 #[cfg(feature = "server")]
 pub async fn read_own_shares(topic_id: Uuid) -> Result<Vec<OwnShareWire>, ServerFnError> {
@@ -56,7 +56,7 @@ pub async fn read_own_shares(topic_id: Uuid) -> Result<Vec<OwnShareWire>, Server
     service()?
         .own_shares(actor_id(&principal)?, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 #[server]
 pub async fn preview_sharing_reflected(
@@ -67,7 +67,7 @@ pub async fn preview_sharing_reflected(
     let (value, position) = service()?
         .preview_reflected(actor_id(&principal)?, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -80,7 +80,7 @@ pub async fn read_received_shares_reflected(
     let (value, position) = service()?
         .received_reflected(actor_id(&principal)?, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -93,7 +93,7 @@ pub async fn read_own_shares_reflected(
     let (value, position) = service()?
         .own_shares_reflected(actor_id(&principal)?, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -106,19 +106,19 @@ pub async fn share_selected_items(request: ShareItemsWire) -> Result<Vec<Uuid>, 
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             reads: state
                 .workbench_read
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             sessions: state
                 .ai_session_read
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             content: state
                 .topic_content
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -126,7 +126,7 @@ pub async fn share_selected_items(request: ShareItemsWire) -> Result<Vec<Uuid>, 
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 #[server]
 pub async fn stop_selected_share(request: StopSharingWire) -> Result<Vec<Uuid>, ServerFnError> {
@@ -137,11 +137,11 @@ pub async fn stop_selected_share(request: StopSharingWire) -> Result<Vec<Uuid>, 
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             reads: state
                 .workbench_read
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -149,7 +149,7 @@ pub async fn stop_selected_share(request: StopSharingWire) -> Result<Vec<Uuid>, 
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 #[server]
@@ -160,19 +160,18 @@ pub async fn save_private_insight(
 ) -> Result<AiSessionWire, ServerFnError> {
     let (state, _) = crate::routes::owned_ai_session(&session_id).await?;
     let principal = principal().await?;
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     ideapot_application::record_insight(
         &ideapot_application::AiSessionCommandPorts {
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             reader: state
                 .ai_session_read
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -222,18 +221,17 @@ async fn summary_job(
 ) -> Result<crate::job_progress::Job, ServerFnError> {
     let (state, view) = crate::routes::owned_ai_session(&session_id).await?;
     let principal = principal().await?;
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     let turn_ids = turn_ids
         .iter()
-        .map(|id| Uuid::parse_str(id).map_err(|_| ServerFnError::new("invalid request")))
+        .map(|id| Uuid::parse_str(id).map_err(|_| crate::refusal::invalid_request()))
         .collect::<Result<Vec<_>, _>>()?;
     let model_id = state
         .ai_model_id
         .as_deref()
         .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .ok_or_else(|| crate::refusal::refused(ideapot_wire::MessageCodeWire::AiUnavailable))?
         .to_owned();
     let probe = if state.ai_stage_hook.is_some() {
         view.turns
@@ -275,16 +273,16 @@ pub(crate) async fn session_sharing_content(
     let reads = state
         .workbench_read
         .as_ref()
-        .ok_or_else(|| ServerFnError::new("unavailable"))?;
+        .ok_or_else(crate::refusal::unavailable)?;
     let content = state
         .topic_content
         .as_ref()
-        .ok_or_else(|| ServerFnError::new("unavailable"))?;
+        .ok_or_else(crate::refusal::unavailable)?;
     let snapshot = reads
         .workbench_snapshot(view.state.topic_id)
         .await
-        .map_err(|_| ServerFnError::new("unavailable"))?
-        .ok_or_else(|| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::unavailable())?
+        .ok_or_else(crate::refusal::not_found)?;
     if !AccessService::<dyn AccessReadPort>::session_decision(
         principal,
         &snapshot.access,
@@ -292,15 +290,15 @@ pub(crate) async fn session_sharing_content(
     )
     .allowed
     {
-        return Err(ServerFnError::new("not found"));
+        return Err(crate::refusal::not_found());
     }
     let mut insights = Vec::new();
     for insight in &view.insights {
         let body = content
             .get(&insight.body)
             .await
-            .map_err(|_| ServerFnError::new("unavailable"))?
-            .ok_or_else(|| ServerFnError::new("unavailable"))?;
+            .map_err(|_| crate::refusal::unavailable())?
+            .ok_or_else(crate::refusal::unavailable)?;
         insights.push(AiInsightWire {
             insight_id: insight.insight_id.to_string(),
             body,
@@ -331,10 +329,10 @@ pub(crate) async fn session_sharing_content(
             let body = content
                 .get(&summary.output)
                 .await
-                .map_err(|_| ServerFnError::new("unavailable"))?
-                .ok_or_else(|| ServerFnError::new("unavailable"))?;
+                .map_err(|_| crate::refusal::unavailable())?
+                .ok_or_else(crate::refusal::unavailable)?;
             wire.answer =
-                Some(serde_json::from_str(&body).map_err(|_| ServerFnError::new("unavailable"))?);
+                Some(serde_json::from_str(&body).map_err(|_| crate::refusal::unavailable())?);
             for reference in &summary.turns {
                 if let Some(index) = view
                     .turns
@@ -358,8 +356,8 @@ pub(crate) async fn session_sharing_content(
                     let title = content
                         .get(&material.title)
                         .await
-                        .map_err(|_| ServerFnError::new("unavailable"))?
-                        .ok_or_else(|| ServerFnError::new("unavailable"))?;
+                        .map_err(|_| crate::refusal::unavailable())?
+                        .ok_or_else(crate::refusal::unavailable)?;
                     wire.inputs.push(title);
                 }
             }
@@ -371,8 +369,8 @@ pub(crate) async fn session_sharing_content(
     let current = reads
         .workbench_snapshot(view.state.topic_id)
         .await
-        .map_err(|_| ServerFnError::new("unavailable"))?
-        .ok_or_else(|| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::unavailable())?
+        .ok_or_else(crate::refusal::not_found)?;
     if !AccessService::<dyn AccessReadPort>::session_decision(
         principal,
         &current.access,
@@ -380,7 +378,7 @@ pub(crate) async fn session_sharing_content(
     )
     .allowed
     {
-        return Err(ServerFnError::new("not found"));
+        return Err(crate::refusal::not_found());
     }
     let impact = ideapot_application::services::ai_impact::AiImpact::evaluate_for_reader(
         principal,
@@ -389,7 +387,7 @@ pub(crate) async fn session_sharing_content(
         reads.as_ref(),
     )
     .await
-    .map_err(|_| ServerFnError::new("unavailable"))?;
+    .map_err(|_| crate::refusal::unavailable())?;
     for (summary, wire) in view.summaries.iter().zip(&mut summaries) {
         let inputs_visible = AccessService::<dyn AccessReadPort>::summary_inputs_visible(
             principal,
@@ -463,7 +461,7 @@ pub(crate) fn structured_channel(content: &SharingContentWire) -> Option<String>
         })
 }
 
-/// How a share or its stopping failed, from what the server said.
+/// How a share or its stopping failed, from the refusal code the server sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FailureKind {
     /// What was to be shared is history: nothing was shared.
@@ -477,23 +475,12 @@ pub(crate) enum FailureKind {
 }
 
 pub(crate) fn failure_kind(error: &ServerFnError) -> FailureKind {
-    let text = error.to_string();
-    if text.contains(crate::machine_text::SHARING_STALE)
-        || text.contains(crate::machine_text::SHARING_REGENERATE)
-    {
-        FailureKind::Stale
-    } else if text.contains(crate::machine_text::SHARING_CONFLICT_UPPER)
-        || text.contains(crate::machine_text::SHARING_CONFLICT)
-        || text.contains(crate::machine_text::SHARING_CHANGED)
-    {
-        FailureKind::Changed
-    } else if text.contains(crate::machine_text::SHARING_DENIED_UPPER)
-        || text.contains(crate::machine_text::SHARING_DENIED)
-        || text.contains(crate::machine_text::SHARING_RECIPIENT_CANNOT)
-    {
-        FailureKind::Denied
-    } else {
-        FailureKind::Unknown
+    use ideapot_wire::MessageCodeWire as C;
+    match crate::refusal::rejection_of(error).code() {
+        Some(C::EvidenceChanged) => FailureKind::Stale,
+        Some(C::SharingChanged | C::RequestConflict | C::ContextChanged) => FailureKind::Changed,
+        Some(C::SharingRecipientCannot | C::Denied) => FailureKind::Denied,
+        _ => FailureKind::Unknown,
     }
 }
 
@@ -604,20 +591,37 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_is_classified_by_what_the_server_said() {
-        for (said, kind) in [
-            ("evidence is stale", FailureKind::Stale),
-            ("regenerate before use", FailureKind::Stale),
-            ("Conflict: the share moved", FailureKind::Changed),
-            ("conflict", FailureKind::Changed),
-            ("Sharing changed", FailureKind::Changed),
-            ("Denied", FailureKind::Denied),
-            ("request denied", FailureKind::Denied),
-            ("recipient cannot read", FailureKind::Denied),
-            ("unavailable", FailureKind::Unknown),
-            ("", FailureKind::Unknown),
+    fn a_failure_is_classified_by_the_code_the_server_sent() {
+        use ideapot_wire::MessageCodeWire as C;
+        for (code, kind) in [
+            (C::EvidenceChanged, FailureKind::Stale),
+            (C::SharingChanged, FailureKind::Changed),
+            (C::RequestConflict, FailureKind::Changed),
+            (C::ContextChanged, FailureKind::Changed),
+            (C::Denied, FailureKind::Denied),
+            (C::SharingRecipientCannot, FailureKind::Denied),
+            (C::Unavailable, FailureKind::Unknown),
+            (C::NotFound, FailureKind::Unknown),
         ] {
-            assert_eq!(failure_kind(&ServerFnError::new(said)), kind, "{said}");
+            assert_eq!(
+                failure_kind(&crate::test_support::coded(code)),
+                kind,
+                "{code:?}"
+            );
+        }
+        // The message alone is never read.
+        for said in [
+            "evidence is stale",
+            "Conflict: the share moved",
+            "request denied",
+            "unavailable",
+            "",
+        ] {
+            assert_eq!(
+                failure_kind(&ServerFnError::new(said)),
+                FailureKind::Unknown,
+                "{said}"
+            );
         }
     }
 

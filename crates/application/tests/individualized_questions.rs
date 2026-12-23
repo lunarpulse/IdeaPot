@@ -3,6 +3,8 @@
 //! check proposes them in its one model call, only the check's owner adopts
 //! them as a private set on their own session stream, the set joins only that
 //! member's understanding check, and nobody else can learn that it exists.
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -1784,26 +1786,34 @@ async fn invalid_selections_are_rejected_before_any_read_or_write() {
         .map(|number| pick(number, &format!("Question {number}?")))
         .collect();
     for (selections, message) in [
-        (Vec::new(), "Include at least one question"),
-        (six, "Include at most 5 questions"),
-        (vec![pick(1, " \t\n ")], "Write each question you include"),
+        (
+            Vec::new(),
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::KeyQuestion,
+            },
+        ),
+        (six, MessageCodeWire::TooManyKeyQuestions),
+        (vec![pick(1, " \t\n ")], MessageCodeWire::KeyQuestionBlank),
         (
             vec![pick(1, "First line\nSecond line")],
-            "Keep each question on one line",
+            MessageCodeWire::KeyQuestionMultiline,
         ),
         (
             vec![pick(1, "Bell\u{7} question")],
-            "Keep each question on one line",
+            MessageCodeWire::KeyQuestionMultiline,
         ),
         (
             vec![pick(1, &"가".repeat(301))],
-            "Keep each question to 300 characters or fewer",
+            MessageCodeWire::KeyQuestionTooLong { limit: 300 },
         ),
         (
             vec![pick(1, "One"), pick(1, "Two")],
-            "Invalid proposal selection",
+            MessageCodeWire::InvalidProposalSelection,
         ),
-        (vec![pick(0, "Zero")], "Invalid proposal selection"),
+        (
+            vec![pick(0, "Zero")],
+            MessageCodeWire::InvalidProposalSelection,
+        ),
     ] {
         // Judged before the session is even looked up.
         assert_eq!(
@@ -1815,20 +1825,20 @@ async fn invalid_selections_are_rejected_before_any_read_or_write() {
                 selections.clone(),
             )
             .await,
-            Err(Error::Invalid(message.into())),
-            "{message}"
+            Err(Error::Invalid(message)),
+            "{message:?}"
         );
         assert_eq!(
             w.adopt(check, selections).await,
-            Err(Error::Invalid(message.into())),
-            "{message}"
+            Err(Error::Invalid(message)),
+            "{message:?}"
         );
     }
     // A number beyond the check's proposals is judged against the check.
     for selections in [vec![pick(3, "Third")], vec![pick(1, P1), pick(3, "Third")]] {
         assert_eq!(
             w.adopt(check, selections).await,
-            Err(Error::Invalid("Invalid proposal selection".into()))
+            Err(Error::Invalid(MessageCodeWire::InvalidProposalSelection))
         );
     }
     assert_eq!(w.store.event_count(), before);
@@ -2044,7 +2054,7 @@ async fn stale_proposals_are_shown_with_a_reason_but_cannot_be_adopted() {
     let before = w.store.event_count();
     assert_eq!(
         w.adopt(check, both()).await,
-        Err(Error::Invalid("These proposals are out of date".into()))
+        Err(Error::Invalid(MessageCodeWire::ProposalsOutOfDate))
     );
     assert_eq!(w.store.event_count(), before);
     let shown = w.present().await[0].proposals.clone().expect("proposals");
@@ -2097,9 +2107,7 @@ async fn revoked_proposals_are_withheld_and_cannot_be_adopted() {
         let before = w.store.event_count();
         assert_eq!(
             w.adopt(check.answer_ref.content_id, both()).await,
-            Err(Error::Invalid(
-                "These proposals are no longer available".into()
-            )),
+            Err(Error::Invalid(MessageCodeWire::ProposalsGone)),
             "{revocation:?}"
         );
         assert_eq!(w.store.event_count(), before);
@@ -2427,9 +2435,7 @@ async fn private_questions_hold_only_when_unanswered_or_unmarked() {
                 ),
             )
             .await,
-            Err(WorkbenchError::Invalid(
-                "Invalid key question answers".into()
-            ))
+            Err(WorkbenchError::Invalid(MessageCodeWire::InvalidRequest))
         );
     }
     assert_eq!(w.store.event_count(), before);
@@ -2476,9 +2482,7 @@ async fn a_current_set_alone_makes_an_understanding_check_possible() {
     for who in [OWNER, OBSERVER] {
         assert_eq!(
             w.understand(who, record(version, Vec::new(), None)).await,
-            Err(WorkbenchError::Invalid(
-                "at least one key question is required".into()
-            ))
+            Err(WorkbenchError::Invalid(MessageCodeWire::NoKeyQuestions))
         );
     }
     w.check(Vec::new()).await.expect("check");
@@ -2689,9 +2693,9 @@ async fn an_earlier_aligned_check_stays_and_agreeing_follows_the_latest_check() 
     let before = w.store.event_count();
     assert_eq!(
         w.agree(version).await,
-        Err(WorkbenchError::Invalid(format!(
-            "Agreeing requires your aligned understanding check at Topic v{version}."
-        )))
+        Err(WorkbenchError::Invalid(MessageCodeWire::AlignRequired {
+            topic_version: version
+        }))
     );
     assert_eq!(w.store.event_count(), before);
 

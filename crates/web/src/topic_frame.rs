@@ -242,16 +242,14 @@ pub(crate) type WorkbenchResult = ReadResult<WorkbenchSnapshot>;
 /// Whether an error of a read is a refusal of the topic.
 pub(crate) type Refused = fn(&ServerFnError) -> Option<Refusal>;
 
-/// A refusal of an understanding or agreement read: the code first (the
-/// topic read's rule), then, because those two server functions refuse with
-/// the bare message `not found`, that message. This is the one comparison of
-/// a panel read's message text in the crate.
+/// A refusal of an understanding or agreement read: the topic read's rule,
+/// then, because those two server functions refuse with the code `NotFound`,
+/// that code.
 pub(crate) fn panel_read_refused(error: &ServerFnError) -> Option<Refusal> {
-    topic_read_refusal(error).or_else(|| match error {
-        ServerFnError::ServerError { message, .. } if message == crate::machine_text::NOT_FOUND => {
-            Some(Refusal::TopicUnavailable)
-        }
-        _ => None,
+    topic_read_refusal(error).or_else(|| {
+        crate::refusal::rejection_of(error)
+            .is(ideapot_wire::MessageCodeWire::NotFound)
+            .then_some(Refusal::TopicUnavailable)
     })
 }
 
@@ -2418,7 +2416,9 @@ mod tests {
         // The understanding and agreement services refuse with the bare
         // message: that is the one message the frame reads as a refusal.
         assert_eq!(
-            panel_read_refused(&ServerFnError::new(crate::machine_text::NOT_FOUND)),
+            panel_read_refused(&crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::NotFound
+            )),
             Some(Refusal::TopicUnavailable)
         );
         assert_eq!(
@@ -2439,7 +2439,9 @@ mod tests {
             );
         }
         assert_eq!(
-            topic_read_refusal(&ServerFnError::new(crate::machine_text::NOT_FOUND)),
+            topic_read_refusal(&crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::NotFound
+            )),
             None
         );
     }
@@ -2454,8 +2456,9 @@ mod tests {
         });
         let ok: ReadResult<PanelSnapshot<u8>> = Ok(snapshot);
         let transient: ReadResult<PanelSnapshot<u8>> = Err(ServerFnError::new("down"));
-        let refused: ReadResult<PanelSnapshot<u8>> =
-            Err(ServerFnError::new(crate::machine_text::NOT_FOUND));
+        let refused: ReadResult<PanelSnapshot<u8>> = Err(crate::test_support::coded(
+            ideapot_wire::MessageCodeWire::NotFound,
+        ));
         let mut state = ReadState::default();
         state.apply(&ok, panel_read_refused);
         state.apply(&transient, panel_read_refused);
@@ -2745,7 +2748,7 @@ mod tests {
                     held.await;
                     if *refusing.peek() == 16 {
                         Err(ServerFnError::ServerError {
-                            message: crate::machine_text::UNAUTHENTICATED_MESSAGE.into(),
+                            message: "unauthenticated".into(),
                             code: 401,
                             details: None,
                         })
@@ -2872,7 +2875,9 @@ mod tests {
             move |_topic: String, _minimum: Option<String>| async move {
                 if *refusing.peek() == 5 {
                     // The bare message the service refuses with.
-                    Err(ServerFnError::new(crate::machine_text::NOT_FOUND))
+                    Err(crate::test_support::coded(
+                        ideapot_wire::MessageCodeWire::NotFound,
+                    ))
                 } else {
                     Ok(ideapot_wire::ReflectedReadWire::Ready {
                         value: crate::form::tests::executions_read(),
@@ -2934,7 +2939,9 @@ mod tests {
             move |_topic: String, _minimum: Option<String>| async move {
                 if *refusing.peek() == 9 {
                     // The bare message the service refuses with.
-                    Err(ServerFnError::new(crate::machine_text::NOT_FOUND))
+                    Err(crate::test_support::coded(
+                        ideapot_wire::MessageCodeWire::NotFound,
+                    ))
                 } else if *refusing.peek() == 10 {
                     Err(ServerFnError::new("down"))
                 } else {
@@ -2982,7 +2989,9 @@ mod tests {
                     held.await;
                     if refused {
                         // The bare message the service refuses with.
-                        Err(ServerFnError::new(crate::machine_text::NOT_FOUND))
+                        Err(crate::test_support::coded(
+                            ideapot_wire::MessageCodeWire::NotFound,
+                        ))
                     } else {
                         Ok(ideapot_wire::ReflectedReadWire::Ready {
                             value: relay_summary_read(),
@@ -3022,7 +3031,9 @@ mod tests {
                     held.await;
                     match answer {
                         // The bare message the server refuses a non-member with.
-                        13 => Err(ServerFnError::new(crate::machine_text::NOT_FOUND)),
+                        13 => Err(crate::test_support::coded(
+                            ideapot_wire::MessageCodeWire::NotFound,
+                        )),
                         14 => Err(ServerFnError::new("denied")),
                         _ => Ok(crate::form::tests::sharing_policy_read()),
                     }
@@ -3553,7 +3564,7 @@ mod tests {
         notify(&mut dom, "c2");
         held_reads::drive(&mut dom).await;
         assert_eq!(held_reads::sent(name), [None, Some("c1".into())]);
-        held_reads::fail(name, crate::machine_text::NOT_FOUND);
+        held_reads::fail(name, ideapot_wire::MessageCodeWire::TopicUnavailable);
         let refused = settled(&mut dom).await;
         assert!(refused.contains("refusal=Some(TopicUnavailable) understanding=false"));
         assert!(refused.contains("question= session=false") && refused.contains("impact=false"));
@@ -3561,7 +3572,7 @@ mod tests {
             held_reads::sent(name),
             [None, Some("c1".into()), Some("c2".into())]
         );
-        held_reads::fail(name, "unavailable");
+        held_reads::fail(name, ideapot_wire::MessageCodeWire::Unavailable);
         let unavailable = settled(&mut dom).await;
         assert!(unavailable.contains("refusal=Some(TopicUnavailable) understanding=false"));
         assert!(
@@ -3592,7 +3603,7 @@ mod tests {
             assert_eq!(held_reads::sent(name).len(), sent);
             refuse_with(&mut dom, probe, 0);
             held_reads::drive(&mut dom).await;
-            held_reads::fail(name, crate::machine_text::NOT_FOUND);
+            held_reads::fail(name, ideapot_wire::MessageCodeWire::TopicUnavailable);
             let refused = settled(&mut dom).await;
             assert!(
                 refused.contains("refusal=Some(TopicUnavailable)"),
@@ -3628,7 +3639,7 @@ mod tests {
         held_reads::drive(&mut dom).await;
         held_reads::reset(&mut dom, live);
         held_reads::drive(&mut dom).await;
-        held_reads::fail(name, crate::machine_text::NOT_FOUND);
+        held_reads::fail(name, ideapot_wire::MessageCodeWire::TopicUnavailable);
         let healthy = settled(&mut dom).await;
         assert!(healthy.contains("refusal=None") && healthy.contains("question=What matters?"));
         assert_eq!(held_reads::on_the_wire(name), 1);
@@ -3654,7 +3665,7 @@ mod tests {
             .contains("refusal=Some(TopicUnavailable)"));
         // The read already queued by the refusal can fail without recovery.
         assert_eq!(held_reads::on_the_wire(name), 1);
-        held_reads::fail(name, "unavailable");
+        held_reads::fail(name, ideapot_wire::MessageCodeWire::Unavailable);
         held_reads::drive(&mut dom).await;
         dom.in_runtime(|| {
             let mut refusing = probe.refusing;

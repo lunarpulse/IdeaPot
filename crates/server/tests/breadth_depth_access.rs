@@ -5,6 +5,7 @@
 #![cfg(feature = "server")]
 mod support {
     pub mod job;
+    pub mod refusal;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -31,6 +32,7 @@ use ideapot_web::{
     sharing::preview_sharing,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     AiAnswerWire, AiSessionWire, AreaImportanceWire, BreadthDepthCheckRequestWire,
     CheckAreaRequestWire, CheckAreaWire, CoverageLevelWire, JobFailureWire,
@@ -38,6 +40,7 @@ use ideapot_wire::{
     SharingPreviewRequestWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
 use std::sync::{Arc, Mutex};
+use support::refusal::refusal;
 
 /// The whole response of `who` (`None`: anonymous) asking for `request`.
 async fn check(who: Option<Uuid>, request: BreadthDepthCheckRequestWire) -> Vec<u8> {
@@ -625,7 +628,7 @@ async fn breadth_depth_check_is_owner_only_and_stays_in_the_owners_panel() {
         .await
         .expect_err("a check is not a shareable turn")
         .to_string();
-    assert!(refused.contains("not found"), "{refused}");
+    assert!(refused == refusal(MessageCodeWire::NotFound), "{refused}");
     let foreign = preview(observer, check_id)
         .await
         .expect_err("another member cannot select the owner's check")

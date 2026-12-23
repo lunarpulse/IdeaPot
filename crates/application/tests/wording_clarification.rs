@@ -8,6 +8,7 @@
 //! conditions and uncertainty and the linked premises inside an
 //! assembler-owned frame, stores a normalized suggestion, and creates no
 //! understanding, statement or agreement record.
+use ideapot_wire::MessageCodeWire;
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc,
@@ -73,9 +74,9 @@ const OUTSIDER: u128 = 99;
 const MODEL: &str = "gpt-6-luna";
 const BUDGET: u32 = 12_000;
 
-const NOT_A_PERSON: &str = "Only a person can request an AI wording suggestion.";
-const NO_WORDING: &str = "There is no decision wording to clarify.";
-const NOT_RELATED: &str = "Only related members can request an AI wording suggestion.";
+const NOT_A_PERSON: MessageCodeWire = MessageCodeWire::PersonRequired;
+const NO_WORDING: MessageCodeWire = MessageCodeWire::NoWording;
+const NOT_RELATED: MessageCodeWire = MessageCodeWire::NotRelated;
 
 const TOPIC_TITLE: &str = "TOPIC-TITLE-SENTINEL";
 const TOPIC_PURPOSE: &str = "TOPIC-PURPOSE-SENTINEL";
@@ -1817,7 +1818,7 @@ async fn a_non_person_is_refused_before_any_read_guard_or_write() {
             };
             assert_eq!(
                 w.run(attempt).await,
-                Err(Error::Invalid(NOT_A_PERSON.into())),
+                Err(Error::Invalid(NOT_A_PERSON)),
                 "{kind:?}"
             );
         }
@@ -1850,7 +1851,7 @@ async fn no_decision_wording_is_refused() {
         wording_version: 0,
         ..w.attempt().await
     };
-    assert_eq!(w.run(attempt).await, Err(Error::Invalid(NO_WORDING.into())));
+    assert_eq!(w.run(attempt).await, Err(Error::Invalid(NO_WORDING)));
     assert_eq!(reader.calls.load(Ordering::SeqCst), 0);
     assert_eq!(w.commit.guards.load(Ordering::SeqCst), 0);
     // A version the topic does not have yet: there is no decision at all.
@@ -1858,7 +1859,7 @@ async fn no_decision_wording_is_refused() {
         wording_version: 1,
         ..w.attempt().await
     };
-    assert_eq!(w.run(attempt).await, Err(Error::Invalid(NO_WORDING.into())));
+    assert_eq!(w.run(attempt).await, Err(Error::Invalid(NO_WORDING)));
     assert_eq!(w.model.calls(), 0);
     assert!(w.session_events().iter().all(|recorded| !matches!(
         recorded.event,
@@ -1905,10 +1906,7 @@ async fn an_unrelated_session_owner_is_refused_after_the_reads_without_debit() {
         session: consultant,
         ..w.attempt().await
     };
-    assert_eq!(
-        w.run(attempt).await,
-        Err(Error::Invalid(NOT_RELATED.into()))
-    );
+    assert_eq!(w.run(attempt).await, Err(Error::Invalid(NOT_RELATED)));
     // Judged from the session facts and the topic access snapshot only.
     assert_eq!(reader.calls.load(Ordering::SeqCst), 2);
     assert_eq!(workbench.reads.load(Ordering::SeqCst), 0);
@@ -2204,7 +2202,7 @@ async fn a_replay_is_served_only_while_the_requester_is_still_a_related_owner() 
     w.member(REQUESTER, MembershipAction::Admit).await;
     assert_eq!(
         w.run(replay(&w, command, topic_version)).await,
-        Err(Error::Invalid(NOT_RELATED.into()))
+        Err(Error::Invalid(NOT_RELATED))
     );
     // Removed: the session is not found, never the stored result.
     w.member(REQUESTER, MembershipAction::Remove).await;
@@ -3078,7 +3076,7 @@ async fn wording_refusals_before_authorization_enter_no_stage() {
                 },
                 ..w.attempt().await
             },
-            Error::Invalid(NOT_A_PERSON.into()),
+            Error::Invalid(NOT_A_PERSON),
         ),
         (
             "no wording version",
@@ -3086,7 +3084,7 @@ async fn wording_refusals_before_authorization_enter_no_stage() {
                 wording_version: 0,
                 ..w.attempt().await
             },
-            Error::Invalid(NO_WORDING.into()),
+            Error::Invalid(NO_WORDING),
         ),
         (
             "another member's session",
@@ -3111,7 +3109,7 @@ async fn wording_refusals_before_authorization_enter_no_stage() {
                 session: consultant,
                 ..w.attempt().await
             },
-            Error::Invalid(NOT_RELATED.into()),
+            Error::Invalid(NOT_RELATED),
         ),
         (
             "no input budget",
@@ -3152,7 +3150,7 @@ async fn wording_refusals_before_authorization_enter_no_stage() {
             wording_version: 1,
             ..undecided.attempt().await
         },
-        Error::Invalid(NO_WORDING.into()),
+        Error::Invalid(NO_WORDING),
     )
     .await;
     assert_eq!(undecided.model.calls(), 0);
@@ -3376,7 +3374,7 @@ async fn every_model_call_runs_under_model_wait() {
 
 #[tokio::test]
 async fn a_premise_resting_on_a_connector_material_refuses_the_whole_request() {
-    const NOT_SENT: &str = "This request used material whose source cannot be sent to the AI.";
+    const NOT_SENT: MessageCodeWire = MessageCodeWire::SourceNotSent;
     for through_dependency in [false, true] {
         let w = World::build(6, true).await;
         let page = id(970);
@@ -3422,7 +3420,7 @@ async fn a_premise_resting_on_a_connector_material_refuses_the_whole_request() {
         let events = w.session_events().len();
         assert_eq!(
             w.run(w.attempt().await).await,
-            Err(Error::Invalid(NOT_SENT.into())),
+            Err(Error::Invalid(NOT_SENT)),
             "through_dependency={through_dependency}"
         );
         assert_eq!(w.model.calls(), 0);
@@ -3503,9 +3501,7 @@ async fn a_dependency_that_gains_a_connector_citation_before_the_model_call_refu
     };
     assert_eq!(
         w.run_with(w.attempt().await, &w.model, &progress).await,
-        Err(Error::Invalid(
-            "This request used material whose source cannot be sent to the AI.".into()
-        ))
+        Err(Error::Invalid(MessageCodeWire::SourceNotSent))
     );
     assert_eq!(w.model.calls(), 0);
     assert_eq!(w.session_events().len(), events, "no charge, no record");

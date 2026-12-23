@@ -13,6 +13,8 @@ use ideapot_application::{
     *,
 };
 use ideapot_kernel::hashchain::{Actor, ActorKind, EventHeader};
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{
     understanding::*,
     workbench::{WorkbenchActionWire, WorkbenchCommandWire, WorkbenchResultWire},
@@ -536,7 +538,9 @@ async fn empty_input_missing_choices_and_no_questions_are_rejected_without_commi
             )
         )
         .await,
-        Err(WorkbenchError::Invalid("Reason is required".into()))
+        Err(WorkbenchError::Invalid(MessageCodeWire::Required {
+            field: RefusalFieldWire::AlignmentReason
+        }))
     );
     assert_eq!(f.store.event_count(), before);
     assert_eq!(
@@ -547,7 +551,9 @@ async fn empty_input_missing_choices_and_no_questions_are_rejected_without_commi
             }
         )
         .await,
-        Err(WorkbenchError::Invalid("Key question is required".into()))
+        Err(WorkbenchError::Invalid(MessageCodeWire::Required {
+            field: RefusalFieldWire::KeyQuestion
+        }))
     );
     assert_eq!(f.store.event_count(), before);
 }
@@ -636,7 +642,7 @@ async fn stale_submissions_commit_nothing_and_old_alignment_keeps_its_recorded_v
         assert_eq!(error, WorkbenchError::Conflict);
         assert_eq!(
             error.to_string(),
-            "Context changed since you loaded it; reload to compare"
+            ideapot_wire::refusal_token(MessageCodeWire::ContextChanged)
         );
         assert_eq!(f.store.event_count(), before);
     }

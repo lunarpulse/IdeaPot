@@ -34,11 +34,17 @@ async fn record_inner(
     principal: &Principal,
     request: RecordClientAnswerRequest,
 ) -> Result<(ClientRelayReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, RefusalFieldWire::ClientQuote)?;
+    let speaker = raw_line(
+        &request.speaker,
+        SPEAKER_MAX,
+        RefusalFieldWire::ClientSpeaker,
+    )?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
-        return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::DateFormat {
+            field: RefusalFieldWire::ClientSaidOn,
+        }));
     }
     check_context_marks(&request.changes).map_err(relay_error)?;
     let topic_id = request.topic_id;
@@ -152,11 +158,17 @@ async fn opinion_inner(
     principal: &Principal,
     request: RecordClientOpinionRequest,
 ) -> Result<(ClientOpinionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, RefusalFieldWire::ClientQuote)?;
+    let speaker = raw_line(
+        &request.speaker,
+        SPEAKER_MAX,
+        RefusalFieldWire::ClientSpeaker,
+    )?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
-        return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::DateFormat {
+            field: RefusalFieldWire::ClientSaidOn,
+        }));
     }
     check_context_marks(&request.changes).map_err(relay_error)?;
     let topic_id = request.topic_id;
@@ -291,12 +303,22 @@ async fn correct_inner(
     principal: &Principal,
     request: CorrectClientStatementRequest,
 ) -> Result<(ClientCorrectionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
-    let reason = raw_block(&request.reason, REASON_MAX, REASON_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, RefusalFieldWire::ClientQuote)?;
+    let speaker = raw_line(
+        &request.speaker,
+        SPEAKER_MAX,
+        RefusalFieldWire::ClientSpeaker,
+    )?;
+    let reason = raw_block(
+        &request.reason,
+        REASON_MAX,
+        RefusalFieldWire::ClientCorrectionReason,
+    )?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
-        return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::DateFormat {
+            field: RefusalFieldWire::ClientSaidOn,
+        }));
     }
     if request.statement == 0 || request.version == 0 {
         return Err(relay_error(ClientRelayError::NoSuchStatement));
@@ -450,11 +472,17 @@ async fn supersede_inner(
     principal: &Principal,
     request: SupersedeClientStatementRequest,
 ) -> Result<(ClientSupersessionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let quote = raw_block(&request.quote, QUOTE_MAX, QUOTE_MESSAGES)?;
-    let speaker = raw_line(&request.speaker, SPEAKER_MAX, SPEAKER_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let quote = raw_block(&request.quote, QUOTE_MAX, RefusalFieldWire::ClientQuote)?;
+    let speaker = raw_line(
+        &request.speaker,
+        SPEAKER_MAX,
+        RefusalFieldWire::ClientSpeaker,
+    )?;
     if request.source_time_micros.rem_euclid(UTC_DAY_MICROS) != 0 {
-        return Err(WorkbenchError::Invalid(DATE_FORMAT.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::DateFormat {
+            field: RefusalFieldWire::ClientSaidOn,
+        }));
     }
     if request.supersedes == 0 {
         return Err(relay_error(ClientRelayError::NoSuchStatement));

@@ -11,7 +11,9 @@ use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
-use ideapot_wire::{understanding::*, workbench::WorkbenchResultWire};
+use ideapot_wire::{
+    understanding::*, workbench::WorkbenchResultWire, MessageCodeWire, RefusalFieldWire,
+};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// The viewer's own session read alongside an understanding read, with the
@@ -542,7 +544,7 @@ async fn handle_understanding_inner(
     let mut writes = Vec::new();
     let (stream_id, target_id, event) = match request.action {
         UnderstandingActionWire::PoseKeyQuestion { question } => {
-            required(&question, "Key question is required")?;
+            required(&question, RefusalFieldWire::KeyQuestion)?;
             let question_id = ids.next_uuid();
             let event = topic::decide_pose_key_question(
                 &state,
@@ -569,7 +571,7 @@ async fn handle_understanding_inner(
             if topic_version != snapshot.access.facts.version {
                 return Err(WorkbenchError::Conflict);
             }
-            required(&reason, "Reason is required")?;
+            required(&reason, RefusalFieldWire::AlignmentReason)?;
             // Only the member's own session is read, and its stream version is
             // declared so a concurrent adoption conflicts with this check.
             let mut personal_set = None;
@@ -659,7 +661,7 @@ async fn handle_understanding_inner(
                 alignment::AlignmentError::UnknownQuestion
                 | alignment::AlignmentError::DuplicateAnswer
                 | alignment::AlignmentError::InvalidMarks => {
-                    WorkbenchError::Invalid("Invalid key question answers".into())
+                    WorkbenchError::Invalid(MessageCodeWire::InvalidRequest)
                 }
                 alignment::AlignmentError::PersonalSetMismatch => WorkbenchError::Conflict,
                 other => domain_error(other),
@@ -683,20 +685,24 @@ async fn handle_understanding_inner(
             if topic_version != snapshot.access.facts.version {
                 return Err(WorkbenchError::Conflict);
             }
-            required(&reason, "Reason is required")?;
+            required(&reason, RefusalFieldWire::AlignmentReason)?;
             let position = match position.as_str() {
                 "Support" => stance::StancePosition::Support,
                 "Oppose" => stance::StancePosition::Oppose,
                 "Undecided" => stance::StancePosition::Undecided,
-                _ => return Err(WorkbenchError::Invalid("Choose a position".into())),
+                _ => {
+                    return Err(WorkbenchError::Invalid(MessageCodeWire::Choose {
+                        field: RefusalFieldWire::StancePosition,
+                    }))
+                }
             };
             let audience = match audience.as_str() {
                 "TopicMembers" => stance::StanceAudience::TopicMembers,
                 "Holder" => stance::StanceAudience::Holder,
                 _ => {
-                    return Err(WorkbenchError::Invalid(
-                        "Choose who can see your stance".into(),
-                    ))
+                    return Err(WorkbenchError::Invalid(MessageCodeWire::Choose {
+                        field: RefusalFieldWire::Visibility,
+                    }))
                 }
             };
             let stance_id = ids.next_uuid();

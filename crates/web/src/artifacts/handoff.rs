@@ -75,22 +75,16 @@ pub(crate) fn relevant(
         && kinds.contains(&notification.kind)
 }
 
-/// The server's sentence `message` when it is one of the refusals the choice
-/// of a handoff ties to its target, purpose or items (the table's rows): an
-/// export refused for them is refused in the same words.
-pub(crate) fn preview_refusal(message: &str) -> Option<&'static str> {
-    crate::machine_text::SERVER_FIELD_ERRORS
-        .iter()
-        .find(|(text, field)| {
-            *text == message
-                && [
-                    crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD,
-                    crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD,
-                    crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
-                ]
-                .contains(field)
-        })
-        .map(|(text, _)| *text)
+/// Whether `code` is one of the refusals the choice of a handoff ties to its
+/// target, purpose or items: an export refused for them is refused in the same
+/// words.
+pub(crate) fn preview_refusal(code: ideapot_wire::MessageCodeWire) -> bool {
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+    matches!(code, C::HandoffSelectionChanged | C::HandoffTooLarge)
+        || matches!(
+            code.field(),
+            Some(F::HandoffTarget | F::HandoffPurpose | F::HandoffItems)
+        )
 }
 
 #[cfg(feature = "server")]
@@ -100,15 +94,15 @@ fn service() -> Result<ideapot_application::HandoffService, ServerFnError> {
         state
             .workbench_read
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_content
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.clock_port.clone(),
     ))
 }
@@ -119,12 +113,12 @@ pub async fn read_handoff_candidates(
     topic_id: String,
 ) -> Result<HandoffCandidatesWire, ServerFnError> {
     let viewer = crate::artifacts::viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .candidates_reflected(viewer, topic)
         .await
         .map(|(value, _)| value)
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// A non-member topic, an unknown one and an unparseable id are the same "not found".
@@ -134,11 +128,11 @@ pub async fn read_handoff_candidates_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<HandoffCandidatesWire>, ServerFnError> {
     let viewer = crate::artifacts::viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .candidates_reflected(viewer, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -152,7 +146,7 @@ pub async fn preview_handoff(
     service()?
         .preview(viewer, request)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 #[cfg(feature = "server")]
@@ -162,19 +156,19 @@ fn handoff_ports() -> Result<ideapot_application::HandoffPorts<'static>, ServerF
         commit: state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         reads: state
             .workbench_read
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         access: state
             .topic_access
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         content: state
             .topic_content
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         ids: state.id_port.as_ref(),
         clock: state.clock_port.as_ref(),
     })
@@ -202,7 +196,7 @@ pub async fn export_handoff(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(HandoffExportReceiptWire {
         export: receipt.export,
         bundle_sha256: receipt.bundle_sha256,
@@ -231,7 +225,7 @@ pub async fn confirm_handoff_delivery(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(HandoffDeliveryReceiptWire {
         delivery: receipt.delivery,
         cursor: receipt.cursor,

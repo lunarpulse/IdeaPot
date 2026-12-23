@@ -4,7 +4,7 @@
 //! only for a conditional assumption, and an unknown outcome confirmed only by
 //! sending the same request again. The server stays the authority: the client
 //! check mirrors its rules and a server refusal is tied to its field through
-//! the one `SERVER_FIELD_ERRORS` table.
+//! the one `workbench::field_key` table.
 
 use std::collections::BTreeMap;
 
@@ -25,6 +25,7 @@ use crate::form::{
     FormStore, Issue, Issues, OnDemand,
 };
 use crate::i18n::{use_text, Msg, Text};
+use crate::refusal::Rejection;
 use crate::workbench::{citable, server_field_name, utc, MAX_CITED_STATEMENTS};
 
 /// The fields of the form; the declaration order is the screen order.
@@ -65,7 +66,7 @@ impl ClaimField {
         }
     }
 
-    /// The field a server refusal's field name (the `SERVER_FIELD_ERRORS`
+    /// The field a server refusal's field name (the `workbench::field_key`
     /// table's) stands for.
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
@@ -755,8 +756,8 @@ impl FormSpec for RecordClaimSpec {
         field.id().to_owned()
     }
 
-    fn server_field(message: &str) -> Option<ClaimField> {
-        server_field_name(message, |name| ClaimField::from_server_name(name).is_some())
+    fn server_field(refusal: Rejection) -> Option<ClaimField> {
+        server_field_name(refusal, |name| ClaimField::from_server_name(name).is_some())
             .and_then(ClaimField::from_server_name)
     }
 }
@@ -959,6 +960,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::command::Retry;
     use ideapot_wire::workbench::WorkbenchCommandWire;
+    use ideapot_wire::MessageCodeWire;
 
     type Submission = crate::form::Submission<ClaimField, WorkbenchCommandWire>;
 
@@ -1188,18 +1190,21 @@ pub(crate) mod tests {
         assert_eq!(state.body, "b");
     }
 
-    fn claim_server_field(message: &str) -> Option<&'static str> {
-        server_field_name(message, |name| ClaimField::from_server_name(name).is_some())
+    fn claim_server_field(refusal: Rejection) -> Option<&'static str> {
+        server_field_name(refusal, |name| ClaimField::from_server_name(name).is_some())
     }
 
-    /// What a refusal in the server's words leaves on the form, through the
-    /// model's own `settle` (an unknown outcome stands for any other status).
+    /// What a refusal leaves on the form, through the model's own `settle`
+    /// (an unknown outcome stands for any other status).
     fn rejected_issues(status: &FormStatus) -> Issues<ClaimField> {
         let error = match status {
-            FormStatus::Rejected(text) => ServerFnError::ServerError {
-                message: text.clone(),
-                code: 500,
-                details: None,
+            FormStatus::Rejected(refusal) => match refusal.code() {
+                Some(code) => crate::test_support::coded(code),
+                None => ServerFnError::ServerError {
+                    message: "unknown".into(),
+                    code: 500,
+                    details: None,
+                },
             },
             _ => lost(),
         };
@@ -1211,77 +1216,88 @@ pub(crate) mod tests {
 
     #[cfg(feature = "server")]
     #[test]
-    fn server_messages_map_to_claim_fields_through_the_one_table() {
+    fn refusal_codes_map_to_claim_fields_through_the_one_field_table() {
+        use ideapot_wire::RefusalFieldWire as F;
         let mut mapped = 0;
-        for (message, field) in crate::machine_text::SERVER_FIELD_ERRORS {
-            let tied = claim_server_field(message);
-            if let Some(name) = tied {
+        for code in MessageCodeWire::SAMPLES {
+            if let Some(name) = claim_server_field(crate::test_support::refusal(*code)) {
                 mapped += 1;
-                assert_eq!(name, *field, "{message}");
-                assert!(ClaimField::from_server_name(name).is_some(), "{message}");
+                assert!(ClaimField::from_server_name(name).is_some(), "{code:?}");
             }
         }
-        for (message, field) in [
-            ("Claim body is required", ClaimField::Body),
-            ("Choose a contribution form", ClaimField::Form),
-            ("Choose a verification state", ClaimField::State),
+        for (code, field) in [
             (
-                "A confirmation condition is required for a conditional assumption",
+                MessageCodeWire::Required {
+                    field: F::ClaimBody,
+                },
+                ClaimField::Body,
+            ),
+            (
+                MessageCodeWire::Choose {
+                    field: F::ContributionForm,
+                },
+                ClaimField::Form,
+            ),
+            (
+                MessageCodeWire::Choose {
+                    field: F::VerificationState,
+                },
+                ClaimField::State,
+            ),
+            (
+                MessageCodeWire::Required {
+                    field: F::ConfirmationCondition,
+                },
                 ClaimField::Condition,
             ),
             (
-                "conditional assumptions require a confirmation condition",
-                ClaimField::Condition,
-            ),
-            (
-                "A review result is required for a verified fact",
+                MessageCodeWire::Required {
+                    field: F::ReviewResult,
+                },
                 ClaimField::ReviewResult,
             ),
-            ("A review result is required", ClaimField::ReviewResult),
             (
-                "A verified fact requires readable evidence",
+                MessageCodeWire::ReadableEvidenceRequired,
                 ClaimField::Evidence,
             ),
+            (MessageCodeWire::EvidenceWithdrawn, ClaimField::Evidence),
+            (MessageCodeWire::EvidenceUnconfirmed, ClaimField::Evidence),
+            (MessageCodeWire::EvidenceNotFetched, ClaimField::Evidence),
             (
-                "verified facts require at least one readable evidence item",
-                ClaimField::Evidence,
+                MessageCodeWire::TooManyClientStatements,
+                ClaimField::Citations,
             ),
             (
-                "Withdrawn or unavailable material cannot be cited as evidence",
-                ClaimField::Evidence,
-            ),
-            (
-                "Material with unconfirmed extraction cannot be cited as evidence",
-                ClaimField::Evidence,
-            ),
-            ("Cite at most 8 client statements.", ClaimField::Citations),
-            (
-                "Cite each client statement only once.",
+                MessageCodeWire::DuplicateClientStatement,
                 ClaimField::Citations,
             ),
         ] {
-            let name = claim_server_field(message).unwrap_or_else(|| panic!("{message}"));
-            assert_eq!(ClaimField::from_server_name(name), Some(field), "{message}");
-            let issues = rejected_issues(&FormStatus::Rejected(message.into()));
+            let refusal = crate::test_support::refusal(code);
+            let name = claim_server_field(refusal).unwrap_or_else(|| panic!("{code:?}"));
+            assert_eq!(ClaimField::from_server_name(name), Some(field), "{code:?}");
+            let issues = rejected_issues(&FormStatus::Rejected(refusal));
             assert_eq!(
                 issues.message_of(field),
-                Some(&Msg::ServerSentence(message.into())),
-                "{message}"
+                Some(&Msg::Refused(refusal)),
+                "{code:?}"
             );
         }
-        assert!(mapped >= 13, "{mapped}");
-        // A message the table does not name, another form's field, and every
-        // status that is not a rejection, name no field.
-        for message in [
-            "Unmapped validation",
-            "Purpose is required",
-            "An objection reason is required",
-            "Claim body is required.",
+        assert!(mapped >= 10, "{mapped}");
+        // A code of another form's field, a refusal that names no field, a
+        // code this build does not know and every status that is not a
+        // rejection name no field.
+        for refusal in [
+            Rejection::of(MessageCodeWire::Required { field: F::Purpose }),
+            Rejection::of(MessageCodeWire::Required {
+                field: F::ObjectionReason,
+            }),
+            Rejection::of(MessageCodeWire::Denied),
+            Rejection::unknown(),
         ] {
-            assert_eq!(claim_server_field(message), None, "{message}");
+            assert_eq!(claim_server_field(refusal), None, "{refusal:?}");
             assert!(
-                rejected_issues(&FormStatus::Rejected(message.into())).is_empty(),
-                "{message}"
+                rejected_issues(&FormStatus::Rejected(refusal)).is_empty(),
+                "{refusal:?}"
             );
         }
         assert!(rejected_issues(&FormStatus::Unknown).is_empty());
@@ -1683,20 +1699,21 @@ pub(crate) mod tests {
         assert!(!html.contains("Client statements this claim"), "{html}");
     }
 
-    /// Whether the server's `message` shows on the rendered form: its field's
+    /// Whether the refusal of `code` shows on the rendered form: its field's
     /// control (or group) is `aria-invalid`, described by the error paragraph
-    /// that carries the sentence as it came.
-    pub(crate) fn server_message_is_linked(message: &str) -> bool {
-        let Some(field) = claim_server_field(message).and_then(ClaimField::from_server_name) else {
+    /// that carries the sentence as the catalog words it.
+    pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+        let refusal = crate::test_support::refusal(code);
+        let Some(field) = claim_server_field(refusal).and_then(ClaimField::from_server_name) else {
             return false;
         };
         let html = render(
             draft(crate::machine_text::CONDITIONAL_ASSUMPTION),
             vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            Some(FormStatus::Rejected(message.into())),
+            Some(FormStatus::Rejected(refusal)),
             false,
             vec![material(1, "Memo", 3)],
             vec![candidate(
@@ -1711,7 +1728,7 @@ pub(crate) mod tests {
         };
         let open = html[..at].rfind('<').unwrap_or(0);
         let tag = &html[open..at + html[at..].find('>').unwrap_or(0)];
-        let sentence = message
+        let sentence = crate::test_support::said(code)
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
@@ -1724,17 +1741,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_mapped_server_message_is_linked_on_the_rendered_form() {
+    fn every_mapped_refusal_is_linked_on_the_rendered_form() {
+        use ideapot_wire::RefusalFieldWire as F;
         let mut linked = 0;
-        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-            if claim_server_field(message).is_some() {
-                assert!(server_message_is_linked(message), "{message}");
+        for code in MessageCodeWire::SAMPLES {
+            if claim_server_field(crate::test_support::refusal(*code)).is_some() {
+                assert!(server_code_is_linked(*code), "{code:?}");
                 linked += 1;
             }
         }
-        assert!(linked >= 13, "{linked}");
-        // Positive control of the check itself: a message no field takes is not.
-        assert!(!server_message_is_linked("Purpose is required"));
+        assert!(linked >= 10, "{linked}");
+        // Positive control of the check itself: a code no field takes is not.
+        assert!(!server_code_is_linked(MessageCodeWire::Required {
+            field: F::Purpose
+        }));
     }
 
     fn sent(model: &mut ClaimFormModel) -> WorkbenchCommandWire {
@@ -1764,11 +1784,7 @@ pub(crate) mod tests {
     }
 
     fn conflict() -> ServerFnError {
-        ServerFnError::ServerError {
-            message: crate::machine_text::CONFLICT.into(),
-            code: 500,
-            details: None,
-        }
+        crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged)
     }
 
     #[test]
@@ -1819,7 +1835,7 @@ pub(crate) mod tests {
         model.observe_reload(1);
         sent(&mut model);
         let _ = settle_now(&mut model, Err(conflict()));
-        assert!(matches!(model.status, Some(FormStatus::Conflict(_))));
+        assert!(matches!(model.status, Some(FormStatus::Conflict)));
         // An invalid resubmit replaces the status line, not the conflict.
         model.edit(ClaimEdit::Body(String::new()));
         assert!(matches!(
@@ -1888,11 +1904,9 @@ pub(crate) mod tests {
         sent(&mut model);
         let _ = settle_now(
             &mut model,
-            Err(ServerFnError::ServerError {
-                message: "Withdrawn or unavailable material cannot be cited as evidence".into(),
-                code: 500,
-                details: None,
-            }),
+            Err(crate::test_support::coded(
+                MessageCodeWire::EvidenceWithdrawn,
+            )),
         );
         assert!(model.issues.message_of(ClaimField::Evidence).is_some());
         model.edit(ClaimEdit::State(
@@ -1913,11 +1927,9 @@ pub(crate) mod tests {
         sent(&mut model);
         let (settled, focus) = settle_now(
             &mut model,
-            Err(ServerFnError::ServerError {
-                message: "Withdrawn or unavailable material cannot be cited as evidence".into(),
-                code: 500,
-                details: None,
-            }),
+            Err(crate::test_support::coded(
+                MessageCodeWire::EvidenceWithdrawn,
+            )),
         );
         assert!(matches!(settled, Err(FormStatus::Rejected(_))));
         assert_eq!(focus, Some(ClaimField::Evidence));

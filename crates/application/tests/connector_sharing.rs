@@ -12,6 +12,7 @@ use ideapot_application::testkit::{
     determinism_fakes::{FakeClock, FakeId},
 };
 use ideapot_application::*;
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{sharing::*, workbench::TopicWorkbenchWire};
 use std::sync::Arc;
 
@@ -697,9 +698,7 @@ async fn a_registrant_learns_why_a_connector_copy_is_not_shareable_and_nobody_el
     // The registrant is told what the connector flows already tell them.
     assert_eq!(
         w.preview(OWNER, revoked, &[MEMBER]).await.map(|_| ()),
-        Err(SharingError::Invalid(
-            ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED.into()
-        ))
+        Err(SharingError::Invalid(MessageCodeWire::OnlineScopeRevoked))
     );
     assert_eq!(
         w.preview(OWNER, corrupt, &[MEMBER]).await.map(|_| ()),
@@ -981,9 +980,7 @@ async fn a_revocation_after_sharing_keeps_the_copy_readable_and_blocks_a_new_sha
     // recipient is.
     assert_eq!(
         w.preview(OWNER, material, &[OTHER]).await.map(|_| ()),
-        Err(SharingError::Invalid(
-            ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED.into()
-        ))
+        Err(SharingError::Invalid(MessageCodeWire::OnlineScopeRevoked))
     );
     handle_stop_sharing(
         StopSharingPorts {
@@ -1107,9 +1104,7 @@ async fn a_git_material_is_registrant_only_shareable_like_a_web_copy_and_ends_wi
     assert!(online.scope_revoked && !online.can_refresh);
     assert_eq!(
         w.preview(OWNER, material, &[OTHER]).await.map(|_| ()),
-        Err(SharingError::Invalid(
-            ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED.into()
-        ))
+        Err(SharingError::Invalid(MessageCodeWire::OnlineScopeRevoked))
     );
 }
 
@@ -1238,8 +1233,6 @@ async fn a_slack_conversation_is_registrant_only_shareable_like_a_web_copy_and_e
     assert!(online.scope_revoked && !online.can_refresh);
     assert_eq!(
         w.preview(OWNER, material, &[OTHER]).await.map(|_| ()),
-        Err(SharingError::Invalid(
-            ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED.into()
-        ))
+        Err(SharingError::Invalid(MessageCodeWire::OnlineScopeRevoked))
     );
 }

@@ -9,6 +9,8 @@
 //! The bundle bytes are checked against an independent encoder, never the
 //! service's own.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -82,7 +84,7 @@ const UNAVAILABLE: &str = "Not included: a source was withdrawn or can no longer
 const NEED_OFFICIAL: &str =
     "Not included: also select and confirm the official record it is based on.";
 const NEED_CONCEPTS: &str = "Not included: also select and confirm both related concepts.";
-const SELECTION_CHANGED: &str = "The selection changed. Reload the handoff and choose again.";
+const SELECTION_CHANGED: MessageCodeWire = MessageCodeWire::HandoffSelectionChanged;
 
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -97,8 +99,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {
@@ -1160,7 +1162,9 @@ async fn one_preview_takes_one_snapshot_and_one_light_recheck_and_writes_nothing
     bad.target = "  ".into();
     assert_eq!(
         service.preview(id(A), bad).await.unwrap_err(),
-        invalid("Enter the external target.")
+        invalid(MessageCodeWire::Required {
+            field: RefusalFieldWire::HandoffTarget
+        })
     );
     assert_eq!(counting.snapshots.load(Ordering::SeqCst), 2);
 }
@@ -1875,67 +1879,92 @@ async fn raw_input_is_checked_before_anything_is_read() {
     let counting = Counting::new(&f.store);
     let content = f.read_only();
     let service = f.handoff_over(&counting, &content);
-    let cases: Vec<(String, String, Vec<HandoffSelectionWire>, &str)> = vec![
+    let cases: Vec<(String, String, Vec<HandoffSelectionWire>, MessageCodeWire)> = vec![
         (
             "".into(),
             "p".into(),
             everything(),
-            "Enter the external target.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
         (
             "  ".into(),
             "p".into(),
             everything(),
-            "Enter the external target.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
         (
             "a\nb".into(),
             "p".into(),
             everything(),
-            "The external target must be one line without control characters.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
         (
             "a\u{7}b".into(),
             "p".into(),
             everything(),
-            "The external target must be one line without control characters.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
         (
             "x".repeat(201),
             "p".into(),
             everything(),
-            "The external target is too long (200 characters at most).",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::HandoffTarget,
+                limit: 200,
+            },
         ),
-        ("t".into(), "".into(), everything(), "Enter the purpose."),
+        (
+            "t".into(),
+            "".into(),
+            everything(),
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffPurpose,
+            },
+        ),
         (
             "t".into(),
             "a\u{b}b".into(),
             everything(),
-            "The purpose can't contain control characters.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffPurpose,
+            },
         ),
         (
             "t".into(),
             "x".repeat(2001),
             everything(),
-            "The purpose is too long (2000 characters at most).",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::HandoffPurpose,
+                limit: 2000,
+            },
         ),
         (
             "t".into(),
             "p".into(),
             Vec::new(),
-            "Choose at least one item.",
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::HandoffItems,
+            },
         ),
         (
             "t".into(),
             "p".into(),
             vec![yes(official(1)), yes(official(1))],
-            "Each item can be chosen once.",
+            MessageCodeWire::DuplicateHandoffItem,
         ),
         (
             "t".into(),
             "p".into(),
             vec![yes(concept(1, &[(1, 1), (1, 1)]))],
-            "Each item can be chosen once.",
+            MessageCodeWire::DuplicateHandoffItem,
         ),
         (
             "t".into(),
@@ -1959,7 +1988,7 @@ async fn raw_input_is_checked_before_anything_is_read() {
     let many: Vec<_> = (1..=33).map(|n| yes(concept(n, &[(n, 1)]))).collect();
     assert_eq!(
         service.preview(id(A), f.request(many)).await.unwrap_err(),
-        invalid("Choose at most 32 items.")
+        invalid(MessageCodeWire::TooManyHandoffItems)
     );
     assert_eq!(counting.snapshots.load(Ordering::SeqCst), 0);
     assert_eq!(counting.access.load(Ordering::SeqCst), 0);

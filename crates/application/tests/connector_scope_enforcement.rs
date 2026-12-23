@@ -7,6 +7,7 @@
 //! fetch is in flight is a `Conflict` (register) or a refusal without a body
 //! (preview); a corrupt stored scope is `Unavailable`.
 
+use ideapot_wire::MessageCodeWire;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -72,9 +73,9 @@ const BODY: &[u8] = b"# Scoped\nA line\n";
 const STORED: &str = "# Scoped\nA line\n";
 
 // The fixed sentences, written out here independently of the service.
-const NOT_ALLOWED: &str = "This address is not among the allowed online sources.";
-const IMPORT_REVOKED: &str = "The connector scope for this material was revoked.";
-const CITE_REVOKED: &str = "Material whose connector scope was revoked cannot be cited as evidence";
+const NOT_ALLOWED: MessageCodeWire = MessageCodeWire::OnlineAddressNotAllowed;
+const IMPORT_REVOKED: MessageCodeWire = MessageCodeWire::OnlineScopeRevoked;
+const CITE_REVOKED: MessageCodeWire = MessageCodeWire::EvidenceScopeRevoked;
 
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -90,7 +91,7 @@ fn human(n: u128) -> Principal {
 }
 
 fn refused() -> WorkbenchError {
-    WorkbenchError::Invalid(NOT_ALLOWED.into())
+    WorkbenchError::Invalid(NOT_ALLOWED)
 }
 
 fn page(address: &str) -> WebFetchOutcome {
@@ -907,11 +908,11 @@ async fn a_revoked_scope_marks_the_material_and_closes_new_use_but_changes_nothi
     let events = w.events();
     assert_eq!(
         w.cite(fetched, 1).await,
-        Err(WorkbenchError::Invalid(CITE_REVOKED.into()))
+        Err(WorkbenchError::Invalid(CITE_REVOKED))
     );
     assert_eq!(
         w.import(OWNER, unconfirmed, 1).await,
-        Err(WorkbenchError::Invalid(IMPORT_REVOKED.into()))
+        Err(WorkbenchError::Invalid(IMPORT_REVOKED))
     );
     assert_eq!(
         w.preview(OWNER, "fake-docs", SCOPED).await.map(|_| ()),
@@ -950,12 +951,12 @@ async fn a_material_without_a_grant_counts_as_revoked_and_a_contradictory_stream
     assert_eq!(w.row(invented).await, (true, true, false, 1));
     assert_eq!(
         w.import(OWNER, before_scopes, 1).await,
-        Err(WorkbenchError::Invalid(IMPORT_REVOKED.into())),
+        Err(WorkbenchError::Invalid(IMPORT_REVOKED)),
     );
     assert_eq!(
         w.import(OWNER, with_grant, 1).await,
         Err(WorkbenchError::Invalid(
-            "This material's current version is not an unconfirmed import.".into()
+            MessageCodeWire::OnlineNotUnconfirmed
         )),
         "the control: a granted fetched material is simply not an unconfirmed import"
     );
@@ -1404,7 +1405,7 @@ async fn import_again_is_refused_when_its_own_grant_is_revoked_though_another_co
     let (events, fetches) = (w.events(), w.fetches());
     assert_eq!(
         w.import(OWNER, material, 1).await,
-        Err(WorkbenchError::Invalid(IMPORT_REVOKED.into()))
+        Err(WorkbenchError::Invalid(IMPORT_REVOKED))
     );
     assert_eq!((w.events(), w.fetches()), (events, fetches));
     // The wide grant still permits a new registration of the same address.

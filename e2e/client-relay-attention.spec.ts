@@ -8,7 +8,7 @@ import {
   poseClientQuestion, probe, readAnswer, readResponse, recheckAction, recordClientAnswer, recordClientNoResponse,
   recordClientRelay, recordClientReview, recordResultRelay, readyClientRelay, refusedTopicRead, relayCounts, relaySummary, relaySummaryCounts as counts,
   relaySummaryRead, relaySummaryReview as review, replay, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, run, seedTopicAccounts,
-  routes, setupDecisionTopic, stateDecision, statementChangedImpact, statusLine, topicRevoked, understanding, utcDay, uuid,
+  routes, setupDecisionTopic, stateDecision, statementChangedImpact, statusLine, topicRevoked, understanding, utcDay, uuid, expectUnknownTarget,
 } from "./support";
 import { pin } from "./support";
 import type { AttentionLink } from "./support";
@@ -391,7 +391,7 @@ test("silence only changes shared summary counts, hides outside topics and remov
     const forbidden = await replay(consultant, request, { ...body, topic_id: outside.topic });
     const missing = await replay(consultant, request, { ...body, topic_id: randomUUID() });
     expect(forbidden).toEqual(missing);
-    expect(forbidden.text).toContain("not found");
+    expectUnknownTarget(forbidden.text);
     expect(forbidden.text).not.toContain(outside.topic);
     await noLeaksOnTopic(consultant, [outsideTitle]);
     await expect(consultant.locator("main #client-relay-link")).toHaveCount(1);
@@ -399,7 +399,7 @@ test("silence only changes shared summary counts, hides outside topics and remov
     run(["admin", "topic-member", "remove", "--topic", topic, "--actor-id", outside.accountId("tracer_owner"), "--member-handle", "tracer_consultant"]);
     await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     await expect(relaySummary(consultant)).toHaveCount(0);
-    expect((await replay(consultant, request, body)).text).toContain("not found");
+    expectUnknownTarget((await replay(consultant, request, body)).text);
     // Every address of the topic is now the frame's one refusal, answered as for a topic that does not exist.
     const refused = await refusedTopicRead(consultant, routes.clientRelay(topic), topic);
     const nowhere = randomUUID();

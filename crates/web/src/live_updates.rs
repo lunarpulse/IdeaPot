@@ -97,13 +97,13 @@ pub(crate) fn reflected<T>(
         .as_deref()
         .map(|token| codec.decode(token))
         .transpose()
-        .map_err(|_| ServerFnError::new("request failed"))?;
+        .map_err(|_| crate::refusal::unavailable())?;
     if minimum.is_some_and(|minimum| position < minimum) {
         return Ok(ReflectedReadWire::Pending);
     }
     let cursor = codec
         .encode(position)
-        .map_err(|_| ServerFnError::new("request failed"))?;
+        .map_err(|_| crate::refusal::unavailable())?;
     Ok(ReflectedReadWire::Ready { value, cursor })
 }
 
@@ -125,9 +125,9 @@ where
         let mut read = read;
         match read().await? {
             ReflectedReadWire::Ready { value, cursor } => Ok((value, cursor)),
-            ReflectedReadWire::Pending => {
-                Err(ServerFnError::new(crate::machine_text::REFLECTION_PENDING))
-            }
+            ReflectedReadWire::Pending => Err(crate::refusal::refused(
+                ideapot_wire::MessageCodeWire::ReflectionPending,
+            )),
         }
     }
 }
@@ -419,7 +419,9 @@ async fn wait_to_retry() -> Result<(), ServerFnError> {
             sleep_until(now_ms() + f64::from(PENDING_RETRY_MS)).await;
             return Ok(());
         }
-        Err(ServerFnError::new(crate::machine_text::REFLECTION_PENDING))
+        Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::ReflectionPending,
+        ))
     }
 }
 
@@ -516,7 +518,7 @@ pub(crate) mod held_reads {
     struct Held {
         sent: Vec<Option<String>>,
         answered: usize,
-        overrides: BTreeMap<usize, Option<&'static str>>,
+        overrides: BTreeMap<usize, Option<ideapot_wire::MessageCodeWire>>,
         waiting: Vec<Waker>,
     }
 
@@ -547,7 +549,7 @@ pub(crate) mod held_reads {
             if held.answered > number {
                 if let Some(error) = held.overrides.get(&number) {
                     return Poll::Ready(match error {
-                        Some(message) => Err(ServerFnError::new(*message)),
+                        Some(code) => Err(crate::refusal::refused(*code)),
                         None => Ok(ReflectedReadWire::Pending),
                     });
                 }
@@ -572,12 +574,12 @@ pub(crate) mod held_reads {
         settle(name, Some(None));
     }
 
-    /// Fails the oldest request of `name`.
-    pub(crate) fn fail(name: &'static str, message: &'static str) {
-        settle(name, Some(Some(message)));
+    /// Fails the oldest request of `name` with a refusal of `code`.
+    pub(crate) fn fail(name: &'static str, code: ideapot_wire::MessageCodeWire) {
+        settle(name, Some(Some(code)));
     }
 
-    fn settle(name: &'static str, outcome: Option<Option<&'static str>>) {
+    fn settle(name: &'static str, outcome: Option<Option<ideapot_wire::MessageCodeWire>>) {
         let held = held(name);
         let waiting = {
             let mut held = held.borrow_mut();

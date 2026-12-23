@@ -15,6 +15,7 @@ use ideapot_kernel::{
     hashchain::{Actor, ActorKind, EventHeader},
     Decimal, LedgerPosition, Uuid,
 };
+use ideapot_wire::MessageCodeWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -6168,7 +6169,7 @@ async fn expert_request_budget(h: &impl PersistenceHarness, owner: Uuid, transcr
         .into_iter()
         .find(|principal| *principal != owner)
         .unwrap_or(Uuid::from_u128(999_999));
-    let ineligible = || Error::Invalid("Choose a related topic member other than yourself".into());
+    let ineligible = || Error::Invalid(MessageCodeWire::RecipientIneligible);
 
     // Every commit stage leaves no request, debit, body or receipt, and the
     // same command then succeeds exactly once.
@@ -6294,7 +6295,7 @@ async fn expert_request_budget(h: &impl PersistenceHarness, owner: Uuid, transcr
     );
     assert!(matches!(
         w.request(2, "  ").await,
-        Err(Error::Invalid(reason)) if reason == "Write the question and the reason"
+        Err(Error::Invalid(reason)) if reason == MessageCodeWire::Required { field: ideapot_wire::RefusalFieldWire::Question }
     ));
     let expert_principal = crate::Principal {
         actor: Actor {
@@ -6417,7 +6418,7 @@ async fn expert_request_budget(h: &impl PersistenceHarness, owner: Uuid, transcr
     );
     assert!(matches!(
         w.dispatch(30, pending.request_id).await,
-        Err(Error::Invalid(reason)) if reason == "This request was already sent"
+        Err(Error::Invalid(reason)) if reason == MessageCodeWire::RequestAlreadySent
     ));
     assert_eq!(w.events().await, recorded_only);
 
@@ -7535,7 +7536,7 @@ async fn expert_exchange_lifecycle(
     );
     assert!(matches!(
         w.answer(commit, expert, sent[0], 25, "   ").await,
-        Err(Error::Invalid(reason)) if reason == "Write your answer"
+        Err(Error::Invalid(reason)) if reason == MessageCodeWire::Required { field: ideapot_wire::RefusalFieldWire::Answer }
     ));
     for request in sent.iter().chain([&blocked.request_id]) {
         assert_eq!(w.exchange_events(*request).await, 0);
@@ -7570,7 +7571,7 @@ async fn expert_exchange_lifecycle(
             .await,
         Err(Error::Conflict)
     );
-    let no_longer_open = || Error::Invalid("This request is no longer open".into());
+    let no_longer_open = || Error::Invalid(MessageCodeWire::ExchangeNotOpen);
     assert_eq!(
         w.answer(commit, expert, sent[0], 31, "A60 again").await,
         Err(no_longer_open())
@@ -7604,7 +7605,7 @@ async fn expert_exchange_lifecycle(
     );
     assert_eq!(
         w.withdraw_answer(expert, sent[1], 36).await,
-        Err(Error::Invalid("There is no answer to withdraw".into()))
+        Err(Error::Invalid(MessageCodeWire::NoAnswerToWithdraw))
     );
 
     w.clock.set_time(12_000);
@@ -7627,7 +7628,7 @@ async fn expert_exchange_lifecycle(
     );
     assert_eq!(
         w.withdraw_answer(expert, sent[2], 40).await,
-        Err(Error::Invalid("There is no answer to withdraw".into()))
+        Err(Error::Invalid(MessageCodeWire::NoAnswerToWithdraw))
     );
     assert_eq!(
         w.withdraw_request(commit, owner, sent[2], 41)
@@ -7738,7 +7739,7 @@ async fn expert_exchange_lifecycle(
     );
     assert_eq!(
         w.withdraw_answer(expert, sent[0], 43).await,
-        Err(Error::Invalid("There is no answer to withdraw".into()))
+        Err(Error::Invalid(MessageCodeWire::NoAnswerToWithdraw))
     );
     assert_eq!(
         w.answer(commit, expert, sent[0], 44, "again").await,

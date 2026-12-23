@@ -8,7 +8,7 @@ import {
   attentionText, checkUnderstanding, decisionPanel, disclosure, events, expectActionAllowed, expectTopicVersion, expectTopicVersionOf, feedbackMessage, form, formOpener,
   goToArea, keyQuestions, kinds, loseAgreementAcknowledgement, notificationKeys, officialContent, opened, openDecision, openOfficialView, openTopicAttention, premiseBox,
   premiseStatus, probe, readAgainReflected, recordAnchor, register, replay, seedPremiseClaims, seedTopic, shownTopicVersion, signIn, stateDecision, submitTo, summaryOf, topicVersion,
-  understanding, uuids, workbench,
+  understanding, uuids, workbench, refusalCode,
 } from "./support";
 import type { PremiseClaims } from "./support";
 
@@ -290,7 +290,7 @@ test("a revision replaces the premise set; former premises, citation-only review
     };
     const refused = await replay(owner, revision, forged);
     expect(refused.ok).toBe(false);
-    expect(refused.text).toContain(foreignPremise);
+    expect(refusalCode(refused.text)).toEqual("PremiseNotInTopic");
     const after = await freshAgreement(owner);
     expect(after.topic_version).toBe(current.topic_version);
     expect(after.decision?.wording_version).toBe(2);

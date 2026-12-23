@@ -3,7 +3,12 @@
 //! an unset deployment value is read as `null` by a member.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
+use ideapot_wire::MessageCodeWire;
 use std::sync::Arc;
+use support::refusal::refusal;
 
 use ideapot_application::testkit::{
     acquisition_stub::AcquisitionStub,
@@ -123,7 +128,9 @@ async fn an_unset_deployment_value_is_read_as_null() {
         refusals.push(refused.to_string());
     }
     assert!(
-        refusals.iter().all(|text| text.contains("not found")),
+        refusals
+            .iter()
+            .all(|text| *text == refusal(MessageCodeWire::NotFound)),
         "{refusals:?}"
     );
     assert!(

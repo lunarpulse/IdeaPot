@@ -33,6 +33,7 @@ use ideapot_kernel::{
 use ideapot_server::attachments::{original, upload, ORIGINAL_PATH, UPLOAD_PATH};
 use ideapot_web::app_state::{init_app_state, AppState};
 use ideapot_wire::workbench::{MaterialAttachmentWire, WorkbenchActionWire, WorkbenchCommandWire};
+use ideapot_wire::{ErrorEnvelopeWire, MessageCodeWire, OriginalKindWire, WIRE_SCHEMA_VERSION};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -55,6 +56,16 @@ fn router() -> Router {
     Router::new()
         .route(UPLOAD_PATH, post(upload))
         .route(ORIGINAL_PATH, get(original))
+}
+
+/// The body of a refusal: the one versioned error envelope, a closed code with
+/// its typed arguments and never a sentence.
+fn envelope(code: MessageCodeWire) -> Vec<u8> {
+    serde_json::to_vec(&ErrorEnvelopeWire {
+        schema_version: WIRE_SCHEMA_VERSION,
+        code,
+    })
+    .expect("envelope")
 }
 
 async fn call(who: Option<Uuid>, request: Request<Body>) -> (StatusCode, Vec<u8>, Response<()>) {
@@ -217,10 +228,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        body,
-        b"The material of a revision upload must be a material id"
-    );
+    assert_eq!(body, envelope(MessageCodeWire::InvalidRequest));
 
     // Uploads are refused without topic access, over budget, or for non-PDFs.
     let missing_topic = Uuid::now_v7();
@@ -229,15 +237,23 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
         (None, topic),
         (Some(owner), missing_topic),
     ] {
-        let (status, _) = upload_as(who, target, "report.pdf", PDF.to_vec()).await;
+        let (status, body) = upload_as(who, target, "report.pdf", PDF.to_vec()).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        // A missing and an inaccessible topic, and a caller with no session,
+        // get the same body: the closed code, no sentence.
+        assert_eq!(body, envelope(MessageCodeWire::NotFound));
     }
     let limit = usize::try_from(input_budget().pdf.max_bytes).expect("budget fits in memory");
     let mut oversized = PDF.to_vec();
     oversized.resize(limit + 1, b' ');
     let (status, body) = upload_as(Some(owner), topic, "big.pdf", oversized).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(body, b"The PDF exceeds the input size limit");
+    assert_eq!(
+        body,
+        envelope(MessageCodeWire::OriginalTooLarge {
+            kind: OriginalKindWire::Pdf
+        })
+    );
     let declared_oversize = Request::builder()
         .method("POST")
         .uri(format!("/api/topics/{topic}/attachments?filename=big.pdf"))
@@ -246,23 +262,30 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
         .expect("request should build");
     let (status, body, _) = call(Some(owner), declared_oversize).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(body, b"The PDF exceeds the input size limit");
+    assert_eq!(
+        body,
+        envelope(MessageCodeWire::OriginalTooLarge {
+            kind: OriginalKindWire::Pdf
+        })
+    );
     for (filename, bytes) in [
         ("notes.pdf", b"# Not a PDF".to_vec()),
         ("empty.pdf", Vec::new()),
     ] {
         let (status, body) = upload_as(Some(owner), topic, filename, bytes).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filename}");
-        assert_eq!(body, b"The file is not a PDF");
+        assert_eq!(
+            body,
+            envelope(MessageCodeWire::NotOriginalOf {
+                kind: OriginalKindWire::Pdf
+            })
+        );
     }
     // A name outside every channel lists the supported formats.
     for filename in ["notes.txt", "anim.gif", "logo.svg", "photo.heic", "noext"] {
         let (status, body) = upload_as(Some(owner), topic, filename, PDF.to_vec()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filename}");
-        assert_eq!(
-            body,
-            b"The file is not a PDF, DOCX, PNG, JPEG or WebP original"
-        );
+        assert_eq!(body, envelope(MessageCodeWire::UnsupportedOriginal));
     }
 
     // Register the uploaded original for topic members, then a private one.
@@ -510,6 +533,7 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
 
     // Denied, unauthenticated, hidden, and missing all look identical.
     let (_, missing_body, _) = download_as(Some(owner), topic, Uuid::now_v7()).await;
+    assert_eq!(missing_body, envelope(MessageCodeWire::NotFound));
     for (who, target_topic, material) in [
         (Some(outsider), topic, shared),
         (None, topic, shared),
@@ -535,13 +559,23 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     assert_eq!(docx.blob.digest, ContentDigest::of(DOCX));
     let (status, body) = upload_as(Some(owner), topic, "notes.docx", PDF.to_vec()).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body, b"The file is not a DOCX");
+    assert_eq!(
+        body,
+        envelope(MessageCodeWire::NotOriginalOf {
+            kind: OriginalKindWire::Docx
+        })
+    );
     let docx_limit = usize::try_from(input_budget().docx.max_bytes).expect("budget fits");
     let mut big_docx = DOCX.to_vec();
     big_docx.resize(docx_limit + 1, 0);
     let (status, body) = upload_as(Some(owner), topic, "big.docx", big_docx).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(body, b"The DOCX exceeds the input size limit");
+    assert_eq!(
+        body,
+        envelope(MessageCodeWire::OriginalTooLarge {
+            kind: OriginalKindWire::Docx
+        })
+    );
 
     // A PDF revision: the default original is v2, `?version=1` still v1.
     let revised_pdf = b"%PDF-1.7\nrevised original\n%%EOF\n".to_vec();
@@ -619,14 +653,24 @@ async fn pdf_originals_are_uploaded_and_downloaded_only_by_authorized_readers() 
     ] {
         let (status, body) = upload_as(Some(owner), topic, filename, bytes).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{filename}");
-        assert_eq!(body, b"The file is not a PNG, JPEG or WebP image");
+        assert_eq!(
+            body,
+            envelope(MessageCodeWire::NotOriginalOf {
+                kind: OriginalKindWire::Image
+            })
+        );
     }
     let image_limit = usize::try_from(input_budget().image.max_bytes).expect("budget fits");
     let mut big_image = PNG.to_vec();
     big_image.resize(image_limit + 1, 0);
     let (status, body) = upload_as(Some(owner), topic, "big.png", big_image).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(body, b"The image exceeds the input size limit");
+    assert_eq!(
+        body,
+        envelope(MessageCodeWire::OriginalTooLarge {
+            kind: OriginalKindWire::Image
+        })
+    );
 
     // A registered image downloads as an attachment named after its format.
     let (status, body) = upload_as(Some(owner), topic, "sign.png", PNG.to_vec()).await;

@@ -5,22 +5,33 @@
 use ideapot_kernel::Uuid;
 use ideapot_wire::workbench::MaterialAttachmentWire;
 
+use crate::refusal::Rejection;
+
 /// Why posting an original to the upload route did not return an attachment.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum UploadFailure {
-    /// The server refused the file (413/422) with this plain-text reason.
-    Rejected(String),
+    /// The server refused the file (413/422) with this refusal: the route's
+    /// JSON error envelope, the same body a server function's payload carries.
+    Rejected(Rejection),
     /// The topic is not accessible.
     NotFound,
     /// Network or storage failure; submitting again uploads again.
     Unavailable,
 }
 
-/// Maps a non-success upload response to its form outcome.
+/// Maps a non-success upload response to its form outcome. A refusal of the
+/// file is the route's JSON envelope; a code this build does not know is
+/// still a refusal (its generic sentence), and a body that is no envelope at
+/// all (a proxy's page, say) leaves the upload retryable.
 pub(crate) fn upload_failure(status: u16, body: &str) -> UploadFailure {
     match status {
         404 => UploadFailure::NotFound,
-        413 | 422 if !body.trim().is_empty() => UploadFailure::Rejected(body.trim().to_owned()),
+        413 | 422 => serde_json::from_str::<crate::refusal::ErrorDetails>(body)
+            .ok()
+            .filter(|details| details.get("schema_version").is_some())
+            .map_or(UploadFailure::Unavailable, |details| {
+                UploadFailure::Rejected(Rejection::of_details(&details))
+            }),
         _ => UploadFailure::Unavailable,
     }
 }
@@ -95,6 +106,7 @@ pub(crate) async fn upload_original(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ideapot_wire::MessageCodeWire;
 
     #[test]
     fn a_revision_upload_names_its_material_and_a_registration_names_none() {
@@ -110,18 +122,44 @@ mod tests {
         );
     }
 
+    fn envelope(code: MessageCodeWire) -> String {
+        ideapot_wire::refusal_details(code).to_string()
+    }
+
     #[test]
-    fn upload_rejections_carry_the_server_reason_and_others_stay_retryable() {
+    fn upload_rejections_carry_the_server_code_and_others_stay_retryable() {
+        let too_large = MessageCodeWire::OriginalTooLarge {
+            kind: ideapot_wire::OriginalKindWire::Image,
+        };
         assert_eq!(
-            upload_failure(413, " The image exceeds the input size limit \n"),
-            UploadFailure::Rejected("The image exceeds the input size limit".into())
+            upload_failure(413, &envelope(too_large)),
+            UploadFailure::Rejected(Rejection::of(too_large))
         );
         assert_eq!(
-            upload_failure(422, "The file is not a PDF"),
-            UploadFailure::Rejected("The file is not a PDF".into())
+            upload_failure(422, &envelope(MessageCodeWire::UnsupportedOriginal)),
+            UploadFailure::Rejected(Rejection::of(MessageCodeWire::UnsupportedOriginal))
         );
-        // Without a reason, a refusal is not one the member can act on.
+        // A code this build does not know, or another schema version, is a
+        // refusal with the generic sentence.
+        assert_eq!(
+            upload_failure(422, r#"{"schema_version":1,"code":"SomethingNew"}"#),
+            UploadFailure::Rejected(Rejection::unknown())
+        );
+        assert_eq!(
+            upload_failure(413, r#"{"schema_version":9,"code":"NotFound"}"#),
+            UploadFailure::Rejected(Rejection::unknown())
+        );
+        // No envelope (a bare sentence, a blank body, a proxy's page) is
+        // nothing the member can act on.
+        assert_eq!(
+            upload_failure(413, "The image is too large"),
+            UploadFailure::Unavailable
+        );
         assert_eq!(upload_failure(413, "  "), UploadFailure::Unavailable);
+        assert_eq!(
+            upload_failure(404, &envelope(MessageCodeWire::NotFound)),
+            UploadFailure::NotFound
+        );
         assert_eq!(upload_failure(404, ""), UploadFailure::NotFound);
         assert_eq!(upload_failure(500, "boom"), UploadFailure::Unavailable);
     }

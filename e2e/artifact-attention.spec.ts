@@ -6,7 +6,7 @@ import {
   deliveredChangedReason, draftReviewAction, draftReviewImpact, draftReviewReason, generateKind, generatePrd, handoffExport, handoffPreview,
   goToArea, handoffRead, handoffRecord, handoffRecordPart, itemByKey, kinds, knownKinds, live, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openSettings, prepareButton,
   openTopicAttention, pendingAction, pendingImpact, pendingReason, probe, readyArtifacts, readyHandoff, reloadArtifacts, replay, routes, run, saveSettings, seedTopicAccounts, stateDelivery,
-  topicRefused, updateDraft, useSettings, utcDay, uuid, workbench,
+  topicRefused, updateDraft, useSettings, utcDay, uuid, workbench, expectUnknownTarget,
 } from "./support";
 import type { AttentionLink } from "./support";
 
@@ -363,7 +363,7 @@ test("a withdrawn source leaves the draft without an item and the delivered item
     const body = request.postDataJSON();
     const denied = await replay(consultant, request, body);
     expect(denied.ok).toBe(false);
-    expect(denied.text).toContain("not found");
+    expectUnknownTarget(denied.text);
     expect(await replay(consultant, request, { ...body, topic_id: randomUUID() })).toEqual(denied);
     for (const secret of [labels, pending.reason, changed.reason]) expect(denied.text).not.toContain(secret);
     const global = attentionRead<List>(consultant, null, () => true);

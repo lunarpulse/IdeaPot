@@ -41,6 +41,7 @@ use ideapot_wire::scope_objection::*;
 
 use crate::command::Command;
 use crate::controls::{ChoiceGroup, InputControl, RadioOption, SelectControl};
+use crate::refusal::Rejection;
 
 use crate::execution_records::{
     judgment_value as execution_judgment_value, kind, refuses_progress,
@@ -417,8 +418,8 @@ impl FormSpec for RaiseObjectionSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RaiseField> {
-        server_field_name(message, |name| RaiseField::of_name(name).is_some())
+    fn server_field(refusal: Rejection) -> Option<RaiseField> {
+        server_field_name(refusal, |name| RaiseField::of_name(name).is_some())
             .and_then(RaiseField::of_name)
     }
 }
@@ -554,8 +555,8 @@ impl FormSpec for JudgeObjectionSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<JudgeField> {
-        server_field_name(message, |name| JudgeField::of_name(name).is_some())
+    fn server_field(refusal: Rejection) -> Option<JudgeField> {
+        server_field_name(refusal, |name| JudgeField::of_name(name).is_some())
             .and_then(JudgeField::of_name)
     }
 }
@@ -755,8 +756,8 @@ impl FormSpec for RegisterExecutionSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<RegisterField> {
-        server_field_name(message, |name| RegisterField::of_name(name).is_some())
+    fn server_field(refusal: Rejection) -> Option<RegisterField> {
+        server_field_name(refusal, |name| RegisterField::of_name(name).is_some())
             .and_then(RegisterField::of_name)
     }
 }
@@ -868,8 +869,8 @@ impl FormSpec for ProgressSpec {
     }
 
     /// The note of either form.
-    fn server_field(message: &str) -> Option<ProgressField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<ProgressField> {
+        server_field_name(refusal, |name| {
             name == crate::machine_text::EXECUTION_PROGRESS_NOTE
                 || name == crate::machine_text::EXECUTION_COMPLETION_NOTE
         })
@@ -878,9 +879,9 @@ impl FormSpec for ProgressSpec {
 
     /// The note this draft records: a completion's sentence is never tied to
     /// a progress note, nor the other way round.
-    fn server_field_in(draft: &ProgressDraft, message: &str) -> Option<ProgressField> {
+    fn server_field_in(draft: &ProgressDraft, refusal: Rejection) -> Option<ProgressField> {
         let drawn = note_name(draft.completes);
-        server_field_name(message, |name| name == drawn).map(|_| ProgressField::Note)
+        server_field_name(refusal, |name| name == drawn).map(|_| ProgressField::Note)
     }
 }
 
@@ -1071,8 +1072,8 @@ impl FormSpec for ExecutionJudgmentSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<JudgmentField> {
-        server_field_name(message, |name| JudgmentField::of_name(name).is_some())
+    fn server_field(refusal: Rejection) -> Option<JudgmentField> {
+        server_field_name(refusal, |name| JudgmentField::of_name(name).is_some())
             .and_then(JudgmentField::of_name)
     }
 }
@@ -1160,8 +1161,8 @@ impl FormSpec for NoChangeSpec {
         format!("{base}-reason")
     }
 
-    fn server_field(message: &str) -> Option<NoChangeField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<NoChangeField> {
+        server_field_name(refusal, |name| {
             name == crate::machine_text::RECONSIDERATION_REASON
         })
         .map(|_| NoChangeField::Reason)

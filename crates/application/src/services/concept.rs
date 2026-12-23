@@ -57,7 +57,8 @@ use super::{text_block, LineProblem};
 use crate::{DomainEvent, Uuid, WorkbenchSnapshot};
 use ideapot_domain::concept::{self, concept_stream_id, ConceptState};
 use ideapot_wire::{
-    ConceptSourceChoiceWire, LinkTargetChoiceWire, MeaningEndWire, RelationTypeWire,
+    ConceptSourceChoiceWire, LinkTargetChoiceWire, MeaningEndWire, RefusalFieldWire,
+    RelationTypeWire,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,54 +66,13 @@ const SERVICE: &str = "concept";
 const CREATE: &str = "CreateConcept";
 const ADD: &str = "AddMeaning";
 const CORRECT: &str = "CorrectMeaning";
-const NOT_HUMAN: &str = "Only a person can record concepts and meanings.";
 
-const TERM_MESSAGES: [&str; 3] = [
-    "Enter the term.",
-    "Remove control characters and line breaks from the term.",
-    "Keep the term to 120 characters or fewer.",
-];
-const MEANING_MESSAGES: [&str; 3] = [
-    "Enter the meaning.",
-    "Remove control characters from the meaning.",
-    "Keep the meaning to 4000 characters or fewer.",
-];
-const REASON_MESSAGES: [&str; 3] = [
-    "Enter why the meaning is corrected.",
-    "Remove control characters from the reason.",
-    "Keep the reason to 1000 characters or fewer.",
-];
-const TOO_MANY_SOURCES: &str = "Choose at most 10 sources.";
-const DUPLICATE_SOURCE: &str = "Choose each source only once.";
-const CONDITION_MESSAGES: [&str; 3] = [
-    "Enter the condition.",
-    "Remove control characters from the condition.",
-    "Keep the condition to 4000 characters or fewer.",
-];
-const CHANGE_REASON_MESSAGES: [&str; 3] = [
-    "Enter why this is changed.",
-    "Remove control characters from the reason.",
-    "Keep the reason to 1000 characters or fewer.",
-];
-const SELF_RELATION: &str = "A meaning cannot be related to itself.";
-const DUPLICATE_RELATION: &str =
-    "That relation is already recorded. Correct the existing relation instead.";
-const DUPLICATE_LINK: &str = "That link is already recorded. Correct the existing link instead.";
-const RETRACTED: &str = "A retracted relation or link cannot be changed.";
-/// A relation or link the topic does not hold (or the viewer does not see).
-const NO_RELATION: &str = "That relation or link is not in this topic.";
-const RELATION_NOT_HUMAN: &str = "Only a person can record relations and links.";
 const RECORD_RELATION: &str = "RecordRelation";
 const CORRECT_RELATION: &str = "CorrectRelation";
 const RETRACT_RELATION: &str = "RetractRelation";
 const RECORD_LINK: &str = "RecordLink";
 const CORRECT_LINK: &str = "CorrectLink";
 const RETRACT_LINK: &str = "RetractLink";
-/// A target the topic does not hold.
-const NO_TARGET: &str = "That concept or meaning is not in this topic.";
-/// The one sentence for a deterministic domain refusal of an input the
-/// current topic state cannot record.
-const CANNOT_RECORD: &str = "The concept cannot be recorded from the current topic input.";
 
 /// Creates a concept and its first meaning. `candidate_snapshot` is the
 /// `ConceptsWire::candidate_snapshot` the `sources` were chosen from; it is
@@ -280,17 +240,17 @@ struct StoredReceipt {
 fn optional_block(
     text: &str,
     max: usize,
-    messages: [&str; 3],
+    field: RefusalFieldWire,
 ) -> Result<Option<String>, WorkbenchError> {
     if ideapot_wire::client_text_has_controls(text, true) {
-        return Err(line_problem_error(LineProblem::Control, messages));
+        return Err(line_problem_error(LineProblem::Control, field, max));
     }
     if text.trim().is_empty() {
         return Ok(None);
     }
     text_block(text, max)
         .map(|text| Some(text.to_owned()))
-        .map_err(|found| line_problem_error(found, messages))
+        .map_err(|found| line_problem_error(found, field, max))
 }
 
 /// The topic's concept stream folded in ledger order from the snapshot the

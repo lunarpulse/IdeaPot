@@ -147,7 +147,9 @@ pub(super) async fn client_relay_correction(
         (receipt.question, receipt.statement)
     }
     fn invalid<T>(error: ClientRelayError) -> Result<T, WorkbenchError> {
-        Err(WorkbenchError::Invalid(error.to_string()))
+        Err(WorkbenchError::Invalid(
+            crate::services::refusal::Refuse::code(&error),
+        ))
     }
     /// Every event of one command: the stream it lands on, its causation
     /// (the command key, else the relay event it reacts to) and the AD-7

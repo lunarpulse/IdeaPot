@@ -13,6 +13,8 @@
 //! after the membership and permission checks; and every read names current
 //! members only and carries no identifiers.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -79,22 +81,43 @@ const D: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, B, C, D];
 
-const NOT_HUMAN: &str =
-    "Only a person can object to the participation scope or judge an objection.";
-const ALREADY_RELATED: &str = "You are already a related member of this topic.";
-const ALREADY_OPEN: &str = "You already have an open participation objection on this topic.";
-const NO_SUCH: &str = "There is no such participation objection.";
-const NOT_PARTY: &str =
-    "Only the topic owner, the objector and the related members judge a participation objection.";
-const RESOLVED: &str = "This participation objection is already decided.";
-const SUPERSEDED: &str = "The objector is already a related member; this objection no longer changes the participation scope.";
-const IMPACT_EMPTY: &str = "Describe how the decision affects you.";
-const IMPACT_CONTROL: &str = "Remove control characters from the impact.";
-const IMPACT_LONG: &str = "Keep the impact to 1000 characters or fewer.";
-const REASON_EMPTY: &str = "Explain why you should take part in the decision.";
-const REASON_CONTROL: &str = "Remove control characters from the reason.";
-const REASON_LONG: &str = "Keep the reason to 1000 characters or fewer.";
-const JUDGMENT_EMPTY: &str = "Give a reason for your judgment.";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const ALREADY_RELATED: MessageCodeWire = MessageCodeWire::ScopeAlreadyRelated;
+const ALREADY_OPEN: MessageCodeWire = MessageCodeWire::ScopeObjectionOpen;
+const NO_SUCH: MessageCodeWire = MessageCodeWire::NotFound;
+const NOT_PARTY: MessageCodeWire = MessageCodeWire::ScopeNotParty;
+const RESOLVED: MessageCodeWire = MessageCodeWire::ScopeObjectionDecided;
+const SUPERSEDED: MessageCodeWire = MessageCodeWire::ScopeObjectionSuperseded;
+const IMPACT_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ObjectionImpact,
+};
+const IMPACT_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ObjectionImpact,
+};
+const IMPACT_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ObjectionImpact,
+    limit: 1000,
+};
+const REASON_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ObjectionParticipationReason,
+};
+const REASON_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ObjectionParticipationReason,
+};
+const REASON_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ObjectionParticipationReason,
+    limit: 1000,
+};
+const JUDGE_REASON_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ObjectionJudgeReason,
+};
+const JUDGE_REASON_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ObjectionJudgeReason,
+    limit: 1000,
+};
+const JUDGMENT_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ObjectionJudgeReason,
+};
 const FORMER: &str = "a former member";
 
 const IMPACT: &str = "My team runs the pilot rollout";
@@ -117,8 +140,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {
@@ -1218,8 +1241,8 @@ async fn people_only_and_invalid_input_make_no_port_call() {
     for (reason, message) in [
         ("", JUDGMENT_EMPTY),
         ("   ", JUDGMENT_EMPTY),
-        ("bad\u{0}", REASON_CONTROL),
-        (long.as_str(), REASON_LONG),
+        ("bad\u{0}", JUDGE_REASON_CONTROL),
+        (long.as_str(), JUDGE_REASON_LONG),
     ] {
         let request = f.judge_request(1, Accept, reason).await;
         assert_eq!(

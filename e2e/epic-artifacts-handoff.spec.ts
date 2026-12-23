@@ -14,7 +14,7 @@ import {
   prepareButton, previewedHandoff, probe, qaArticle, reconsiderationPanel, recordAnchor, recordClientReview, recordLink, recordRelation, recordResultRelay, register, relationsNote, relationsNoteLine, relationsPanel,
   reloadArtifacts, reloadConcepts, replay, reviewLine, reviewStatus, run, seedPremiseClaims, seedTopicAccounts, selectBox, setupDecisionTopic, shownTopicVersion, stateDecision, stateDelivery,
   targetCandidate, topicLine, topicVersion, understanding, utcDay, uuid, withoutConceptsReadTime, withoutParagraphs, workbench, workspaceNav,
-  dissentPart, notConfirmed, prepareName as linkName, reachedResult,
+  dissentPart, notConfirmed, prepareName as linkName, reachedResult, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { AttentionLink, PremiseClaims, ProbeEvent } from "./support";
 
@@ -967,7 +967,7 @@ test("an Only-me source and a private AI session reach no other member through d
       const hidden = await replay(ow, ownerSent.http, { request: { ...ownerSent.request, items: [...ownerSent.request.items, named(1)] } });
       const absent = await replay(ow, ownerSent.http, { request: { ...ownerSent.request, items: [...ownerSent.request.items, named(9)] } });
       expect(hidden.ok).toBe(false);
-      expect(hidden.text).toContain(selectionChanged);
+      expect(refusalCode(hidden.text)).toEqual("HandoffSelectionChanged");
       expect(hidden).toEqual(absent);
       for (const secret of secrets) expect(hidden.text).not.toContain(secret);
       expect(hidden.text).not.toContain(`Pilot ${tag}`);
@@ -1015,7 +1015,7 @@ test("an Only-me source and a private AI session reach no other member through d
       await expect(handoffPanel(rw).locator("#handoff-item-concept-2-note")).toHaveText("Source unavailable", live);
       const refused = await handoffExport<PreviewRequest>(rw);
       expect(refused.response.ok()).toBe(false);
-      expect(refused.text).toContain(notAllIncluded);
+      expect(refusalCode(refused.text)).toEqual("HandoffNotAllIncluded");
       await expect(exportStatus(rw)).toHaveText(formRejected(notAllIncluded));
       await expect(handoffPanel(rw).locator("section#handoff-export-result")).toHaveCount(0);
       // Positive fence: the withdrawal reached the other member's stream; no export or delivery notification came with it.
@@ -1048,7 +1048,7 @@ test("an Only-me source and a private AI session reach no other member through d
       const preview = await replay(cw, bytes.consultantHttp, { request: bytes.consultantRequest });
       const unknown = await replay(cw, bytes.consultantHttp, { request: { ...bytes.consultantRequest, topic_id: randomUUID() } });
       expect(preview.ok).toBe(false);
-      expect(preview.text).toContain("not found");
+      expectUnknownTarget(preview.text);
       expect(preview).toEqual(unknown);
       // Positive control: the very same request is a valid preview for a member who stays.
       const stays = await replay(ow, bytes.consultantHttp, { request: bytes.consultantRequest });

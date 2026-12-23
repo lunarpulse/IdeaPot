@@ -4,9 +4,7 @@ use super::impact::{DecisionReach, Reach};
 use super::sources::{check_choices, resolve, Candidates, Resolved};
 use super::{
     fold_concepts, AddMeaningRequest, ConceptReceipt, CorrectMeaningRequest, CreateConceptRequest,
-    StoredReceipt, ADD, CANNOT_RECORD, CORRECT, CREATE, DUPLICATE_LINK, DUPLICATE_RELATION,
-    MEANING_MESSAGES, NOT_HUMAN, NO_RELATION, NO_TARGET, REASON_MESSAGES, RETRACTED, SELF_RELATION,
-    SERVICE, TERM_MESSAGES,
+    StoredReceipt, ADD, CORRECT, CREATE, SERVICE,
 };
 use crate::services::client_relay::fold_client_relay;
 use crate::services::context_change::{caused_advance, ContextAdvance};
@@ -29,8 +27,8 @@ use ideapot_domain::concept::{
 };
 use ideapot_kernel::hashchain::EventHeader;
 use ideapot_wire::{
-    ConceptSourceChoiceWire, CONCEPT_MEANING_MAX_CHARS, CONCEPT_REASON_MAX_CHARS,
-    CONCEPT_TERM_MAX_CHARS,
+    ConceptSourceChoiceWire, MessageCodeWire, RefusalFieldWire, CONCEPT_MEANING_MAX_CHARS,
+    CONCEPT_REASON_MAX_CHARS, CONCEPT_TERM_MAX_CHARS,
 };
 use std::collections::BTreeMap;
 
@@ -42,19 +40,21 @@ pub(super) fn concept_error(error: ConceptError) -> WorkbenchError {
     match error {
         ConceptError::NotMember => WorkbenchError::NotFound,
         ConceptError::NoSuchConcept | ConceptError::NoSuchMeaning => {
-            WorkbenchError::Invalid(NO_TARGET.into())
+            WorkbenchError::Invalid(MessageCodeWire::ConceptNotInTopic)
         }
         ConceptError::StaleVersion => WorkbenchError::Conflict,
-        ConceptError::SelfRelation => WorkbenchError::Invalid(SELF_RELATION.into()),
-        ConceptError::DuplicateRelation => WorkbenchError::Invalid(DUPLICATE_RELATION.into()),
-        ConceptError::DuplicateLink => WorkbenchError::Invalid(DUPLICATE_LINK.into()),
-        ConceptError::Retracted => WorkbenchError::Invalid(RETRACTED.into()),
+        ConceptError::SelfRelation => WorkbenchError::Invalid(MessageCodeWire::MeaningSelfRelation),
+        ConceptError::DuplicateRelation => WorkbenchError::Invalid(MessageCodeWire::RelationExists),
+        ConceptError::DuplicateLink => WorkbenchError::Invalid(MessageCodeWire::LinkExists),
+        ConceptError::Retracted => WorkbenchError::Invalid(MessageCodeWire::RecordRetracted),
         ConceptError::NoSuchRelation | ConceptError::NoSuchLink => {
-            WorkbenchError::Invalid(NO_RELATION.into())
+            WorkbenchError::Invalid(MessageCodeWire::RelationNotInTopic)
         }
         ConceptError::InvalidSources
         | ConceptError::OutOfOrder
-        | ConceptError::InvalidReference => WorkbenchError::Invalid(CANNOT_RECORD.into()),
+        | ConceptError::InvalidReference => {
+            WorkbenchError::Invalid(MessageCodeWire::ConceptCannotBeRecorded)
+        }
     }
 }
 
@@ -375,10 +375,19 @@ async fn create_inner(
     principal: &Principal,
     request: CreateConceptRequest,
 ) -> Result<(ConceptReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let term = raw_line(&request.term, CONCEPT_TERM_MAX_CHARS, TERM_MESSAGES).map(str::to_owned)?;
-    let text =
-        raw_block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES).map(str::to_owned)?;
+    let principal_id = person(principal)?;
+    let term = raw_line(
+        &request.term,
+        CONCEPT_TERM_MAX_CHARS,
+        RefusalFieldWire::Term,
+    )
+    .map(str::to_owned)?;
+    let text = raw_block(
+        &request.text,
+        CONCEPT_MEANING_MAX_CHARS,
+        RefusalFieldWire::Meaning,
+    )
+    .map(str::to_owned)?;
     check_choices(&request.sources)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, CREATE, topic_id, request.command_id);
@@ -456,9 +465,13 @@ async fn add_inner(
     principal: &Principal,
     request: AddMeaningRequest,
 ) -> Result<(ConceptReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let text =
-        raw_block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES).map(str::to_owned)?;
+    let principal_id = person(principal)?;
+    let text = raw_block(
+        &request.text,
+        CONCEPT_MEANING_MAX_CHARS,
+        RefusalFieldWire::Meaning,
+    )
+    .map(str::to_owned)?;
     check_choices(&request.sources)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, ADD, topic_id, request.command_id);
@@ -542,11 +555,19 @@ async fn correct_inner(
     principal: &Principal,
     request: CorrectMeaningRequest,
 ) -> Result<(ConceptReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let text =
-        raw_block(&request.text, CONCEPT_MEANING_MAX_CHARS, MEANING_MESSAGES).map(str::to_owned)?;
-    let reason =
-        raw_block(&request.reason, CONCEPT_REASON_MAX_CHARS, REASON_MESSAGES).map(str::to_owned)?;
+    let principal_id = person(principal)?;
+    let text = raw_block(
+        &request.text,
+        CONCEPT_MEANING_MAX_CHARS,
+        RefusalFieldWire::Meaning,
+    )
+    .map(str::to_owned)?;
+    let reason = raw_block(
+        &request.reason,
+        CONCEPT_REASON_MAX_CHARS,
+        RefusalFieldWire::CorrectionReason,
+    )
+    .map(str::to_owned)?;
     check_choices(&request.sources)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, CORRECT, topic_id, request.command_id);
@@ -628,13 +649,13 @@ mod tests {
         ] {
             assert_eq!(
                 concept_error(error),
-                WorkbenchError::Invalid(CANNOT_RECORD.into())
+                WorkbenchError::Invalid(MessageCodeWire::ConceptCannotBeRecorded)
             );
         }
         for error in [ConceptError::NoSuchConcept, ConceptError::NoSuchMeaning] {
             assert_eq!(
                 concept_error(error),
-                WorkbenchError::Invalid(NO_TARGET.into())
+                WorkbenchError::Invalid(MessageCodeWire::ConceptNotInTopic)
             );
         }
         assert_eq!(

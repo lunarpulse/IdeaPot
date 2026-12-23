@@ -9,7 +9,7 @@ use crate::{
     SharingDefaultSet, SharingScope, TopicAccessSnapshot, TopicSnapshotGuard, Uuid,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
-use ideapot_wire::SharingPolicyWire;
+use ideapot_wire::{MessageCodeWire, SharingPolicyWire};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +19,8 @@ pub enum SharingPolicyError {
     Denied,
     Conflict,
     Storage,
-    Invalid(String),
+    /// A definite refusal of the request, as the closed code the screen words.
+    Invalid(MessageCodeWire),
 }
 
 impl core::fmt::Display for SharingPolicyError {
@@ -30,7 +31,7 @@ impl core::fmt::Display for SharingPolicyError {
             Self::Denied => f.write_str("request denied"),
             Self::Conflict => f.write_str("command conflicts with prior state"),
             Self::Storage => f.write_str("storage unavailable"),
-            Self::Invalid(reason) => f.write_str(reason),
+            Self::Invalid(code) => f.write_str(&ideapot_wire::refusal_token(*code)),
         }
     }
 }
@@ -68,9 +69,7 @@ pub async fn designate_sharing_admin(
 ) -> Result<(), SharingPolicyError> {
     let actor = human_id(principal)?;
     if account.is_nil() {
-        return Err(SharingPolicyError::Invalid(
-            "a Human account is required".into(),
-        ));
+        return Err(SharingPolicyError::Invalid(MessageCodeWire::PersonRequired));
     }
     let key = command_key(actor, "DesignateSharingAdmin", command_id);
     let digest = request_digest(&(account, designated))?;
@@ -155,9 +154,7 @@ pub async fn set_sharing_default(
     // check belongs after receipt lookup so lost successful responses replay.
     let topic_id = match (scope, context_topic) {
         (SharingScope::Topic { topic_id }, Some(context)) if topic_id != context => {
-            return Err(SharingPolicyError::Invalid(
-                "topic context does not match scope".into(),
-            ));
+            return Err(SharingPolicyError::Invalid(MessageCodeWire::InvalidRequest));
         }
         (SharingScope::Topic { topic_id }, _) => Some(topic_id),
         (SharingScope::Workspace, context) => context,

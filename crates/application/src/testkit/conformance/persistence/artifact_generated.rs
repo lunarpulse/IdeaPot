@@ -23,6 +23,7 @@ use crate::{
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::artifact::{ArtifactStatusWire, ArtifactsWire, DraftStandingWire};
+use ideapot_wire::MessageCodeWire;
 
 pub(super) const TOPIC: Uuid = Uuid::from_u128(0x7A000);
 const OTHER_TOPIC: Uuid = Uuid::from_u128(0x7A001);
@@ -614,9 +615,7 @@ pub(super) async fn artifact_generated(
     bad.kind = "design".into();
     assert_eq!(
         commands.generate(None, member, bad).await,
-        Err(WorkbenchError::Invalid(
-            "Choose PRD, UX, Architecture, Epic or Story.".into()
-        ))
+        Err(WorkbenchError::Invalid(MessageCodeWire::UnknownDraftKind))
     );
     let mut missing = request.clone();
     missing.topic_id = Uuid::from_u128(0x7A0FE);

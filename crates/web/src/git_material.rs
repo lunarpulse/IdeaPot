@@ -12,10 +12,12 @@ use crate::controls::{
 use crate::form::{Issue, Issues};
 use crate::i18n::{use_text, Msg};
 use crate::online_material::OnlineMaterial;
+use crate::refusal::Rejection;
 use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::connector::*;
+use ideapot_wire::MessageCodeWire;
 
 impl Command for GitDocumentRegisterWire {
     fn command_id(&self) -> Uuid {
@@ -33,12 +35,11 @@ impl Command for GitDocumentRegisterWire {
 pub async fn git_sources(topic_id: String) -> Result<GitSourcesWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
-    let topic = Uuid::parse_str(&topic_id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     ideapot_application::git_sources(&crate::online_material::ports()?, &principal, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// Reads and shows what registering would store; writes nothing.
@@ -48,14 +49,14 @@ pub async fn preview_git_document(
 ) -> Result<GitDocumentPreviewWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::preview_git_document(
         &crate::online_material::ports()?,
         &principal,
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 #[server]
@@ -64,14 +65,14 @@ pub async fn register_git_document(
 ) -> Result<OnlineMaterialReceiptWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::register_git_document(
         &crate::online_material::ports()?,
         &principal,
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 // ── The Git branch of the registration form ───────────────────────────────
@@ -153,23 +154,23 @@ pub(crate) fn tracking_msg(kind: GitRefKindWire, reference: &str) -> Msg {
 
 /// The sentence of a path the browser can judge without the operator's
 /// configuration.
-fn path_message(problem: &str) -> Msg {
+fn path_message(problem: MessageCodeWire) -> Msg {
     match problem {
-        GIT_PATH_EMPTY => Msg::GitPathEmpty,
-        GIT_PATH_CONTROL => Msg::GitPathControl,
-        GIT_PATH_TOO_LONG => Msg::GitPathTooLong,
-        other => Msg::ServerSentence(other.to_owned()),
+        MessageCodeWire::Required { .. } => Msg::GitPathEmpty,
+        MessageCodeWire::ControlCharacters { .. } => Msg::GitPathControl,
+        MessageCodeWire::TooLong { .. } => Msg::GitPathTooLong,
+        other => Msg::Refused(Rejection::of(other)),
     }
 }
 
 /// The sentence of a reference the browser can judge.
-fn reference_message(problem: &str) -> Msg {
+fn reference_message(problem: MessageCodeWire) -> Msg {
     match problem {
-        GIT_REF_EMPTY => Msg::GitRefEmpty,
-        GIT_REF_CONTROL => Msg::GitRefControl,
-        GIT_REF_NAME_INVALID => Msg::GitRefNameInvalid,
-        GIT_REF_COMMIT_INVALID => Msg::GitRefCommitInvalid,
-        other => Msg::ServerSentence(other.to_owned()),
+        MessageCodeWire::Required { .. } => Msg::GitRefEmpty,
+        MessageCodeWire::ControlCharacters { .. } => Msg::GitRefControl,
+        MessageCodeWire::GitRefNameInvalid => Msg::GitRefNameInvalid,
+        MessageCodeWire::GitRefCommitInvalid => Msg::GitRefCommitInvalid,
+        other => Msg::Refused(Rejection::of(other)),
     }
 }
 
@@ -457,8 +458,8 @@ pub(crate) fn finish_git_preview(
         Err(error) => {
             draft.preview = None;
             draft.preview_problem = Some(match failure(&error) {
-                Failure::Rejected(text) => Msg::ServerSentence(text),
-                Failure::Conflict => Msg::ServerSentence(crate::machine_text::CONFLICT.into()),
+                Failure::Rejected(refusal) => Msg::Refused(refusal),
+                Failure::Conflict => Msg::Refused(Rejection::of(MessageCodeWire::ContextChanged)),
                 Failure::Unknown => Msg::OnlinePreviewUnknown,
             });
         }
@@ -827,6 +828,21 @@ pub(crate) fn record_lines(t: crate::i18n::Text, git: &GitMaterialWire, newer: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catalog's English of the browser's own pre-checks.
+    const GIT_CHOOSE_SOURCE: &str = "Choose a Git source.";
+    const GIT_CHOOSE_REPOSITORY: &str = "Choose a repository.";
+    const GIT_PATH_EMPTY: &str = "Enter the path of the document.";
+    const GIT_PATH_CONTROL: &str = "Remove control characters from the path.";
+    const GIT_PATH_TOO_LONG: &str = "The path is too long (1024 characters at most).";
+    const GIT_CHOOSE_REF_KIND: &str = "Choose a branch, tag or commit.";
+    const GIT_REF_EMPTY: &str = "Enter a branch, tag or commit.";
+    const GIT_REF_CONTROL: &str = "Remove control characters from the reference.";
+    const GIT_REF_NAME_INVALID: &str = "Enter a valid branch or tag name.";
+    const GIT_REF_COMMIT_INVALID: &str =
+        "Enter the full commit SHA (40 or 64 hexadecimal characters).";
+    const GIT_REFRESH_FIXED_REF: &str =
+        "This document is pinned to a fixed revision and is not tracked.";
     use crate::command::Retry;
     use ideapot_wire::UiLocale;
 
@@ -889,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn the_browsers_sentences_are_the_servers() {
+    fn the_browsers_sentences_are_the_catalogs() {
         for (msg, wire) in [
             (Msg::GitChooseSource, GIT_CHOOSE_SOURCE),
             (Msg::GitChooseRepository, GIT_CHOOSE_REPOSITORY),
@@ -906,20 +922,34 @@ mod tests {
             assert_eq!(sentence(msg), wire);
         }
         // Every problem the wire can name has its catalog sentence.
-        for problem in [GIT_PATH_EMPTY, GIT_PATH_CONTROL, GIT_PATH_TOO_LONG] {
-            assert!(!matches!(path_message(problem), Msg::ServerSentence(_)));
+        for problem in [
+            git_path_problem(""),
+            git_path_problem("a\n"),
+            git_path_problem(&"a".repeat(GIT_MAX_PATH_CHARS + 1)),
+        ] {
+            let problem = problem.expect("a problem");
+            assert!(
+                !matches!(path_message(problem), Msg::Refused(_)),
+                "{problem:?}"
+            );
         }
         for problem in [
-            GIT_REF_EMPTY,
-            GIT_REF_CONTROL,
-            GIT_REF_NAME_INVALID,
-            GIT_REF_COMMIT_INVALID,
+            git_reference_problem(GitRefKindWire::Branch, ""),
+            git_reference_problem(GitRefKindWire::Branch, "a\nb"),
+            git_reference_problem(GitRefKindWire::Branch, "a..b"),
+            git_reference_problem(GitRefKindWire::Commit, "0123abc"),
         ] {
-            assert!(!matches!(
-                reference_message(problem),
-                Msg::ServerSentence(_)
-            ));
+            let problem = problem.expect("a problem");
+            assert!(
+                !matches!(reference_message(problem), Msg::Refused(_)),
+                "{problem:?}"
+            );
         }
+        // Any other code is worded from the catalog by its code.
+        assert_eq!(
+            path_message(MessageCodeWire::GitNotAllowed),
+            Msg::Refused(Rejection::of(MessageCodeWire::GitNotAllowed))
+        );
     }
 
     #[test]
@@ -1081,11 +1111,11 @@ mod tests {
         let GitPreviewStart::Go { target, attempt } = begin_git_preview(&mut draft) else {
             panic!("a preview starts");
         };
-        let refused = ServerFnError::new(GIT_NOT_ALLOWED);
+        let refused = crate::test_support::coded(MessageCodeWire::GitNotAllowed);
         finish_git_preview(&mut draft, attempt, target, Err(refused));
         assert_eq!(
             draft.preview_problem,
-            Some(Msg::ServerSentence(GIT_NOT_ALLOWED.into()))
+            Some(Msg::Refused(Rejection::of(MessageCodeWire::GitNotAllowed)))
         );
         assert!(draft.preview.is_none());
         // A request that never got an answer is the one unknown line.
@@ -1139,12 +1169,12 @@ mod tests {
         assert_eq!(retry.recover(), Some(first.clone()));
         // A refusal that recorded nothing keeps the identity for the same
         // request and a changed title is a new command.
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&Failure::Rejected(Rejection::of(MessageCodeWire::Denied)));
         let same = retry
             .submit(0, |_| draft.register_candidate(TOPIC).unwrap())
             .unwrap();
         assert_eq!(same.command_id, first.command_id);
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&Failure::Rejected(Rejection::of(MessageCodeWire::Denied)));
         let mut retitled = ready();
         retitled.apply(GitEdit::Title("Another".into()));
         let changed = retry
@@ -1167,7 +1197,7 @@ mod tests {
         let found = draft.register_candidate(TOPIC).unwrap_err();
         assert_eq!(
             sentence(found.message_of(GitField::Title).cloned().unwrap()),
-            ONLINE_TITLE_EMPTY
+            "Enter a material title."
         );
         draft.apply(GitEdit::Title("a".repeat(ONLINE_TITLE_MAX_CHARS + 1)));
         assert_eq!(
@@ -1179,7 +1209,7 @@ mod tests {
                     .cloned()
                     .unwrap()
             ),
-            ONLINE_TITLE_TOO_LONG
+            "The material title is too long (200 characters at most)."
         );
         let mut empty = GitDraft::default();
         empty.apply(GitEdit::Title("Guide".into()));

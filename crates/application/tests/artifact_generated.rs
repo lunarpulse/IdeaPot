@@ -8,6 +8,9 @@
 //! conflict; every member reads the same drafts with standing and lineage;
 //! protected inputs (Only me, partially shared) never leave a trace.
 
+use ideapot_wire::DraftKindWire;
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -66,11 +69,17 @@ const MEMBERS: [u128; 4] = [OWNER, A, B, C];
 
 /// 2023-11-14T22:13:20Z.
 const NOW_MS: i64 = 1_700_000_000_000;
-const NO_OFFICIAL: &str = "Official content is required before generating a PRD draft.";
-const NOT_PERSON: &str = "Only a person can generate an artifact draft.";
-const KIND_EMPTY: &str = "Choose the kind of artifact to generate.";
-const KIND_CONTROL: &str = "Remove control characters from the artifact kind.";
-const KIND_UNSUPPORTED: &str = "Choose PRD, UX, Architecture, Epic or Story.";
+const NO_OFFICIAL: MessageCodeWire = MessageCodeWire::DraftNeedsOfficial {
+    kind: DraftKindWire::Prd,
+};
+const NOT_PERSON: MessageCodeWire = MessageCodeWire::PersonRequired;
+const KIND_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::DraftKind,
+};
+const KIND_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::DraftKind,
+};
+const KIND_UNSUPPORTED: MessageCodeWire = MessageCodeWire::UnknownDraftKind;
 
 const WORDING: &str = "Adopt a written-decision pilot";
 const CONDITIONS: &str = "Only reversible steps";
@@ -101,8 +110,8 @@ fn human(n: u128) -> Principal {
     principal(n, ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {
@@ -2463,13 +2472,13 @@ async fn invariants_and_citations_beyond_their_limits_are_exact_omissions_within
 
 // ---- Entry 3: partial update and the official-artifact mark ----
 
-const NOTHING_TO_UPDATE: &str =
-    "The PRD draft already reflects the current topic input; there is nothing to update.";
-const SOURCE_UNAVAILABLE: &str = "Source unavailable; draft cannot be displayed.";
-const REVIEW_NEEDED: &str =
-    "Review needed: update the draft before marking it as an official artifact.";
-const NOT_RELATED: &str = "Only related members can mark an artifact version as official.";
-const ALREADY_MARKED: &str = "This artifact version is already marked as an official artifact.";
+const NOTHING_TO_UPDATE: MessageCodeWire = MessageCodeWire::DraftUpToDate {
+    kind: DraftKindWire::Prd,
+};
+const SOURCE_UNAVAILABLE: MessageCodeWire = MessageCodeWire::DraftSourceUnavailable;
+const REVIEW_NEEDED: MessageCodeWire = MessageCodeWire::ReviewNeededBeforeMark;
+const NOT_RELATED: MessageCodeWire = MessageCodeWire::ArtifactNotRelated;
+const ALREADY_MARKED: MessageCodeWire = MessageCodeWire::ArtifactAlreadyMarked;
 
 impl Fixture {
     /// The generated stream folded by the domain, as a replay would.
@@ -2860,14 +2869,14 @@ async fn an_input_no_part_consumes_is_no_update_and_a_stale_view_conflicts() {
     ahead.base_version += 1;
     assert_eq!(
         f.update(A, ahead).await,
-        Err(invalid("No such artifact version."))
+        Err(invalid(MessageCodeWire::ArtifactVersionMissing))
     );
     let mut base_ahead = request.clone();
     base_ahead.command_id = f.command();
     base_ahead.base_version = 7;
     assert_eq!(
         f.update(A, base_ahead).await,
-        Err(invalid("No such artifact version."))
+        Err(invalid(MessageCodeWire::ArtifactVersionMissing))
     );
     // After an update the earlier view is stale, and the old base conflicts.
     f.update(A, request.clone()).await.expect("update");
@@ -3063,7 +3072,7 @@ async fn a_replay_follows_the_current_permission_and_a_different_request_conflic
     let request = f.update_request().await;
     assert_eq!(
         update_artifact(&ports, &principal(A, ActorKind::Agent), request).await,
-        Err(invalid("Only a person can update an artifact draft."))
+        Err(invalid(MessageCodeWire::PersonRequired))
     );
     assert_eq!(recording.calls(), 0);
 }
@@ -3231,7 +3240,7 @@ async fn only_a_current_related_member_marks_the_newest_unchanged_version() {
     missing.version = 9;
     assert_eq!(
         f.mark(A, missing).await,
-        Err(invalid("No such artifact version."))
+        Err(invalid(MessageCodeWire::ArtifactVersionMissing))
     );
     assert_eq!(f.store.event_count(), events, "refusals write nothing");
 
@@ -3580,7 +3589,9 @@ async fn commit_raw_draft(
         .expect("the raw draft commits");
 }
 
-const BAD_BOUNDARIES: &str = "The stored PRD draft text no longer has the template's section boundaries; generate a new PRD draft instead.";
+const BAD_BOUNDARIES: MessageCodeWire = MessageCodeWire::DraftBoundariesLost {
+    kind: DraftKindWire::Prd,
+};
 
 #[tokio::test]
 async fn a_stored_text_without_the_template_boundaries_is_refused_by_update_and_mark_with_no_write()
@@ -3632,12 +3643,18 @@ async fn a_draft_without_the_impact_lineage_has_an_undetermined_scope_and_is_nev
     let pending = newest.pending.as_ref().expect("the scope is unknown");
     assert!(pending.undetermined && pending.parts.is_empty());
     let events = f.store.event_count();
-    assert!(
-        matches!(f.update_as(A).await, Err(WorkbenchError::Invalid(text)) if text.starts_with("Affected part: undetermined"))
-    );
-    assert!(
-        matches!(f.mark_as(A).await, Err(WorkbenchError::Invalid(text)) if text.starts_with("Affected part: undetermined"))
-    );
+    assert!(matches!(
+        f.update_as(A).await,
+        Err(WorkbenchError::Invalid(
+            MessageCodeWire::AffectedPartUndetermined
+        ))
+    ));
+    assert!(matches!(
+        f.mark_as(A).await,
+        Err(WorkbenchError::Invalid(
+            MessageCodeWire::AffectedPartUndetermined
+        ))
+    ));
     // A new invariant the old draft never recorded cannot be ruled out either.
     f.propose_invariant(INVARIANT_ONE).await;
     let events_after = f.store.event_count();
@@ -4121,7 +4138,7 @@ async fn an_update_acts_on_its_own_kind_and_leaves_the_other_kinds_alone() {
     missing.base_version = 2;
     assert_eq!(
         f.update(A, missing).await,
-        Err(invalid("No such artifact version."))
+        Err(invalid(MessageCodeWire::ArtifactVersionMissing))
     );
     assert_eq!(
         f.update_kind(A, "UX").await,
@@ -4133,8 +4150,9 @@ async fn an_update_acts_on_its_own_kind_and_leaves_the_other_kinds_alone() {
     }
 }
 
-const NOTHING_TO_UPDATE_UX: &str =
-    "The UX draft already reflects the current topic input; there is nothing to update.";
+const NOTHING_TO_UPDATE_UX: MessageCodeWire = MessageCodeWire::DraftUpToDate {
+    kind: DraftKindWire::Ux,
+};
 
 /// Splits a stored draft of the kind `label` into its five parts.
 fn section_texts_of(label: &str, body: &str) -> Vec<String> {
@@ -4171,7 +4189,9 @@ async fn an_official_mark_is_per_kind_and_the_same_number_of_two_kinds_is_two_dr
     none.kind = "story".into();
     assert_eq!(
         f.mark(A, none).await,
-        Err(invalid("There is no Story draft yet."))
+        Err(invalid(MessageCodeWire::NoDraftYet {
+            kind: DraftKindWire::Story
+        }))
     );
     assert_eq!(f.store.event_count(), events);
     // Marking UX v2 marks that draft only.
@@ -4393,13 +4413,17 @@ async fn the_kind_of_an_update_or_a_mark_is_checked_before_any_port_call_and_bin
     story.base_version = 1;
     assert_eq!(
         f.update(A, story).await,
-        Err(invalid("There is no Story draft yet."))
+        Err(invalid(MessageCodeWire::NoDraftYet {
+            kind: DraftKindWire::Story
+        }))
     );
     let mut epic = f.mark_request_of("PRD").await;
     epic.kind = "epic".into();
     assert_eq!(
         f.mark(A, epic).await,
-        Err(invalid("There is no Epic draft yet."))
+        Err(invalid(MessageCodeWire::NoDraftYet {
+            kind: DraftKindWire::Epic
+        }))
     );
     assert_eq!(f.store.event_count(), events + 1);
 }

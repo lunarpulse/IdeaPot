@@ -9,7 +9,7 @@ import {
   generatePrd, handoffExport, handoffNotificationMinimum, handoffPanel, handoffRead, handoffRecord as record, handoffRecordPart as recordPart, handoffRecords, handoffResult, holdHandoffNotificationRead, isHandoffDeliveryMinimum, live, loseNextResponse, noLeaks,
   notSubmitted, officializedWithPremise, openArtifacts, openConcepts, openHandoff, openMembersFixture, previewedHandoff, probe, readAgainButton, reconnect, recordedLine, recordLink,
   recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedMembersTopic, signInMembers, submitForm, targetCandidate, topicRevoked, utcDay,
-  utcMidnight, workbench, notCurrent, notRecorded, reachedResult,
+  utcMidnight, workbench, notCurrent, notRecorded, reachedResult, refusalCode, expectUnknownTarget,
 } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -411,7 +411,7 @@ test("an export is refused without a record when an item is unconfirmed, when an
     const changed = await handoffExport<ExportRequest>(owner);
     expect(changed.payload.request).toEqual({ ...before.request, command_id: commandId, bundle_sha256: before.value.bundle_sha256 });
     expect(changed.response.ok()).toBe(false);
-    expect(changed.text).toContain(bundleChanged);
+    expect(refusalCode(changed.text)).toEqual("HandoffBundleChanged");
     // The execution area's status line says why; nothing is unknown.
     await expect(exportStatus(owner)).toHaveText(formRejected(bundleChanged));
     await expect(exportStatus(owner)).toHaveAttribute("role", "alert");
@@ -432,7 +432,7 @@ test("an export is refused without a record when an item is unconfirmed, when an
     const excluded = await handoffExport<ExportRequest>(owner);
     expect(excluded.payload.request).toEqual({ ...current.request, command_id: commandId, bundle_sha256: current.value.bundle_sha256 });
     expect(excluded.response.ok()).toBe(false);
-    expect(excluded.text).toContain(notAllIncluded);
+    expect(refusalCode(excluded.text)).toEqual("HandoffNotAllIncluded");
     await expect(exportStatus(owner)).toHaveText(formRejected(notAllIncluded));
     await expect(exportResult(owner)).toHaveCount(0);
     await expect(handoffRecords(owner).locator("p#handoff-records-empty")).toHaveText(noExports);
@@ -556,7 +556,7 @@ test("a member removed while their export's outcome is unknown gets the frame's 
     const answer = await handoffExport<ExportRequest>(observer);
     expect(answer.request.postData()).toBe(dropped.body);
     expect(answer.response.ok()).toBe(false);
-    expect(answer.text).toContain("not found");
+    expectUnknownTarget(answer.text);
     for (const secret of [target, purpose, sha, term]) expect(answer.text).not.toContain(secret);
     // Everything kept goes: only the frame's refusal stays, and its title and navigation name no topic.
     await expect(topicRevoked(observer)).toBeVisible(cliLive);
@@ -585,7 +585,7 @@ test("a member removed while their export's outcome is unknown gets the frame's 
       await noLeaks(page, [target, purpose, sha, term]);
       const read = await replay(page, candidatesRequest, candidatesRequest.postDataJSON());
       expect(read.ok).toBe(false);
-      expect(read.text).toContain("not found");
+      expectUnknownTarget(read.text);
       for (const secret of [target, purpose, sha, term]) expect(read.text).not.toContain(secret);
     }
 
@@ -687,7 +687,7 @@ test("the member's own delivery notification never marks the preview stale, a de
       pressDelivery(observer, 1, today, true),
     ]);
     expect(raced.ok()).toBe(false);
-    expect(await raced.text()).toContain(alreadyDelivered);
+    expect(refusalCode(await raced.text())).toEqual("AlreadyDelivered");
     await expect(record(observer, 1).getByRole("alert").filter({ hasText: new RegExp(escape(alreadyDelivered)) })).toBeVisible();
     await expect(recordPart(observer, 1, "status")).toHaveText(deliveredLine(today, OWNER, 1));
     await expect(handoffPanel(observer).getByText(formUnknown, { exact: true })).toHaveCount(0);

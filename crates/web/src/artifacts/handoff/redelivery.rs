@@ -10,6 +10,7 @@ use super::compare::can_redeliver;
 use crate::handoff_forms::{item_key, Pick, Picks};
 use crate::i18n::{Msg, Text};
 use ideapot_wire::delivery::*;
+use ideapot_wire::MessageCodeWire;
 
 pub(crate) fn redelivery_notice(previous: u64) -> Msg {
     Msg::RedeliveryNotice { previous }
@@ -108,50 +109,14 @@ pub(crate) fn prepare(
     })
 }
 
-/// The number between `prefix` and `suffix` when `message` is exactly
-/// `prefix{n}suffix`.
-fn between(message: &str, prefix: &str, suffix: &str) -> Option<u64> {
-    let digits = message.strip_prefix(prefix)?.strip_suffix(suffix)?;
-    (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| digits.parse().ok())
-        .flatten()
-}
-
-/// A refusal of the server that names an export number, when it is exactly
-/// one of the four wordings of a re-delivery (never any other text).
-pub(crate) fn redelivery_message(message: &str) -> Option<String> {
-    let [before, after] = HANDOFF_REDELIVERY_NOT_DELIVERED;
-    let known = between(message, before, after).is_some()
-        || {
-            let [before, after] = HANDOFF_REDELIVERY_TARGET_DIFFERS;
-            between(message, before, after).is_some()
-        }
-        || is_branch_refusal(message)
-        || redelivered_as(message);
-    known.then(|| message.to_owned())
-}
-
-/// `Export {n} was already re-delivered as Export {m}. Start from the latest
-/// delivery.`
-fn redelivered_as(message: &str) -> bool {
-    let [before, between, after] = HANDOFF_REDELIVERY_NOT_LATEST;
-    let Some(rest) = message.strip_prefix(before) else {
-        return false;
-    };
-    let Some((first, rest)) = rest.split_once(between) else {
-        return false;
-    };
-    let Some(second) = rest.strip_suffix(after) else {
-        return false;
-    };
-    [first, second]
-        .iter()
-        .all(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
-/// Whether `message` is the refusal of a delivery statement for an export
-/// whose earlier export another linked export already re-delivered.
-pub(crate) fn is_branch_refusal(message: &str) -> bool {
-    let [before, after] = HANDOFF_REDELIVERY_ALREADY;
-    between(message, before, after).is_some()
+/// Whether `code` is a refusal of a re-delivery: each names an export number
+/// the catalog puts in its sentence.
+pub(crate) fn is_redelivery_refusal(code: MessageCodeWire) -> bool {
+    matches!(
+        code,
+        MessageCodeWire::RedeliveryNotDelivered { .. }
+            | MessageCodeWire::RedeliveredAs { .. }
+            | MessageCodeWire::RedeliveryTargetDiffers { .. }
+            | MessageCodeWire::RedeliveryBranch { .. }
+    )
 }

@@ -8,7 +8,7 @@ use super::redelivery::{redelivery_error, same_target};
 use super::{
     fold_delivery, invalid, purpose, selection_changed, selections, target,
     ConfirmHandoffDeliveryRequest, ExportHandoffRequest, HandoffDeliveryReceipt,
-    HandoffExportReceipt, HandoffPorts, Refusal, NOT_HUMAN_DELIVERY, NOT_HUMAN_EXPORT, SERVICE,
+    HandoffExportReceipt, HandoffPorts, Refusal, SERVICE,
 };
 use crate::{
     AccessReadPort, AccessService, CommitBatch, CommitReceipt, ContentRef, ContentWrite,
@@ -22,12 +22,7 @@ use ideapot_domain::delivery::{
     RedeliveryError, MAX_EXPORT_INPUTS, MICROS_PER_DAY,
 };
 use ideapot_kernel::hashchain::EventHeader;
-use ideapot_wire::{
-    HANDOFF_ALREADY_DELIVERED, HANDOFF_BUNDLE_CHANGED, HANDOFF_CONFIRM_EVERY_ITEM,
-    HANDOFF_CONFIRM_FILE, HANDOFF_DELIVERED_BEFORE_EXPORT, HANDOFF_DELIVERED_IN_FUTURE,
-    HANDOFF_ENTER_DELIVERY_DATE, HANDOFF_EXPORT_CHANGED, HANDOFF_NOT_ALL_INCLUDED,
-    HANDOFF_PREVIEW_AGAIN, HANDOFF_TOO_LARGE,
-};
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -60,7 +55,7 @@ fn latest_cursor(cursor_tokens: Vec<String>) -> Result<String, WorkbenchError> {
 fn export_error(error: DeliveryError) -> WorkbenchError {
     match error {
         DeliveryError::NotMember => WorkbenchError::NotFound,
-        DeliveryError::TooManyInputs => invalid(HANDOFF_TOO_LARGE),
+        DeliveryError::TooManyInputs => invalid(MessageCodeWire::HandoffTooLarge),
         _ => WorkbenchError::Unavailable,
     }
 }
@@ -70,11 +65,13 @@ fn export_error(error: DeliveryError) -> WorkbenchError {
 fn delivery_error(error: DeliveryError, previous: Option<u64>) -> WorkbenchError {
     match error {
         DeliveryError::NotMember => WorkbenchError::NotFound,
-        DeliveryError::UnknownExport => invalid(HANDOFF_EXPORT_CHANGED),
-        DeliveryError::AlreadyDelivered => invalid(HANDOFF_ALREADY_DELIVERED),
-        DeliveryError::DeliveredInFuture => invalid(HANDOFF_DELIVERED_IN_FUTURE),
-        DeliveryError::DeliveredBeforeExport => invalid(HANDOFF_DELIVERED_BEFORE_EXPORT),
-        DeliveryError::InvalidDate => invalid(HANDOFF_ENTER_DELIVERY_DATE),
+        DeliveryError::UnknownExport => invalid(MessageCodeWire::HandoffExportChanged),
+        DeliveryError::AlreadyDelivered => invalid(MessageCodeWire::AlreadyDelivered),
+        DeliveryError::DeliveredInFuture => invalid(MessageCodeWire::DeliveryInFuture),
+        DeliveryError::DeliveredBeforeExport => invalid(MessageCodeWire::DeliveryBeforeExport),
+        DeliveryError::InvalidDate => invalid(MessageCodeWire::Required {
+            field: RefusalFieldWire::DeliveryDate,
+        }),
         DeliveryError::Redelivery(RedeliveryError::AlreadyRedelivered) => previous
             .map_or(WorkbenchError::Unavailable, |previous| {
                 redelivery_error(previous, error)
@@ -115,17 +112,17 @@ fn recorded_event(
 fn exportable(judged: &Judgement, submitted_sha256: &str) -> Result<(), WorkbenchError> {
     match &judged.bundle {
         Some(_) if judged.all_allowed => {}
-        _ => return Err(invalid(HANDOFF_NOT_ALL_INCLUDED)),
+        _ => return Err(invalid(MessageCodeWire::HandoffNotAllIncluded)),
     }
     if judged.inputs.len() > MAX_EXPORT_INPUTS {
-        return Err(invalid(HANDOFF_TOO_LARGE));
+        return Err(invalid(MessageCodeWire::HandoffTooLarge));
     }
     if judged
         .bundle
         .as_ref()
         .is_some_and(|bundle| bundle.sha256 != submitted_sha256)
     {
-        return Err(invalid(HANDOFF_BUNDLE_CHANGED));
+        return Err(invalid(MessageCodeWire::HandoffBundleChanged));
     }
     Ok(())
 }
@@ -205,15 +202,15 @@ async fn export_inner(
     principal: &Principal,
     request: ExportHandoffRequest,
 ) -> Result<(HandoffExportReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN_EXPORT)?;
+    let principal_id = person(principal)?;
     let target = target(&request.target)?;
     let purpose = purpose(&request.purpose)?;
     let selections = selections(&request.items)?;
     if !is_sha256_hex(&request.bundle_sha256) {
-        return Err(invalid(HANDOFF_PREVIEW_AGAIN));
+        return Err(invalid(MessageCodeWire::HandoffPreviewAgain));
     }
     if selections.iter().any(|selection| !selection.confirmed) {
-        return Err(invalid(HANDOFF_CONFIRM_EVERY_ITEM));
+        return Err(invalid(MessageCodeWire::HandoffConfirmItems));
     }
     if request.redelivers == Some(0) {
         return Err(selection_changed());
@@ -290,7 +287,7 @@ async fn export_inner(
     .map_err(|refusal| match refusal {
         // An item that no longer names anything and one resting on a source
         // not written for every member are the same refusal.
-        Refusal::SelectionChanged => invalid(HANDOFF_NOT_ALL_INCLUDED),
+        Refusal::SelectionChanged => invalid(MessageCodeWire::HandoffNotAllIncluded),
         Refusal::Failed(error) => error,
     })?;
     exportable(&judged, &request.bundle_sha256)?;
@@ -459,15 +456,17 @@ async fn confirm_inner(
     principal: &Principal,
     request: ConfirmHandoffDeliveryRequest,
 ) -> Result<(HandoffDeliveryReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN_DELIVERY)?;
+    let principal_id = person(principal)?;
     if request.export == 0 {
-        return Err(invalid(HANDOFF_EXPORT_CHANGED));
+        return Err(invalid(MessageCodeWire::HandoffExportChanged));
     }
     if request.delivered_on_micros <= 0 || request.delivered_on_micros % MICROS_PER_DAY != 0 {
-        return Err(invalid(HANDOFF_ENTER_DELIVERY_DATE));
+        return Err(invalid(MessageCodeWire::Required {
+            field: RefusalFieldWire::DeliveryDate,
+        }));
     }
     if !request.acknowledged {
-        return Err(invalid(HANDOFF_CONFIRM_FILE));
+        return Err(invalid(MessageCodeWire::ConfirmDelivery));
     }
     let topic_id = request.topic_id;
     let key = topic_command_key(
@@ -599,28 +598,24 @@ mod tests {
         );
         assert_eq!(
             exportable(&judged(true, true, MAX_EXPORT_INPUTS + 1), SHA),
-            Err(invalid(HANDOFF_TOO_LARGE))
+            Err(invalid(MessageCodeWire::HandoffTooLarge))
         );
         // A refused item comes first, then the limit, then the digest.
         assert_eq!(
             exportable(&judged(false, true, MAX_EXPORT_INPUTS + 1), "x"),
-            Err(invalid(HANDOFF_NOT_ALL_INCLUDED))
+            Err(invalid(MessageCodeWire::HandoffNotAllIncluded))
         );
         assert_eq!(
             exportable(&judged(true, false, 0), SHA),
-            Err(invalid(HANDOFF_NOT_ALL_INCLUDED))
+            Err(invalid(MessageCodeWire::HandoffNotAllIncluded))
         );
         assert_eq!(
             exportable(&judged(true, true, MAX_EXPORT_INPUTS + 1), "x"),
-            Err(invalid(HANDOFF_TOO_LARGE))
+            Err(invalid(MessageCodeWire::HandoffTooLarge))
         );
         assert_eq!(
             exportable(&judged(true, true, 1), &SHA.replace('0', "f")),
-            Err(invalid(HANDOFF_BUNDLE_CHANGED))
-        );
-        assert_eq!(
-            HANDOFF_TOO_LARGE,
-            "The bundle is too large. Choose fewer items."
+            Err(invalid(MessageCodeWire::HandoffBundleChanged))
         );
     }
 }

@@ -19,6 +19,7 @@ use parking_lot::Mutex;
 
 use crate::input_budget::{input_budget, ConnectorBudget};
 use crate::Uuid;
+use ideapot_wire::MessageCodeWire;
 
 /// Members tracked before expired windows are swept.
 const SWEEP_AT: usize = 1024;
@@ -35,14 +36,12 @@ pub enum AdmissionRefusal {
 }
 
 impl AdmissionRefusal {
-    /// The fixed sentence the member sees.
-    pub fn message(self) -> &'static str {
+    /// The code the member's screen words.
+    pub fn code(self) -> MessageCodeWire {
         match self {
-            Self::MemberBusy => {
-                "You already have an import in progress. Wait for it to finish, then try again."
-            }
-            Self::MemberRate => "You have started too many imports recently. Try again shortly.",
-            Self::Busy => "Too many imports are running right now. Try again shortly.",
+            Self::MemberBusy => MessageCodeWire::ImportInProgress,
+            Self::MemberRate => MessageCodeWire::ImportRateLimited,
+            Self::Busy => MessageCodeWire::ImportsBusy,
         }
     }
 }
@@ -364,19 +363,16 @@ mod tests {
     }
 
     #[test]
-    fn the_refusal_sentences_are_fixed() {
+    fn the_refusal_codes_are_fixed() {
         assert_eq!(
-            AdmissionRefusal::MemberBusy.message(),
-            "You already have an import in progress. Wait for it to finish, then try again."
+            AdmissionRefusal::MemberBusy.code(),
+            MessageCodeWire::ImportInProgress
         );
         assert_eq!(
-            AdmissionRefusal::MemberRate.message(),
-            "You have started too many imports recently. Try again shortly."
+            AdmissionRefusal::MemberRate.code(),
+            MessageCodeWire::ImportRateLimited
         );
-        assert_eq!(
-            AdmissionRefusal::Busy.message(),
-            "Too many imports are running right now. Try again shortly."
-        );
+        assert_eq!(AdmissionRefusal::Busy.code(), MessageCodeWire::ImportsBusy);
     }
 
     #[test]

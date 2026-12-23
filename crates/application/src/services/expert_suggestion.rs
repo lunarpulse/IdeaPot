@@ -133,7 +133,9 @@ pub async fn suggest_expert_recipients(
     let question = question.trim().to_owned();
     if question.is_empty() || question.chars().count() > MAX_QUESTION_CHARS {
         return Err(AiSessionCommandError::Invalid(
-            "Write the question before asking for a suggestion".into(),
+            ideapot_wire::MessageCodeWire::Required {
+                field: ideapot_wire::RefusalFieldWire::Question,
+            },
         ));
     }
     let key = IdempotencyKey {
@@ -187,7 +189,7 @@ pub async fn suggest_expert_recipients(
     let candidates = delivery.candidates_in(owner, &s1).await?;
     if candidates.is_empty() {
         return Err(AiSessionCommandError::Invalid(
-            "No related member other than you can receive a request in this topic.".into(),
+            ideapot_wire::MessageCodeWire::NoOtherRelatedMember,
         ));
     }
     // Only what the requester may read: the topic's own title and purpose,
@@ -212,7 +214,7 @@ pub async fn suggest_expert_recipients(
     }
     if data.chars().count() > input_budget as usize {
         return Err(AiSessionCommandError::Invalid(
-            "The question and candidates are too long to send".into(),
+            ideapot_wire::MessageCodeWire::SuggestionTooLong,
         ));
     }
     // Re-check (AD-8, AD-11) right before the provider call.
@@ -290,9 +292,12 @@ pub async fn suggest_expert_recipients(
             return Err(AiSessionCommandError::NotFound);
         }
         let current = delivery.candidates_in(owner, &s2).await?;
+        // Only a candidate exactly as the model saw it (handle and reason
+        // included) is kept: one removed and related again for another reason
+        // is a different candidate now.
         let sent: Vec<ExpertCandidate> = candidates
             .into_iter()
-            .filter(|candidate| current.iter().any(|c| c.member_id == candidate.member_id))
+            .filter(|candidate| current.contains(candidate))
             .collect();
         let suggestions = rank_candidates(answer, &sent);
         if suggestions.is_empty() {

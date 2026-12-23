@@ -18,7 +18,7 @@ import {
   reviewBoundary, reviewLine, reviewNotRelayed, reviewNotRelayedSince, reviewReason, reviewRelayed, reviewStatus, routes, run, scanPolicy, seedTopicAccounts, settledTopicText, surfacesOf,
   signIn, stageKept, stageNoResponse, stageRelayed, stateDecision, statementChangedImpact, statementChanged, statementChangedReason, statementChoice,
   statementCitations, statusLine, supersedeCause, teamInterpretation, topicLine, understanding, utcDay, workbenchRead, workbenchRoot, impactReview,
-  clientOpinionKind, closedByOfficial, relayedKind, answerKind, noResponse as noClientResponse,
+  clientOpinionKind, closedByOfficial, relayedKind, answerKind, noResponse as noClientResponse, expectUnknownTarget,
 } from "./support";
 import { pin } from "./support";
 import type { AttentionLink, DecisionFixture } from "./support";
@@ -883,7 +883,7 @@ test("a client question is kept, relayed, answered apart from the team's interpr
       const missing = await replay(outsider, request, { ...body, topic_id: randomUUID() });
       expect(forbidden.status).toBe(missing.status);
       expect(forbidden.text.split(topic).join("")).toBe(missing.text);
-      expect(forbidden.text).toContain("not found");
+      expectUnknownTarget(forbidden.text);
       absentFrom([forbidden.text], [fixture.unique]);
       const answers: string[] = [];
       for (const screen of ["client-relay", "impact"] as const) {

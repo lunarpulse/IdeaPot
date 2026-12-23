@@ -20,6 +20,7 @@ use crate::form::{
     Issues, Landing, LandingReads,
 };
 use crate::i18n::{use_text, Msg};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 
 const MAX_QUESTION_CHARS: usize = 300;
@@ -222,7 +223,7 @@ impl FormSpec for KeyQuestionReviewSpec {
     }
 
     /// The server's refusals are general sentences; none belongs to a field.
-    fn server_field(_message: &str) -> Option<ReviewField> {
+    fn server_field(_: Rejection) -> Option<ReviewField> {
         None
     }
 
@@ -232,17 +233,15 @@ impl FormSpec for KeyQuestionReviewSpec {
     }
 }
 
-/// What the web says of a refused review: the server's sentence decides which
-/// of four, the text itself is never shown.
-pub(crate) fn review_refusal(message: &str) -> Msg {
-    if message.contains(crate::machine_text::PROPOSALS_OUT_OF_DATE) {
-        Msg::ProposalsOutOfDate
-    } else if message.contains(crate::machine_text::PROPOSALS_GONE) {
-        Msg::ProposalsGone
-    } else if message.contains(crate::machine_text::STATE_CONFLICT) {
-        Msg::ReviewConflict
-    } else {
-        Msg::ReviewNotAdded
+/// What the web says of a refused review: the refusal's code decides which of
+/// four.
+pub(crate) fn review_refusal(refusal: Rejection) -> Msg {
+    use ideapot_wire::MessageCodeWire as C;
+    match refusal.code() {
+        Some(C::ProposalsOutOfDate) => Msg::ProposalsOutOfDate,
+        Some(C::ProposalsGone) => Msg::ProposalsGone,
+        Some(C::RequestConflict) => Msg::ReviewConflict,
+        _ => Msg::ReviewNotAdded,
     }
 }
 
@@ -262,7 +261,7 @@ pub(crate) fn ReviewFormView(
 ) -> Element {
     let t = use_text();
     let refusal = match &status {
-        Some(FormStatus::Rejected(text)) => Some(review_refusal(text)),
+        Some(FormStatus::Rejected(refusal)) => Some(review_refusal(*refusal)),
         _ => None,
     };
     rsx! {
@@ -724,26 +723,30 @@ mod tests {
 
     #[test]
     fn review_rejections_keep_their_sentences() {
-        // The four refusals of the review, each by the server's own wording.
-        for (server, expected) in [
+        // The four refusals of the review, each by the server's own code.
+        for (code, expected) in [
             (
-                "These proposals are out of date",
+                ideapot_wire::MessageCodeWire::ProposalsOutOfDate,
                 "These proposals are out of date. Run a new check to get current questions.",
             ),
             (
-                "These proposals are no longer available",
+                ideapot_wire::MessageCodeWire::ProposalsGone,
                 "These proposals are no longer available.",
             ),
             (
-                "request conflicts with current state",
+                ideapot_wire::MessageCodeWire::RequestConflict,
                 "The topic changed while you were reviewing. Your edits are kept; try again.",
             ),
             (
-                "anything else",
+                ideapot_wire::MessageCodeWire::Denied,
                 "The questions could not be added. Your edits are kept; try again.",
             ),
         ] {
-            let html = render_review(Some(FormStatus::Rejected(server.into())));
+            let server = ideapot_wire::refusal_token(code);
+            let server = server.as_str();
+            let html = render_review(Some(FormStatus::Rejected(crate::test_support::refusal(
+                code,
+            ))));
             assert!(html.contains(expected), "{server}: {html}");
             assert!(html.contains("role=\"alert\""), "{server}: {html}");
             assert!(!html.contains(&format!(">{server}<")), "{server}: {html}");

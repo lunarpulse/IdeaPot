@@ -41,8 +41,8 @@ pub(crate) const WAKE_KINDS: &[ChangeKind] = &[
 async fn viewer() -> Result<Uuid, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
-    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
+        .map_err(|_| crate::refusal::not_found())?;
+    Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::not_found())
 }
 
 #[cfg(feature = "server")]
@@ -52,15 +52,15 @@ fn service() -> Result<ideapot_application::ArtifactService, ServerFnError> {
         state
             .workbench_read
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_content
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.clock_port.clone(),
     ))
 }
@@ -72,15 +72,15 @@ fn ports() -> Result<ideapot_application::ArtifactPorts<'static>, ServerFnError>
         commit: state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         reads: state
             .workbench_read
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         content: state
             .topic_content
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         ids: state.id_port.as_ref(),
         clock: state.clock_port.as_ref(),
     })
@@ -94,7 +94,7 @@ pub async fn generate_artifact(
 ) -> Result<GenerateArtifactResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     let receipt = ideapot_application::generate_artifact(
         &ports()?,
         &principal,
@@ -108,7 +108,7 @@ pub async fn generate_artifact(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(GenerateArtifactResultWire {
         version: receipt.version,
         cursor: receipt.cursor,
@@ -123,7 +123,7 @@ pub async fn update_artifact(
 ) -> Result<UpdateArtifactResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     let receipt = ideapot_application::update_artifact(
         &ports()?,
         &principal,
@@ -138,7 +138,7 @@ pub async fn update_artifact(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(UpdateArtifactResultWire {
         version: receipt.version,
         cursor: receipt.cursor,
@@ -153,7 +153,7 @@ pub async fn mark_artifact(
 ) -> Result<MarkArtifactResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     let receipt = ideapot_application::mark_artifact_official(
         &ports()?,
         &principal,
@@ -168,7 +168,7 @@ pub async fn mark_artifact(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(MarkArtifactResultWire {
         version: receipt.version,
         cursor: receipt.cursor,
@@ -179,12 +179,12 @@ pub async fn mark_artifact(
 #[cfg(feature = "server")]
 pub async fn read_artifacts(topic_id: String) -> Result<ArtifactsWire, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .read_reflected(viewer, topic)
         .await
         .map(|(value, _)| value)
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// A non-member topic, an unknown one and an unparseable id are the same "not found".
@@ -194,11 +194,11 @@ pub async fn read_artifacts_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<ArtifactsWire>, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .read_reflected(viewer, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 

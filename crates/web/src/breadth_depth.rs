@@ -27,6 +27,7 @@ use crate::form::{
 use crate::i18n::{use_text, Msg};
 use crate::key_questions::{KeyQuestionProposals, KeyQuestionReviewSpec};
 use crate::private_facilitator::budget_stop;
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 
 const MAX_AREAS: usize = 5;
@@ -231,7 +232,7 @@ impl FormSpec for BreadthCheckSpec {
     }
 
     /// The server's refusals are general sentences; none belongs to a field.
-    fn server_field(_message: &str) -> Option<BreadthField> {
+    fn server_field(_: Rejection) -> Option<BreadthField> {
         None
     }
 
@@ -344,8 +345,8 @@ pub(crate) fn BreadthFormView(
 ) -> Element {
     let t = use_text();
     let refused = match &status {
-        Some(FormStatus::Rejected(sentence)) => {
-            Some(crate::machine_text::model_call_failure(sentence).unwrap_or(Msg::CheckNotRun))
+        Some(FormStatus::Rejected(refusal)) => {
+            Some(refusal.model_call_failure().unwrap_or(Msg::CheckNotRun))
         }
         _ => None,
     };
@@ -1106,11 +1107,7 @@ mod tests {
 
     #[test]
     fn an_unknown_check_is_confirmed_only_by_the_same_areas() {
-        let lost = ServerFnError::ServerError {
-            message: "unavailable".into(),
-            code: 500,
-            details: None,
-        };
+        let lost = crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable);
         let mut model = typed(&["Cost"]);
         let Submission::Send(first) = model.submit(id(7)) else {
             panic!("sent");
@@ -1135,7 +1132,9 @@ mod tests {
         let refused = render_view(
             drafts(&["Cost"]),
             Issues::none(),
-            Some(FormStatus::Rejected("request denied".into())),
+            Some(FormStatus::Rejected(crate::test_support::refusal(
+                ideapot_wire::MessageCodeWire::Denied,
+            ))),
             None,
         );
         assert!(
@@ -1146,9 +1145,9 @@ mod tests {
         let charged = render_view(
             drafts(&["Cost"]),
             Issues::none(),
-            Some(FormStatus::Rejected(
-                crate::machine_text::MODEL_CALL_INTERRUPTED.into(),
-            )),
+            Some(FormStatus::Rejected(crate::test_support::refusal(
+                ideapot_wire::MessageCodeWire::CallInterrupted,
+            ))),
             None,
         );
         assert!(

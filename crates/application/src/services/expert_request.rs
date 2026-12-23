@@ -24,10 +24,6 @@ use crate::{
 };
 use ideapot_kernel::hashchain::ActorKind;
 
-/// One generic message for every ineligible recipient so the answer never
-/// reveals whether an id is an account, a member or a related member.
-const INELIGIBLE_RECIPIENT: &str = "Choose a related topic member other than yourself";
-
 /// Why an unresolved request cannot be sent right now, computed on read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExpertRequestBlock {
@@ -77,10 +73,10 @@ pub(super) fn require_human(principal: &Principal) -> Result<Uuid, AiSessionComm
 fn map_decision(error: AiSessionError) -> AiSessionCommandError {
     match error {
         AiSessionError::RecipientIneligible => {
-            AiSessionCommandError::Invalid(INELIGIBLE_RECIPIENT.into())
+            AiSessionCommandError::Invalid(ideapot_wire::MessageCodeWire::RecipientIneligible)
         }
         AiSessionError::RequestAlreadyDispatched => {
-            AiSessionCommandError::Invalid("This request was already sent".into())
+            AiSessionCommandError::Invalid(ideapot_wire::MessageCodeWire::RequestAlreadySent)
         }
         AiSessionError::BudgetExhausted => AiSessionCommandError::BudgetExhausted,
         AiSessionError::OwnerMismatch | AiSessionError::SessionMissing => {
@@ -234,14 +230,14 @@ async fn ensure_answer_sendable(
     let impact = super::ai_impact::AiImpact::evaluate(owner, &snapshot, view);
     if impact.is_connector_derived(answer) {
         return Err(AiSessionCommandError::Invalid(
-            super::context_assembler::SOURCE_NOT_SENT.into(),
+            ideapot_wire::MessageCodeWire::SourceNotSent,
         ));
     }
     // An answer made from an original whose deletion was requested is not
     // sent to anyone else.
     if impact.withholds(answer) {
         return Err(AiSessionCommandError::Invalid(
-            "This answer was made from an original whose deletion was requested.".into(),
+            ideapot_wire::MessageCodeWire::AnswerFromDeletedOriginal,
         ));
     }
     Ok(())
@@ -268,9 +264,18 @@ pub async fn request_expert_clarification(
         reason,
     } = request;
     let owner = require_human(principal)?;
-    if question.trim().is_empty() || reason.trim().is_empty() {
+    if question.trim().is_empty() {
         return Err(AiSessionCommandError::Invalid(
-            "Write the question and the reason".into(),
+            ideapot_wire::MessageCodeWire::Required {
+                field: ideapot_wire::RefusalFieldWire::Question,
+            },
+        ));
+    }
+    if reason.trim().is_empty() {
+        return Err(AiSessionCommandError::Invalid(
+            ideapot_wire::MessageCodeWire::Required {
+                field: ideapot_wire::RefusalFieldWire::Reason,
+            },
         ));
     }
     let key = IdempotencyKey {

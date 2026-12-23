@@ -13,6 +13,10 @@
 //! * M1 machine text never appears inside rsx; M2 it is never imported.
 //!   Catalogs, machine text, and server-only code receive T4 only; eval
 //!   arguments are exempt from T3, not T4. Missing preserved names are LEGACY.
+//! * R1 a refusal is its code, never the server's message text: outside
+//!   `crates/web/src/refusal.rs`, web production code neither builds an error
+//!   from a sentence (`ServerFnError::new(`) nor binds or matches the
+//!   `message` of a `ServerFnError::ServerError`.
 //! * L1 the locale vocabulary appears only in the locale files; L2 those web
 //!   files declare no server function (the locale never reaches one).
 //! * N1 every named component of EXPERIENCE.md (the first column of the
@@ -80,7 +84,14 @@ const PRESERVED_LEGACY: &[LegacyEntry] = &[
         items: Some(&["ChromeModal"]),
     },
 ];
-const CATALOG_FILES: &[&str] = &["crates/web/src/i18n/en.rs", "crates/web/src/i18n/ko.rs"];
+const CATALOG_FILES: &[&str] = &[
+    "crates/web/src/i18n/en.rs",
+    "crates/web/src/i18n/ko.rs",
+    "crates/web/src/i18n/refusal_en.rs",
+    "crates/web/src/i18n/refusal_ko.rs",
+];
+/// The one web module that builds and reads the refusal error (R1).
+const REFUSAL_HELPER: &str = "crates/web/src/refusal.rs";
 const MACHINE_TEXT: &str = "crates/web/src/machine_text.rs";
 const SERVER_SENTENCE_ROOTS: &[&str] = &[
     "crates/application/src",
@@ -1464,10 +1475,45 @@ impl Walker<'_> {
         }
     }
 
+    /// R1 at `index`: a server function error made from a sentence, or the
+    /// `message` of a server error bound, matched or built.
+    fn refusal_tokens(&mut self, trees: &[TokenTree], index: usize) {
+        let TokenTree::Ident(ident) = &trees[index] else {
+            return;
+        };
+        let line = ident.span().start().line;
+        let colon = |at: usize| matches!(trees.get(at), Some(TokenTree::Punct(punct)) if punct.as_char() == ':');
+        if ident == "ServerFnError"
+            && colon(index + 1)
+            && colon(index + 2)
+            && matches!(trees.get(index + 3), Some(TokenTree::Ident(name)) if name == "new")
+            && matches!(trees.get(index + 4),
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis)
+        {
+            self.hits
+                .push(Hit::new(self.path, line, "R1", "ServerFnError::new("));
+        }
+        if ident == "ServerError" {
+            if let Some(TokenTree::Group(group)) = trees.get(index + 1) {
+                if group.delimiter() == Delimiter::Brace {
+                    let mut lines = Vec::new();
+                    ident_lines(group.stream(), "message", &mut lines);
+                    for line in lines {
+                        self.hits
+                            .push(Hit::new(self.path, line, "R1", "ServerError message"));
+                    }
+                }
+            }
+        }
+    }
+
     fn walk(&mut self, stream: TokenStream, mode: Mode) {
         let trees: Vec<TokenTree> = stream.into_iter().collect();
         let mut index = 0;
         while index < trees.len() {
+            if self.path != REFUSAL_HELPER {
+                self.refusal_tokens(&trees, index);
+            }
             if let TokenTree::Ident(keyword) = &trees[index] {
                 if keyword == "use" {
                     let end = trees[index..].iter().position(|tree|
@@ -1611,6 +1657,17 @@ impl Walker<'_> {
             if violation {
                 self.push(&literal, "T2", &text);
             }
+        }
+    }
+}
+
+/// The lines of every identifier `name` in `stream`, nested groups included.
+fn ident_lines(stream: TokenStream, name: &str, lines: &mut Vec<usize>) {
+    for tree in stream {
+        match tree {
+            TokenTree::Ident(ident) if ident == name => lines.push(ident.span().start().line),
+            TokenTree::Group(group) => ident_lines(group.stream(), name, lines),
+            _ => {}
         }
     }
 }
@@ -2514,6 +2571,17 @@ const FIXTURE_MACHINE: &str = r##"
 const NOT_FOUND: &str = "not found";
 const PLANTED: &str = "Open S-04"; // expect:T4
 "##;
+const FIXTURE_REFUSAL: &str = r##"
+fn from_sentence(reason: String) -> ServerFnError { ServerFnError::new(reason) } // expect:R1
+fn qualified(reason: String) -> ServerFnError { dioxus::prelude::ServerFnError::new(reason) } // expect:R1
+fn matches_text(error: &ServerFnError) -> bool { matches!(error, ServerFnError::ServerError { message, .. } if message.is_empty()) } // expect:R1
+fn binds_text(error: ServerFnError) { if let ServerFnError::ServerError { code: _, message: text, .. } = error { drop(text); } } // expect:R1
+fn builds_text(reason: String) -> ServerFnError { ServerFnError::ServerError { message: reason, code: 500, details: None } } // expect:R1
+fn reads_code(error: &ServerFnError) -> bool { matches!(error, ServerFnError::ServerError { code: 401, .. }) }
+fn reads_details(error: &ServerFnError) { if let ServerFnError::ServerError { details: Some(details), .. } = error { drop(details); } }
+fn names_the_type(error: ServerFnError) -> ServerFnError { error }
+#[cfg(test)] mod tests { fn builds(reason: String) -> ServerFnError { ServerFnError::new(reason) } }
+"##;
 const FIXTURE_SERVER: &str = r##"
 /// Open S-04 in documentation is not a sentence.
 fn sentence() { let _ = "Open the draft (S-10)"; } // expect:T5
@@ -2826,8 +2894,8 @@ mod contexts;
 
 fn planted(source: &str) -> Vec<(usize, &'static str)> {
     const RULES: &[&str] = &[
-        "C1", "C2", "C3", "C4", "C5", "C6", "T1", "T2", "T3", "T4", "T5", "M1", "M2", "L1", "L2",
-        "L3", "N1", "N2", "LEGACY",
+        "C1", "C2", "C3", "C4", "C5", "C6", "T1", "T2", "T3", "T4", "T5", "M1", "M2", "R1", "L1",
+        "L2", "L3", "N1", "N2", "LEGACY",
     ];
     let mut expected = Vec::new();
     for (index, line) in source.lines().enumerate() {
@@ -2890,6 +2958,36 @@ fn self_test() -> Result<String, String> {
         expected.clone(),
     )?;
     rules_proved.extend(expected.iter().map(|(_, rule)| *rule));
+
+    // R1: a refusal is its code, never message text; the helper is exempt.
+    let (hits, _) = check_source(
+        "fixture-refusal.rs",
+        FIXTURE_REFUSAL,
+        None,
+        Checks::SurfaceCodes,
+        &classes,
+        &mut BTreeSet::new(),
+    )?;
+    let expected = planted(FIXTURE_REFUSAL);
+    compare(
+        "fixture-refusal",
+        hits.iter().map(|hit| (hit.line, hit.rule)).collect(),
+        expected.clone(),
+    )?;
+    rules_proved.extend(expected.iter().map(|(_, rule)| *rule));
+    let (hits, _) = check_source(
+        REFUSAL_HELPER,
+        FIXTURE_REFUSAL,
+        None,
+        Checks::SurfaceCodes,
+        &classes,
+        &mut BTreeSet::new(),
+    )?;
+    compare(
+        "fixture-refusal-helper",
+        hits.iter().map(|hit| (hit.line, hit.rule)).collect(),
+        Vec::new(),
+    )?;
 
     // T4 only (catalog files).
     let (hits, _) = check_source(
@@ -3063,8 +3161,8 @@ fn self_test() -> Result<String, String> {
     rules_proved.extend(workspace_self_test()?);
 
     for rule in [
-        "C1", "C2", "C3", "C4", "C5", "C6", "T1", "T2", "T3", "T4", "T5", "M1", "M2", "L1", "L2",
-        "L3", "N1", "N2", "LEGACY",
+        "C1", "C2", "C3", "C4", "C5", "C6", "T1", "T2", "T3", "T4", "T5", "M1", "M2", "R1", "L1",
+        "L2", "L3", "N1", "N2", "LEGACY",
     ] {
         if !rules_proved.contains(rule) {
             return Err(format!("no planted violation proves rule {rule}"));
@@ -3083,7 +3181,7 @@ mod tests {
     #[test]
     fn experience_check_self_test_finds_every_planted_violation() {
         let summary = self_test().expect("self-test");
-        assert!(summary.starts_with("19 rules"), "{summary}");
+        assert!(summary.starts_with("20 rules"), "{summary}");
     }
 
     #[test]

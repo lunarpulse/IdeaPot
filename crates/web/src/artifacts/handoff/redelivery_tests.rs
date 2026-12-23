@@ -14,6 +14,7 @@ use crate::handoff_area::{
 use crate::handoff_forms::{preview_failure, preview_request, selections, PreviewFailure, Shown};
 use crate::i18n::{Msg, Text};
 use crate::test_support::has_uuid;
+use ideapot_wire::MessageCodeWire;
 use std::rc::Rc;
 
 /// The screen's sentences, as `the_fixed_sentences_are_the_plans` pins the
@@ -123,13 +124,19 @@ fn head(export: u64) -> HandoffExportRecordWire {
 }
 
 #[component]
-fn RecordsHarness(records: Vec<HandoffExportRecordWire>, told: Option<(u64, String)>) -> Element {
+fn RecordsHarness(
+    records: Vec<HandoffExportRecordWire>,
+    told: Option<(u64, MessageCodeWire)>,
+) -> Element {
     let total = records.len() as u64;
     let state = crate::handoff_forms::use_idle_handoff(topic().to_string());
     use_hook(|| {
-        if let Some(told) = told {
+        if let Some((export, code)) = told {
             let mut delivery = state.delivery;
-            delivery.write().told = Some(told);
+            delivery.write().refusal = Some((
+                export,
+                crate::i18n::Msg::Refused(crate::test_support::refusal(code)),
+            ));
         }
     });
     let data = Rc::new(HandoffCandidatesWire {
@@ -148,7 +155,10 @@ fn render_records(records: Vec<HandoffExportRecordWire>) -> String {
     render_told(records, None)
 }
 
-fn render_told(records: Vec<HandoffExportRecordWire>, told: Option<(u64, String)>) -> String {
+fn render_told(
+    records: Vec<HandoffExportRecordWire>,
+    told: Option<(u64, MessageCodeWire)>,
+) -> String {
     let mut dom = VirtualDom::new_with_props(RecordsHarness, RecordsHarnessProps { records, told });
     dom.rebuild_in_place();
     dioxus_ssr::render(&dom)
@@ -235,43 +245,36 @@ fn the_fixed_sentences_are_the_plans() {
 // ── The server's re-delivery refusals ──────────────────────────────────────
 
 #[test]
-fn only_the_four_server_sentences_with_numbers_are_accepted_as_they_are() {
-    for text in [
-        "Export 1 can't be re-delivered because its delivery was never recorded.",
-        "Export 12 was already re-delivered as Export 3. Start from the latest delivery.",
-        "A re-delivery goes to the same external target as Export 2. Start a new handoff for a different target.",
-        "Export 1 was already re-delivered by another export. Reload the handoff.",
+fn only_the_four_redelivery_codes_with_numbers_are_redelivery_refusals() {
+    for code in [
+        MessageCodeWire::RedeliveryNotDelivered { export: 1 },
+        MessageCodeWire::RedeliveredAs { export: 12, by: 3 },
+        MessageCodeWire::RedeliveryTargetDiffers { export: 2 },
+        MessageCodeWire::RedeliveryBranch { export: 1 },
     ] {
-        assert_eq!(redelivery_message(text).as_deref(), Some(text), "{text}");
+        assert!(is_redelivery_refusal(code), "{code:?}");
     }
-    for text in [
-        "",
-        "Export  can't be re-delivered because its delivery was never recorded.",
-        "Export x can't be re-delivered because its delivery was never recorded.",
-        "Export 1 can't be re-delivered because its delivery was never recorded. Extra",
-        "Export -1 was already re-delivered as Export 3. Start from the latest delivery.",
-        "Export 1 was already re-delivered as Export . Start from the latest delivery.",
-        "Export 1 was already re-delivered as Export 2x. Start from the latest delivery.",
-        "A re-delivery goes to the same external target as Export 2.",
-        "Topic workbench unavailable",
-        "<b>Export 1 can't be re-delivered because its delivery was never recorded.</b>",
+    for code in [
+        MessageCodeWire::AlreadyDelivered,
+        MessageCodeWire::HandoffBundleChanged,
+        MessageCodeWire::NotFound,
+        MessageCodeWire::Unavailable,
     ] {
-        assert_eq!(redelivery_message(text), None, "{text:?}");
+        assert!(!is_redelivery_refusal(code), "{code:?}");
     }
-    assert!(is_branch_refusal(
-        "Export 3 was already re-delivered by another export. Reload the handoff."
-    ));
-    assert!(!is_branch_refusal(
-        "Export 3 can't be re-delivered because its delivery was never recorded."
-    ));
+    // The catalog puts the numbers into the sentence.
+    assert_eq!(
+        crate::test_support::said(MessageCodeWire::RedeliveredAs { export: 12, by: 3 }),
+        "Export 12 was already re-delivered as Export 3. Start from the latest delivery."
+    );
 }
 
 #[test]
 fn a_preview_shows_a_redelivery_refusal_and_nothing_else_the_server_says() {
-    let text = "Export 1 was already re-delivered as Export 2. Start from the latest delivery.";
+    let code = MessageCodeWire::RedeliveredAs { export: 1, by: 2 };
     assert_eq!(
-        preview_failure(&ServerFnError::new(text)),
-        PreviewFailure::Redelivery(text.to_owned())
+        preview_failure(&crate::test_support::coded(code)),
+        PreviewFailure::Redelivery(crate::test_support::refusal(code))
     );
     assert_eq!(
         preview_failure(&ServerFnError::new("Export 1 vanished")),
@@ -633,11 +636,10 @@ fn the_prepare_button_and_the_chain_show_only_where_they_apply() {
 
 #[test]
 fn a_branch_refusal_shows_under_its_export_in_the_servers_words() {
-    let sentence = "Export 1 was already re-delivered by another export. Reload the handoff.";
-    let html = render_told(
-        vec![record(3, None), record(2, None)],
-        Some((3, sentence.to_owned())),
-    );
+    let code = MessageCodeWire::RedeliveryBranch { export: 1 };
+    let sentence = crate::test_support::said(code);
+    let sentence = sentence.as_str();
+    let html = render_told(vec![record(3, None), record(2, None)], Some((3, code)));
     assert_eq!(html.matches(sentence).count(), 1, "{html}");
     let start = html.find("id=\"handoff-record-3\"").unwrap();
     let end = html.find("id=\"handoff-record-2\"").unwrap();
@@ -930,21 +932,23 @@ fn a_redelivery_refusal_of_an_export_is_definite_and_ends_the_request() {
     let shown = redelivery_shown();
     let mut state = ExportState::default();
     let (_, generation) = state.start(Some(&shown)).expect("sent");
-    let text = "Export 1 was already re-delivered as Export 2. Start from the latest delivery.";
+    let code = MessageCodeWire::RedeliveredAs { export: 1, by: 2 };
     assert_eq!(
-        state.settle(generation, Err(ServerFnError::new(text))),
+        state.settle(generation, Err(crate::test_support::coded(code))),
         Settled::Definite { refresh: false }
     );
     assert_eq!(
         state.outcome,
-        Some(ExportOutcome::Declined(text.to_owned()))
+        Some(ExportOutcome::Refused(crate::i18n::Msg::Refused(
+            crate::test_support::refusal(code)
+        )))
     );
     assert!(
         !state.attempt.unknown,
         "not an unknown outcome: no retry button"
     );
     assert!(state.attempt.retained.is_none());
-    // Any other sentence naming an export is still an unknown outcome.
+    // Any other failure naming an export is still an unknown outcome.
     let (_, generation) = state.start(Some(&shown)).expect("sent again");
     assert_eq!(
         state.settle(generation, Err(ServerFnError::new("Export 1 exploded"))),
@@ -956,28 +960,32 @@ fn a_redelivery_refusal_of_an_export_is_definite_and_ends_the_request() {
 fn a_branch_refusal_of_a_delivery_is_definite_and_names_its_export() {
     let mut state = DeliveryState::default();
     let (_, generation) = state.start(topic(), 3, NOV_10).expect("sent");
-    let text = "Export 1 was already re-delivered by another export. Reload the handoff.";
+    let code = MessageCodeWire::RedeliveryBranch { export: 1 };
+    let refused = crate::i18n::Msg::Refused(crate::test_support::refusal(code));
     assert_eq!(
-        state.settle(generation, Err(ServerFnError::new(text))),
+        state.settle(generation, Err(crate::test_support::coded(code))),
         Settled::Definite { refresh: true }
     );
-    assert_eq!(state.told, Some((3, text.to_owned())));
+    assert_eq!(state.refusal, Some((3, refused.clone())));
     assert!(!state.attempt.unknown);
     assert!(state.attempt.retained.is_none());
     // A new statement clears it; lost access drops it with the rest.
     let (_, generation) = state.start(topic(), 3, NOV_10).expect("sent");
-    assert_eq!(state.told, None);
+    assert_eq!(state.refusal, None);
     assert_eq!(
-        state.settle(generation, Err(ServerFnError::new("not found"))),
+        state.settle(
+            generation,
+            Err(crate::test_support::coded(MessageCodeWire::NotFound))
+        ),
         Settled::Lost
     );
     let mut told = DeliveryState {
-        told: Some((3, text.to_owned())),
+        refusal: Some((3, refused)),
         ..DeliveryState::default()
     };
     assert!(told.affected_by(ReadState::Denied));
     told.after_read(ReadState::Denied);
-    assert_eq!(told.told, None);
+    assert_eq!(told.refusal, None);
 }
 
 // ── Review fixes ───────────────────────────────────────────────────────────
@@ -1116,9 +1124,11 @@ fn a_sibling_of_a_delivered_re_delivery_says_it_cannot_be_delivered_and_offers_n
 
 #[test]
 fn a_refusal_and_a_server_sentence_never_share_one_dom_id() {
-    let sentence = "Export 1 was already re-delivered by another export. Reload the handoff.";
+    let code = MessageCodeWire::RedeliveryBranch { export: 1 };
+    let sentence = crate::test_support::said(code);
+    let sentence = sentence.as_str();
     // The row's form is still offered: its one status line says it.
-    let html = render_told(vec![record(3, None)], Some((3, sentence.to_owned())));
+    let html = render_told(vec![record(3, None)], Some((3, code)));
     assert_eq!(
         html.matches("id=\"handoff-delivery-3-status\"").count(),
         1,
@@ -1128,10 +1138,7 @@ fn a_refusal_and_a_server_sentence_never_share_one_dom_id() {
     assert!(!html.contains("handoff-record-3-delivery-error"), "{html}");
     // The row shows a delivery meanwhile: no form is left, and the row's one
     // alert says it.
-    let html = render_told(
-        vec![record(3, Some(delivered(1)))],
-        Some((3, sentence.to_owned())),
-    );
+    let html = render_told(vec![record(3, Some(delivered(1)))], Some((3, code)));
     assert_eq!(
         html.matches("id=\"handoff-record-3-delivery-error\"")
             .count(),

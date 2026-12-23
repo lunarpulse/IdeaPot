@@ -2835,3 +2835,127 @@ async fn evidence_that_is_merely_present_does_not_cover_the_question() {
     // Offered, not relied on.
     assert!(w.model.requests.lock()[0].data.contains("BODY-OF-Present"));
 }
+
+/// OTHER's private material shared with OWNER alone, with no claim over it.
+async fn share_material_only(w: &World, title: &str, body: &str) -> (Uuid, Vec<Uuid>) {
+    let material = w
+        .wb(
+            OTHER,
+            WorkbenchActionWire::RegisterMaterial {
+                filename: "shared.md".into(),
+                title: title.into(),
+                body: body.into(),
+                audience: "Only me".into(),
+                original_location: None,
+                source_revision: None,
+                authored_at_micros: None,
+                attachment: None,
+                interpretation: None,
+                position: None,
+                offline: None,
+            },
+        )
+        .await;
+    let sharing = ideapot_application::SharingService::new(
+        w.store.clone(),
+        w.store.clone() as Arc<dyn AiSessionReadPort>,
+        w.store.clone(),
+    );
+    let items = vec![ShareSelectionWire::Material {
+        material_id: material,
+    }];
+    let preview = sharing
+        .preview(
+            id(OTHER),
+            ideapot_wire::sharing::SharingPreviewRequestWire {
+                topic_id: w.topic,
+                items: items.clone(),
+                recipients: vec![id(OWNER)],
+            },
+        )
+        .await
+        .expect("preview");
+    let shares = ideapot_application::handle_share_items(
+        ideapot_application::ShareItemsPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.clone(),
+            sessions: w.store.clone(),
+            content: w.store.clone(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
+        &human(OTHER),
+        ShareItemsWire {
+            command_id: w.command(),
+            topic_id: w.topic,
+            items,
+            recipients: vec![id(OWNER)],
+            expected_versions: preview.expected_versions,
+        },
+    )
+    .await
+    .expect("share");
+    (material, shares)
+}
+
+async fn stop_share(w: &World, share: Uuid) {
+    ideapot_application::handle_stop_sharing(
+        ideapot_application::StopSharingPorts {
+            commit: w.store.as_ref(),
+            reads: w.store.clone(),
+            ids: &w.ids,
+            clock: w.clock.as_ref(),
+        },
+        &human(OTHER),
+        StopSharingWire {
+            command_id: w.command(),
+            topic_id: w.topic,
+            share_id: share,
+        },
+    )
+    .await
+    .expect("stop sharing");
+}
+
+#[tokio::test]
+async fn a_question_offered_a_shared_material_keeps_no_readable_text_once_the_share_stops() {
+    let w = World::new(true, 5).await;
+    let (_, shares) = share_material_only(&w, "Shared", "BODY-OF-Shared").await;
+    // Offered but not named: the question is asked and rests on it anyway.
+    let shown = proposed_with(&w, Names::Nothing).await;
+    assert!(w.model.requests.lock()[0].data.contains("BODY-OF-Shared"));
+    assert!(shown.question.is_some() && shown.reason.is_some());
+    stop_share(&w, shares[0]).await;
+    let after = w.present().await.remove(0).questions.remove(0);
+    assert_eq!(
+        (&after.question, &after.reason, after.answerable),
+        (&None, &None, false),
+        "text that was derived from the shared original is no longer readable"
+    );
+}
+
+#[tokio::test]
+async fn a_material_too_large_for_the_input_budget_is_left_out_without_failing_or_binding_the_question(
+) {
+    let w = World::new(true, 5).await;
+    let huge = "H".repeat(2 * BUDGET as usize);
+    let (material, shares) = share_material_only(&w, "Huge", &huge).await;
+    let shown = proposed_with(&w, Names::Nothing).await;
+    assert!(
+        !w.model.requests.lock()[0].data.contains("HHHH"),
+        "the oversized body is not sent"
+    );
+    assert!(shown.question.is_some());
+    // The call's commit does not guard the stream of a material it never sent.
+    let guarded = w.commit.batches.lock().iter().any(|batch| {
+        batch
+            .expected_versions
+            .iter()
+            .any(|expected| expected.stream_id == material)
+    });
+    assert!(!guarded, "the omitted material's stream is guarded");
+    // It was no input, so its share stopping leaves the question as it was.
+    stop_share(&w, shares[0]).await;
+    let after = w.present().await.remove(0).questions.remove(0);
+    assert!(after.question.is_some() && after.answerable);
+}

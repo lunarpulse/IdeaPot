@@ -5,6 +5,9 @@
 //! same participation scope apart from their own permissions.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -27,12 +30,14 @@ use ideapot_web::{
     impact::read_impact_review,
     scope_objection::{judge_scope_objection, raise_scope_objection},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     ImpactCauseKindWire, ImpactReviewWire, JudgeScopeObjectionWire, RaiseScopeObjectionWire,
     ScopeJudgmentWire, ScopeObjectionResultWire, ScopeObjectionStatusWire, ScopeOutcomeWire,
     ScopePendingWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const IMPACT: &str = "My team runs the pilot rollout";
 const REASON: &str = "I operate the rollout scripts";
@@ -51,10 +56,6 @@ fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
 }
 
 /// The server function's error text for `message`.
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
-}
-
 /// The read without its clock and the viewer's own check and permissions:
 /// what every member must read alike.
 fn shared(mut read: ImpactReviewWire) -> String {
@@ -265,7 +266,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let start = read(owner, topic).await.expect("impact review");
     let t = start.topic_version;
     assert!(start.scope.objections.is_empty());
@@ -305,7 +306,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
     // A related member cannot object; a member cannot judge what does not exist.
     assert_eq!(
         raise(Some(related), raise_request(topic)).await,
-        Err(refusal("You are already a related member of this topic."))
+        Err(refusal(MessageCodeWire::ScopeAlreadyRelated))
     );
     assert_eq!(
         judge(
@@ -313,7 +314,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
             judge_request(topic, 9, 1, ScopeJudgmentWire::Accept)
         )
         .await,
-        Err(refusal("There is no such participation objection."))
+        Err(refusal(MessageCodeWire::NotFound))
     );
     assert_eq!(store.event_count(), before);
 
@@ -328,9 +329,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
     assert_eq!(store.event_count(), before + 2);
     assert_eq!(
         raise(Some(objector), raise_request(topic)).await,
-        Err(refusal(
-            "You already have an open participation objection on this topic."
-        ))
+        Err(refusal(MessageCodeWire::ScopeObjectionOpen))
     );
 
     // D is not a party.
@@ -343,9 +342,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
             judge_request(topic, 1, version, ScopeJudgmentWire::Accept)
         )
         .await,
-        Err(refusal(
-            "Only the topic owner, the objector and the related members judge a participation objection."
-        ))
+        Err(refusal(MessageCodeWire::ScopeNotParty))
     );
     assert_eq!(store.event_count(), counted, "a refusal writes nothing");
 
@@ -482,9 +479,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
             judge_request(topic, 1, version, ScopeJudgmentWire::Accept)
         )
         .await,
-        Err(refusal(
-            "Context changed since you loaded it; reload to compare"
-        ))
+        Err(refusal(MessageCodeWire::ContextChanged))
     );
     assert_eq!(store.event_count(), counted);
 
@@ -507,7 +502,7 @@ async fn participation_objections_are_raised_and_judged_only_by_their_parties_an
             judge_request(topic, 1, decided.version, ScopeJudgmentWire::Reject)
         )
         .await,
-        Err(refusal("This participation objection is already decided."))
+        Err(refusal(MessageCodeWire::ScopeObjectionDecided))
     );
     let mut reads = Vec::new();
     for who in [owner, related, objector, bystander] {

@@ -6,22 +6,13 @@
 //! bytes, which the member downloads or copies in the browser. Neither is
 //! recorded: exported is not delivered. The execution area that sends it is
 //! `handoff_area`'s; the state is the frame's (`handoff_forms`).
-use super::attempt::{command_failure, known_text, Attempt, CommandFailure, ReadState, Settled};
-use super::redelivery::redelivery_message;
+use super::attempt::{command_failure, Attempt, CommandFailure, ReadState, Settled};
+use super::redelivery::is_redelivery_refusal;
 use crate::handoff_forms::Shown;
 use crate::i18n::Msg;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::delivery::*;
-
-/// The export's own refusals; the target, purpose and item refusals are the
-/// preview's ([`super::preview_refusal`]).
-pub(crate) const EXPORT_TEXTS: [&str; 4] = [
-    HANDOFF_PREVIEW_AGAIN,
-    HANDOFF_CONFIRM_EVERY_ITEM,
-    HANDOFF_NOT_ALL_INCLUDED,
-    HANDOFF_BUNDLE_CHANGED,
-];
 
 pub(crate) fn download_name(export: u64) -> String {
     format!("ideapot-handoff-export-{export}.json")
@@ -57,14 +48,19 @@ pub(crate) fn export_request(
     }
 }
 
+/// The export's own refusals, the preview's ([`super::preview_refusal`]) and
+/// the four of a re-delivery.
 pub(crate) fn export_failure(error: &ServerFnError) -> CommandFailure {
-    if let ServerFnError::ServerError { message, .. } = error {
-        if let Some(text) = redelivery_message(message) {
-            return CommandFailure::Told(text);
-        }
-    }
-    command_failure(error, Msg::ExportConflict, |message| {
-        known_text(&EXPORT_TEXTS, message).or_else(|| super::preview_refusal(message))
+    use ideapot_wire::MessageCodeWire as C;
+    command_failure(error, Msg::ExportConflict, |code| {
+        matches!(
+            code,
+            C::HandoffPreviewAgain
+                | C::HandoffConfirmItems
+                | C::HandoffNotAllIncluded
+                | C::HandoffBundleChanged
+        ) || super::preview_refusal(code)
+            || is_redelivery_refusal(code)
     })
 }
 
@@ -82,9 +78,6 @@ pub(crate) enum ExportOutcome {
         export: u64,
     },
     Refused(Msg),
-    /// A refusal of a re-delivery, in the server's sentence (it names an
-    /// export number).
-    Declined(String),
 }
 
 /// The export command, owned by the topic frame.
@@ -158,10 +151,6 @@ impl ExportState {
             }
             (Err(_), Some(CommandFailure::Refused(text))) => {
                 self.outcome = Some(ExportOutcome::Refused(text));
-                Settled::Definite { refresh: false }
-            }
-            (Err(_), Some(CommandFailure::Told(text))) => {
-                self.outcome = Some(ExportOutcome::Declined(text));
                 Settled::Definite { refresh: false }
             }
             (Err(_), Some(CommandFailure::Lost)) => {

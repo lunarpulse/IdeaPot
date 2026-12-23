@@ -10,6 +10,7 @@ use crate::i18n::Text;
 use crate::test_support::FrameReads;
 use crate::topic_frame::{FrameLatch, PanelSnapshot, ReadTriggers};
 use ideapot_wire::agreement::TopicAgreementWire;
+use ideapot_wire::MessageCodeWire;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -22,7 +23,7 @@ fn lost() -> ServerFnError {
 }
 
 fn conflict() -> ServerFnError {
-    ServerFnError::new(crate::machine_text::CONFLICT)
+    crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged)
 }
 
 fn sent<F, R>(submission: Submission<F, R>) -> R {
@@ -279,24 +280,22 @@ fn failures_map_to_the_forms_status_line_in_the_servers_wording() {
     // A lost answer is an unknown outcome, said in the form.
     assert_eq!(status(lost()), Some(FormStatus::Unknown));
     // A conflict is the shared conflict sentence.
+    assert_eq!(status(conflict()), Some(FormStatus::Conflict));
+    // The server's own kind-specific refusal is passed on as its code.
+    let needs_official = MessageCodeWire::DraftNeedsOfficial {
+        kind: ideapot_wire::DraftKindWire::Ux,
+    };
     assert_eq!(
-        status(conflict()),
-        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
-    );
-    // The server's own kind-specific wording is passed on.
-    assert_eq!(
-        status(ServerFnError::new(
-            "Official content is required before generating a UX draft."
-        )),
-        Some(FormStatus::Rejected(
-            "Official content is required before generating a UX draft.".into()
-        ))
+        status(crate::test_support::coded(needs_official)),
+        Some(FormStatus::Rejected(crate::test_support::refusal(
+            needs_official
+        )))
     );
     assert_eq!(
-        status(ServerFnError::new("not found")),
-        Some(FormStatus::Rejected(
-            crate::machine_text::UNAVAILABLE.into()
-        ))
+        status(crate::test_support::coded(MessageCodeWire::NotFound)),
+        Some(FormStatus::Rejected(crate::test_support::refusal(
+            MessageCodeWire::NotFound
+        )))
     );
 }
 
@@ -1644,7 +1643,8 @@ fn an_unknown_generation_keeps_the_exact_request_in_its_form_through_live_reads_
     });
     let page = html(&mut dom);
     assert!(
-        region(&page, GENERATE_BASE).contains(crate::machine_text::CONFLICT),
+        region(&page, GENERATE_BASE)
+            .contains(&crate::test_support::said(MessageCodeWire::ContextChanged)),
         "{page}"
     );
     apply_read(&mut dom, probe, next, true);
@@ -1830,15 +1830,20 @@ fn an_unknown_update_keeps_its_byte_identical_request_and_reviewed_baseline_thro
 fn update_and_mark_failures_keep_the_servers_refusals_and_the_shared_conflict_line() {
     let data = artifacts(Some(official()), vec![draft(1, DraftStandingWire::Current)]);
     let ctx = MarkDraft::of(&data, &data.drafts[0]);
-    let not_related = "Only related members can mark an artifact version as official.";
+    let not_related = MessageCodeWire::ArtifactNotRelated;
     let mut model = FormModel::<MarkSpec>::default();
     model.pin(&ctx);
     model.edit(true);
     let first = sent(model.submit(topic()));
     let generation = model.generation;
-    let _ = model.settle(generation, Err(ServerFnError::new(not_related)));
+    let _ = model.settle(generation, Err(crate::test_support::coded(not_related)));
     // The refusal is the form's status line: it names no field.
-    assert_eq!(model.status, Some(FormStatus::Rejected(not_related.into())));
+    assert_eq!(
+        model.status,
+        Some(FormStatus::Rejected(crate::test_support::refusal(
+            not_related
+        )))
+    );
     assert!(model.issues.is_empty());
     assert!(!model.unsettled());
     // A refusal keeps the request: the same input sends the same command.
@@ -1846,19 +1851,19 @@ fn update_and_mark_failures_keep_the_servers_refusals_and_the_shared_conflict_li
     assert_eq!(again, first);
     let generation = model.generation;
     let _ = model.settle(generation, Err(conflict()));
-    assert_eq!(
-        model.status,
-        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
-    );
+    assert_eq!(model.status, Some(FormStatus::Conflict));
     assert_ne!(first.command_id, Uuid::nil());
     // No refusal of an update or a mark is tied to a field.
-    for message in [
+    for code in [
         not_related,
-        "Only the newest artifact version can be changed or marked.",
-        "Choose the kind of artifact to generate.",
+        MessageCodeWire::ArtifactVersionMissing,
+        MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::DraftKind,
+        },
     ] {
-        assert_eq!(UpdateSpec::server_field(message), None);
-        assert_eq!(MarkSpec::server_field(message), None);
+        let refusal = crate::test_support::refusal(code);
+        assert_eq!(UpdateSpec::server_field(refusal), None);
+        assert_eq!(MarkSpec::server_field(refusal), None);
     }
 }
 
@@ -2487,57 +2492,64 @@ fn MarkViewHarness(issues: Vec<Issue<MarkField>>, status: Option<FormStatus>) ->
     }
 }
 
-/// The generation drawn with the server's `message` on `field`.
-fn linked_on_generate(field: GenerateField, message: &str) -> bool {
+/// The generation drawn with the refusal of `code` on `field`.
+fn linked_on_generate(field: GenerateField, code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
     let html = render(
         GenerateViewHarness,
         GenerateViewHarnessProps {
             issues: vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            status: Some(FormStatus::Rejected(message.into())),
+            status: Some(FormStatus::Rejected(refusal)),
         },
     );
     linked(
         &html,
         &GenerateSpec::field_id(field, GENERATE_BASE),
-        message,
+        &crate::test_support::said(code),
     )
 }
 
-/// Whether every S-10 draft form that maps `message` to a field shows it on
-/// that field's control, and at least one does (the update and the mark
-/// map none).
-pub(crate) fn server_message_is_linked(message: &str) -> bool {
-    assert_eq!(UpdateSpec::server_field(message), None);
-    assert_eq!(MarkSpec::server_field(message), None);
-    GenerateSpec::server_field(message).is_some_and(|field| linked_on_generate(field, message))
+/// Whether every S-10 draft form that maps the refusal of `code` to a field
+/// shows it on that field's control, and at least one does (the update and
+/// the mark map none).
+pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    assert_eq!(UpdateSpec::server_field(refusal), None);
+    assert_eq!(MarkSpec::server_field(refusal), None);
+    GenerateSpec::server_field(refusal).is_some_and(|field| linked_on_generate(field, code))
 }
 
 #[test]
-fn the_generation_ties_the_servers_kind_sentences_to_its_kind() {
-    for message in [
-        "Choose the kind of artifact to generate.",
-        "Remove control characters from the artifact kind.",
-        "Choose PRD, UX, Architecture, Epic or Story.",
+fn the_generation_ties_the_servers_kind_refusals_to_its_kind() {
+    use ideapot_wire::RefusalFieldWire::DraftKind;
+    for code in [
+        MessageCodeWire::Required { field: DraftKind },
+        MessageCodeWire::ControlCharacters { field: DraftKind },
+        MessageCodeWire::UnknownDraftKind,
     ] {
         assert_eq!(
-            GenerateSpec::server_field(message),
+            GenerateSpec::server_field(crate::test_support::refusal(code)),
             Some(GenerateField::Kind),
-            "{message}"
+            "{code:?}"
         );
-        assert!(server_message_is_linked(message), "{message}");
+        assert!(server_code_is_linked(code), "{code:?}");
     }
     // The refusals that name no field reach no S-10 draft form's field.
-    for message in [
-        "Only related members can mark an artifact version as official.",
-        "Only the newest artifact version can be changed or marked.",
-        "Official content is required before generating a UX draft.",
-        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[0],
-        "not found",
+    for code in [
+        MessageCodeWire::ArtifactNotRelated,
+        MessageCodeWire::ArtifactVersionMissing,
+        MessageCodeWire::DraftNeedsOfficial {
+            kind: ideapot_wire::DraftKindWire::Ux,
+        },
+        MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::HandoffTarget,
+        },
+        MessageCodeWire::NotFound,
     ] {
-        assert!(!server_message_is_linked(message), "{message}");
+        assert!(!server_code_is_linked(code), "{code:?}");
     }
 }
 

@@ -2,6 +2,9 @@
 //! Real revision commands through request-scoped delivery and recipient-filtered SSE.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use axum::{
     body::{to_bytes, Body},
     http::{HeaderMap, HeaderValue, Request, StatusCode},
@@ -41,6 +44,7 @@ use ideapot_web::{
     understanding::{read_topic_understanding, submit_understanding},
     workbench::{read_topic_workbench, read_workbench_material, submit_workbench},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire, StopSharingWire},
     understanding::{
@@ -53,6 +57,7 @@ use ideapot_wire::{
     ChangeKind, ChangeNotificationWire,
 };
 use std::{sync::Arc, time::Duration};
+use support::refusal::refusal;
 use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
@@ -963,7 +968,7 @@ async fn revision_delivery_filters_serialized_records_errors_and_sse_per_recipie
         .expect_err("active direct shares block revision")
         .to_string();
     assert!(
-        error.contains("Stop sharing this material before revising it"),
+        (error == refusal(MessageCodeWire::StopSharingFirst)),
         "{error}"
     );
     assert_eq!(store.event_count(), count);

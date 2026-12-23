@@ -343,10 +343,10 @@ pub(crate) fn refinement_failure(error: &ServerFnError) -> (Msg, bool) {
     match failure(error) {
         Failure::Unknown => (Msg::RefinementUnknown, false),
         Failure::Conflict => (Msg::RefinementConflict, true),
-        Failure::Rejected(message) if message == crate::machine_text::UNAVAILABLE => {
+        Failure::Rejected(refusal) if refusal.is(ideapot_wire::MessageCodeWire::NotFound) => {
             (Msg::TopicUnavailableLine, false)
         }
-        Failure::Rejected(message) => (Msg::RefinementRejected { message }, false),
+        Failure::Rejected(refusal) => (Msg::RefinementRejected(refusal), false),
     }
 }
 
@@ -877,26 +877,25 @@ mod tests {
 
     #[test]
     fn failure_classification_preserves_unknown_and_conflict() {
-        let (text, conflict) = refinement_failure(&ServerFnError::new(
-            "Context changed since you loaded it; reload to compare",
-        ));
+        use ideapot_wire::MessageCodeWire as C;
+        let (text, conflict) = refinement_failure(&crate::test_support::coded(C::ContextChanged));
         assert!(conflict);
         assert!(english(text).contains("Your refinement is kept. Reload"));
-        let (text, conflict) = refinement_failure(&ServerFnError::new("not found"));
+        let (text, conflict) = refinement_failure(&crate::test_support::coded(C::NotFound));
         assert_eq!(
             (english(text), conflict),
             ("Topic unavailable".into(), false)
         );
-        let (text, conflict) = refinement_failure(&ServerFnError::new("Only related members"));
+        let (text, conflict) =
+            refinement_failure(&crate::test_support::coded(C::RelatedMembersOnly));
         assert_eq!(
             (english(text), conflict),
             (
-                "Not submitted: Only related members. Your refinement is kept.".into(),
+                "Not submitted: Only related members can propose wording or state on this decision. Your refinement is kept.".into(),
                 false
             )
         );
-        let (text, conflict) =
-            refinement_failure(&ServerFnError::new("Topic workbench unavailable"));
+        let (text, conflict) = refinement_failure(&crate::test_support::coded(C::Unavailable));
         assert_eq!((text, conflict), (Msg::RefinementUnknown, false));
         let (text, conflict) =
             refinement_failure(&ServerFnError::StreamError("lost response".into()));

@@ -4,6 +4,7 @@
 //! every other command as it was.
 #![cfg(feature = "server")]
 mod support {
+    pub mod refusal;
     pub mod workbench;
 }
 
@@ -22,7 +23,9 @@ use ideapot_application::{
 use ideapot_kernel::Uuid;
 use ideapot_web::app_state::{init_app_state, AppState};
 use ideapot_wire::workbench::*;
+use ideapot_wire::MessageCodeWire;
 use std::sync::Arc;
+use support::refusal::refusal;
 use support::workbench::{actor, memo, submit};
 
 #[tokio::test]
@@ -97,12 +100,12 @@ async fn without_a_recovery_record_the_request_is_refused_and_nothing_else_chang
     let refused = submit(owner, Uuid::now_v7(), topic, request.clone())
         .await
         .expect_err("no record, no request");
-    assert!(refused.to_string().contains("unavailable"), "{refused}");
+    assert_eq!(refused.to_string(), refusal(MessageCodeWire::Unavailable));
     assert_eq!(store.events().len(), events);
     // A caller with no standing learns nothing of the deployment's state.
     let stranger = submit(outsider, Uuid::now_v7(), topic, request)
         .await
         .expect_err("not a member");
-    assert!(!stranger.to_string().contains("unavailable"), "{stranger}");
+    assert_ne!(stranger.to_string(), refusal(MessageCodeWire::Unavailable));
     assert_eq!(store.events().len(), events);
 }

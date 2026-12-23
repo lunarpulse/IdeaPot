@@ -33,15 +33,28 @@ use ideapot_application::{
     WorkbenchError, DOCX_MEDIA_TYPE, JPEG_MEDIA_TYPE, PNG_MEDIA_TYPE, WEBP_MEDIA_TYPE,
 };
 use ideapot_web::app_state::{app_state, AppState};
-use ideapot_wire::workbench::MaterialAttachmentWire;
+use ideapot_wire::{
+    workbench::MaterialAttachmentWire, ErrorEnvelopeWire, MessageCodeWire, OriginalKindWire,
+    WIRE_SCHEMA_VERSION,
+};
 
 /// Upload a PDF, DOCX or image original for a topic; the raw request body is the file.
 pub const UPLOAD_PATH: &str = "/api/topics/{topic_id}/attachments";
 /// Download the original bytes of a visible material.
 pub const ORIGINAL_PATH: &str = "/api/topics/{topic_id}/materials/{material_id}/original";
 
-/// Refusal of a name outside every upload channel.
-const UNSUPPORTED: &str = "The file is not a PDF, DOCX, PNG, JPEG or WebP original";
+/// A refusal: the status and the one versioned error envelope, a closed code
+/// with typed arguments and never a sentence; the screen words it.
+fn refusal(status: StatusCode, code: MessageCodeWire) -> Response {
+    (
+        status,
+        Json(ErrorEnvelopeWire {
+            schema_version: WIRE_SCHEMA_VERSION,
+            code,
+        }),
+    )
+        .into_response()
+}
 
 fn max_bytes(channel: InputChannel) -> u64 {
     match channel {
@@ -51,19 +64,12 @@ fn max_bytes(channel: InputChannel) -> u64 {
     }
 }
 
-fn too_large(channel: InputChannel) -> &'static str {
+/// The wire name of a channel's originals.
+fn kind_wire(channel: InputChannel) -> OriginalKindWire {
     match channel {
-        InputChannel::Pdf => "The PDF exceeds the input size limit",
-        InputChannel::Docx => "The DOCX exceeds the input size limit",
-        InputChannel::Image => "The image exceeds the input size limit",
-    }
-}
-
-fn wrong_kind(channel: InputChannel) -> &'static str {
-    match channel {
-        InputChannel::Pdf => "The file is not a PDF",
-        InputChannel::Docx => "The file is not a DOCX",
-        InputChannel::Image => "The file is not a PNG, JPEG or WebP image",
+        InputChannel::Pdf => OriginalKindWire::Pdf,
+        InputChannel::Docx => OriginalKindWire::Docx,
+        InputChannel::Image => OriginalKindWire::Image,
     }
 }
 
@@ -84,15 +90,12 @@ pub struct UploadQuery {
     material: Option<String>,
 }
 
-/// Refusal of a `material` query that is not a material id.
-const BAD_MATERIAL: &str = "The material of a revision upload must be a material id";
-
 /// The material a revision upload names, if any. Only an explicit, well-formed
 /// id links an upload to a material: nothing is inferred from the person or
 /// the topic.
-fn revision_target(material: Option<&str>) -> Result<Option<Uuid>, &'static str> {
+fn revision_target(material: Option<&str>) -> Result<Option<Uuid>, MessageCodeWire> {
     material
-        .map(|raw| Uuid::parse_str(raw).map_err(|_| BAD_MATERIAL))
+        .map(|raw| Uuid::parse_str(raw).map_err(|_| MessageCodeWire::InvalidRequest))
         .transpose()
 }
 
@@ -102,15 +105,14 @@ pub struct OriginalQuery {
 }
 
 fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, "not found").into_response()
+    refusal(StatusCode::NOT_FOUND, MessageCodeWire::NotFound)
 }
 
 fn unavailable() -> Response {
-    (
+    refusal(
         StatusCode::SERVICE_UNAVAILABLE,
-        "Topic workbench unavailable",
+        MessageCodeWire::Unavailable,
     )
-        .into_response()
 }
 
 /// The request principal, resolved the same way the server functions do:
@@ -155,11 +157,14 @@ pub async fn upload(
         Err(error) => return workbench_error(error.into()),
     }
     let Some((channel, media_type)) = query.filename.as_deref().and_then(original_kind) else {
-        return (StatusCode::UNPROCESSABLE_ENTITY, UNSUPPORTED).into_response();
+        return refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            MessageCodeWire::UnsupportedOriginal,
+        );
     };
     let target_material_id = match revision_target(query.material.as_deref()) {
         Ok(target) => target,
-        Err(reason) => return (StatusCode::UNPROCESSABLE_ENTITY, reason).into_response(),
+        Err(code) => return refusal(StatusCode::UNPROCESSABLE_ENTITY, code),
     };
     let limit = max_bytes(channel);
     let declared = parts
@@ -168,16 +173,31 @@ pub async fn upload(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse::<u64>().ok());
     if declared.is_some_and(|length| length > limit) {
-        return (StatusCode::PAYLOAD_TOO_LARGE, too_large(channel)).into_response();
+        return refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            MessageCodeWire::OriginalTooLarge {
+                kind: kind_wire(channel),
+            },
+        );
     }
     // The bounded read fails once the body passes the budget; a body that
     // cannot be read to the end is never stored either.
     let Ok(bytes) = to_bytes(body, usize::try_from(limit).unwrap_or(usize::MAX)).await else {
-        return (StatusCode::PAYLOAD_TOO_LARGE, too_large(channel)).into_response();
+        return refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            MessageCodeWire::OriginalTooLarge {
+                kind: kind_wire(channel),
+            },
+        );
     };
     // The signature decides the media type; it must be the one the name names.
     if signature_media_type(&bytes) != Some(media_type) {
-        return (StatusCode::UNPROCESSABLE_ENTITY, wrong_kind(channel)).into_response();
+        return refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            MessageCodeWire::NotOriginalOf {
+                kind: kind_wire(channel),
+            },
+        );
     }
     // AD-12: the shared path reserves the key for this principal and topic
     // before the bytes are stored, so an unregistered upload is reclaimed.
@@ -318,15 +338,21 @@ fn download_name(title: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{download_name, revision_target, Uuid, BAD_MATERIAL};
+    use super::{download_name, revision_target, MessageCodeWire, Uuid};
 
     #[test]
     fn a_revision_upload_names_its_material_only_by_a_well_formed_id() {
         let id = Uuid::from_u128(0x8170);
         assert_eq!(revision_target(None), Ok(None));
         assert_eq!(revision_target(Some(&id.to_string())), Ok(Some(id)));
-        assert_eq!(revision_target(Some("not-a-uuid")), Err(BAD_MATERIAL));
-        assert_eq!(revision_target(Some("")), Err(BAD_MATERIAL));
+        assert_eq!(
+            revision_target(Some("not-a-uuid")),
+            Err(MessageCodeWire::InvalidRequest)
+        );
+        assert_eq!(
+            revision_target(Some("")),
+            Err(MessageCodeWire::InvalidRequest)
+        );
     }
 
     #[test]

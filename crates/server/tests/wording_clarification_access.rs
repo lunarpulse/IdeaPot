@@ -6,6 +6,7 @@
 #![cfg(feature = "server")]
 mod support {
     pub mod job;
+    pub mod refusal;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -33,6 +34,7 @@ use ideapot_web::{
     wording_clarification::suggest_wording_clarification,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, TopicAgreementWire},
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
@@ -44,6 +46,7 @@ use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
 };
+use support::refusal::refusal;
 
 const TITLE: &str = "Clarification topic title";
 const PURPOSE: &str = "Clarification topic purpose";
@@ -766,7 +769,7 @@ async fn wording_clarification_is_owner_only_and_stays_in_the_owners_session() {
         .await
         .expect_err("a suggestion is not a shareable turn")
         .to_string();
-    assert!(refused.contains("not found"), "{refused}");
+    assert!(refused == refusal(MessageCodeWire::NotFound), "{refused}");
     let foreign = preview(observer, output_id)
         .await
         .expect_err("another member cannot select the owner's suggestion")

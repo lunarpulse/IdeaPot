@@ -14,7 +14,7 @@ use axum::{
 use ideapot_adapters::auth::{AccountStore, SessionStore};
 use ideapot_application::{with_request_principal, Actor, ActorKind, ClockPort, Principal};
 use ideapot_wire::{
-    ErrorCodeWire, ErrorEnvelopeWire, LoginRequestWire, SignedInWire, WIRE_SCHEMA_VERSION,
+    ErrorEnvelopeWire, LoginRequestWire, MessageCodeWire, SignedInWire, WIRE_SCHEMA_VERSION,
 };
 
 pub(crate) const SESSION_COOKIE: &str = "ip_session";
@@ -113,8 +113,7 @@ pub async fn authenticate_request(
             StatusCode::FORBIDDEN,
             Json(ErrorEnvelopeWire {
                 schema_version: WIRE_SCHEMA_VERSION,
-                code: ErrorCodeWire::Denied,
-                message: "write Origin does not match request Host".to_owned(),
+                code: MessageCodeWire::Denied,
             }),
         )
             .into_response();
@@ -144,8 +143,9 @@ pub async fn authenticate_request(
         return (
             StatusCode::UNAUTHORIZED,
             Json(UnauthenticatedWire {
-                message: "unauthenticated",
+                message: "Unauthenticated",
                 code: 401,
+                details: ideapot_wire::refusal_details(MessageCodeWire::Unauthenticated),
             }),
         )
             .into_response();
@@ -207,13 +207,19 @@ fn is_write(method: &Method) -> bool {
     )
 }
 /// Body of the 401 response for protected API paths. Field names follow the
-/// client's `ErrorPayload` (`message`, numeric `code`), not the versioned
-/// wire envelope, on purpose.
+/// client's `ErrorPayload` (`message`, numeric `code`, `details`), not the
+/// versioned wire envelope, on purpose; `details` carries the refusal code the
+/// screen words, and `message` only its name.
 #[derive(serde::Serialize)]
 struct UnauthenticatedWire {
     message: &'static str,
     code: u16,
+    details: ErrorDetails,
 }
+
+/// The JSON payload the client carries as a server error's details.
+#[allow(clippy::disallowed_types)]
+type ErrorDetails = serde_json::Value;
 
 /// Session lifetime gate for SSE delivery tasks: a token is active only
 /// while it still resolves against the session store at the current time.
@@ -379,7 +385,7 @@ mod tests {
             let envelope: ErrorEnvelopeWire =
                 serde_json::from_slice(&body).expect("versioned error envelope");
             assert_eq!(envelope.schema_version, WIRE_SCHEMA_VERSION);
-            assert_eq!(envelope.code, ErrorCodeWire::Denied);
+            assert_eq!(envelope.code, MessageCodeWire::Denied);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
@@ -428,7 +434,7 @@ mod tests {
         }
         let payload: ErrorPayloadProbe =
             serde_json::from_slice(&body).expect("client error payload shape");
-        assert_eq!(payload.message, "unauthenticated");
+        assert_eq!(payload.message, "Unauthenticated");
         assert_eq!(payload.code, 401);
     }
 }

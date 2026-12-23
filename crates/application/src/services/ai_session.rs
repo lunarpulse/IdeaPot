@@ -20,7 +20,7 @@ use ideapot_kernel::{
     sha2::{Digest, Sha256},
     Uuid,
 };
-use ideapot_wire::{JobKindWire, ProgressStageWire};
+use ideapot_wire::{JobKindWire, MessageCodeWire, ProgressStageWire};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,25 +51,15 @@ pub enum AiSessionCommandError {
     CallDenied,
     /// The admitted provider call did not produce a usable output.
     CallUnavailable,
-    Invalid(String),
+    /// A definite refusal of the request, as the closed code the screen words.
+    Invalid(MessageCodeWire),
 }
 impl core::fmt::Display for AiSessionCommandError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::Unauthenticated => "unauthenticated",
-            Self::NotFound => "not found",
-            Self::Denied => "request denied",
-            Self::BudgetExhausted => "question budget exhausted",
-            Self::Conflict => "command conflicts with prior state",
-            Self::Storage => "storage unavailable",
-            Self::ModelUnavailable => "model unavailable",
-            Self::InvalidModelResponse => "invalid model response",
-            Self::CallInterrupted => "admitted model call has no confirmed result",
-            Self::CallConflict => "admitted model call conflicted before recording",
-            Self::CallDenied => "admitted model call lost permission before recording",
-            Self::CallUnavailable => "admitted model call did not return a usable result",
-            Self::Invalid(reason) => reason,
-        })
+        match self {
+            Self::Invalid(code) => f.write_str(&ideapot_wire::refusal_token(*code)),
+            other => write!(f, "{other:?}"),
+        }
     }
 }
 impl std::error::Error for AiSessionCommandError {}
@@ -312,7 +302,7 @@ pub async fn ask_question_with_progress(
         )
     }) {
         return Err(AiSessionCommandError::Invalid(
-            "unknown facilitation mode".into(),
+            MessageCodeWire::InvalidRequest,
         ));
     }
     let key = IdempotencyKey {
@@ -482,7 +472,7 @@ pub async fn ask_question_with_progress(
             id,
         ) {
             return Err(AiSessionCommandError::Invalid(
-                super::context_assembler::SOURCE_NOT_SENT.into(),
+                MessageCodeWire::SourceNotSent,
             ));
         }
         perspective_records.insert(0, objection);
@@ -1113,14 +1103,14 @@ pub async fn compose_summary_with_progress(
     let impact = super::ai_impact::AiImpact::evaluate(owner, &snapshot, &view);
     if turn_ids.iter().any(|id| impact.is_stale(*id)) {
         return Err(AiSessionCommandError::Invalid(
-            "Evidence changed — regenerate before use".into(),
+            MessageCodeWire::EvidenceChanged,
         ));
     }
     // An earlier answer that rests on a connector material is never sent
     // again, even as a selected turn.
     if turn_ids.iter().any(|id| impact.is_connector_derived(*id)) {
         return Err(AiSessionCommandError::Invalid(
-            super::context_assembler::SOURCE_NOT_SENT.into(),
+            MessageCodeWire::SourceNotSent,
         ));
     }
     let deletion_roots =

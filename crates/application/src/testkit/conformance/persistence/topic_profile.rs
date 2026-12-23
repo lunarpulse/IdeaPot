@@ -190,9 +190,7 @@ pub(super) async fn topic_profile(
             action(1, "Second", "nobody-at-all", "Hand over")
         )
         .await,
-        Err(WorkbenchError::Invalid(
-            "The product owner must be a current topic member".into()
-        )),
+        Err(WorkbenchError::Invalid(MessageCodeWire::OwnerNotMember)),
         "topic_profile: non-member owner"
     );
     assert_eq!(
@@ -241,61 +239,67 @@ pub(super) async fn topic_profile(
     );
     assert_eq!(profile_events[1].requirements.version, 2);
 
-    // Where the backend knows the members' handles, the owner can be reassigned
-    // exactly by the rules: only the current owner, only to a current member,
-    // and no access changes.
+    // Every backend's fixture accounts carry handles, so the owner can be
+    // reassigned exactly by the rules: only the current owner, only to a
+    // current member, and no access changes.
     let snapshot = p
         .workbench
         .workbench_snapshot(topic)
         .await
         .unwrap()
         .unwrap();
-    let handle_of_member = snapshot.handles.get(&member).cloned();
-    if let Some(member_name) = handle_of_member {
-        assert_eq!(
-            run(
-                member,
-                0x318015,
-                action(2, "Third", &member_name, "Take over")
-            )
-            .await,
-            Err(WorkbenchError::Invalid(
-                "Only the current product owner can reassign the product owner".into()
-            )),
-            "topic_profile: non-owner reassignment"
-        );
+    let member_name = snapshot
+        .handles
+        .get(&member)
+        .cloned()
+        .expect("topic_profile: the second principal has a handle");
+    assert!(
+        snapshot.handles.contains_key(&owner),
+        "topic_profile: owner handle"
+    );
+    assert_eq!(
+        run(
+            member,
+            0x318015,
+            action(2, "Third", &member_name, "Take over")
+        )
+        .await,
+        Err(WorkbenchError::Invalid(
+            MessageCodeWire::OwnerChangeNotAllowed
+        )),
+        "topic_profile: non-owner reassignment"
+    );
+    run(
+        owner,
+        0x318016,
+        action(2, "Third", &member_name, "Hand over"),
+    )
+    .await
+    .expect("topic_profile: reassignment");
+    let view = service.read(member, topic).await.unwrap();
+    assert_eq!(view.profile.product_owner, member_name);
+    let access = p
+        .access
+        .topic_access_snapshot(topic)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        access.facts.members, members,
+        "topic_profile: owner change grants no access"
+    );
+    assert_eq!(
         run(
             owner,
-            0x318016,
-            action(2, "Third", &member_name, "Hand over"),
+            0x318017,
+            action(3, "Fourth", &owner_name, "Take back")
         )
-        .await
-        .expect("topic_profile: reassignment");
-        let view = service.read(member, topic).await.unwrap();
-        assert_eq!(view.profile.product_owner, member_name);
-        let access = p
-            .access
-            .topic_access_snapshot(topic)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            access.facts.members, members,
-            "topic_profile: owner change grants no access"
-        );
-        assert_eq!(
-            run(
-                owner,
-                0x318017,
-                action(3, "Fourth", &owner_name, "Take back")
-            )
-            .await,
-            Err(WorkbenchError::Invalid(
-                "Only the current product owner can reassign the product owner".into()
-            )),
-            "topic_profile: former owner reassignment"
-        );
-    }
+        .await,
+        Err(WorkbenchError::Invalid(
+            MessageCodeWire::OwnerChangeNotAllowed
+        )),
+        "topic_profile: former owner reassignment"
+    );
     transcript.push_str(
         "topic_profile: member_revision replay stale_conflict non_member_owner_refused history identity_kept owner_rules\n",
     );

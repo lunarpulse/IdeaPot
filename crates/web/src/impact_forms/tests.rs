@@ -5,6 +5,7 @@ use crate::form::{FormModel, Submission};
 use crate::i18n::Text;
 use crate::topic_frame::{FrameLatch, ReadTriggers};
 use ideapot_wire::agreement::TopicAgreementWire;
+use ideapot_wire::MessageCodeWire;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -23,7 +24,7 @@ fn lost() -> ServerFnError {
 }
 
 fn conflict() -> ServerFnError {
-    ServerFnError::new(crate::machine_text::CONFLICT)
+    crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged)
 }
 
 fn sent<F, R>(submission: Submission<F, R>) -> R {
@@ -980,54 +981,62 @@ fn render<P: Clone + 'static, M: 'static>(
     dioxus_ssr::render(&dom)
 }
 
-/// The objection form drawn with the server's `message` on `field`.
-fn linked_on_raise(field: RaiseField, message: &str) -> bool {
+/// The objection form drawn with the refusal of `code` on `field`.
+fn linked_on_raise(field: RaiseField, code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
     let html = render(
         RaiseViewHarness,
         RaiseViewHarnessProps {
             issues: vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            status: Some(FormStatus::Rejected(message.into())),
+            status: Some(FormStatus::Rejected(refusal)),
         },
     );
-    linked(&html, &field.id("raise-scope-objection"), message)
+    linked(&html, &field.id("raise-scope-objection"), &message)
 }
 
-/// The judgment form drawn with the server's `message` on `field`.
-fn linked_on_judge(field: JudgeField, message: &str) -> bool {
+/// The judgment form drawn with the refusal of `code` on `field`.
+fn linked_on_judge(field: JudgeField, code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
     let html = render(
         JudgeViewHarness,
         JudgeViewHarnessProps {
             issues: vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            status: Some(FormStatus::Rejected(message.into())),
+            status: Some(FormStatus::Rejected(refusal)),
         },
     );
-    linked(&html, &field.id("judge-scope-objection-1"), message)
+    linked(&html, &field.id("judge-scope-objection-1"), &message)
 }
 
-/// The registration drawn with the server's `message` on `field`.
-fn linked_on_register(field: RegisterField, message: &str) -> bool {
+/// The registration drawn with the refusal of `code` on `field`.
+fn linked_on_register(field: RegisterField, code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
     let html = render(
         RegisterViewHarness,
         RegisterViewHarnessProps {
             issues: vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            status: Some(FormStatus::Rejected(message.into())),
+            status: Some(FormStatus::Rejected(refusal)),
         },
     );
-    linked(&html, &field.id("register-execution"), message)
+    linked(&html, &field.id("register-execution"), &message)
 }
 
 /// The progress (`completes = false`) or completion note drawn with the
-/// server's `message` on its note.
-fn linked_on_note(completes: bool, message: &str) -> bool {
+/// refusal of `code` on its note.
+fn linked_on_note(completes: bool, code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
     let base = if completes {
         "record-completion-1"
     } else {
@@ -1039,51 +1048,55 @@ fn linked_on_note(completes: bool, message: &str) -> bool {
             completes,
             issues: vec![Issue {
                 field: ProgressField::Note,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            status: Some(FormStatus::Rejected(message.into())),
+            status: Some(FormStatus::Rejected(refusal)),
         },
     );
     linked(
         &html,
         &ProgressSpec::field_id(ProgressField::Note, base),
-        message,
+        &message,
     )
 }
 
-/// The judgment on an execution drawn with the server's `message` on
+/// The judgment on an execution drawn with the refusal of `code` on
 /// `field`.
-fn linked_on_judgment(field: JudgmentField, message: &str) -> bool {
+fn linked_on_judgment(field: JudgmentField, code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
     let html = render(
         JudgmentViewHarness,
         JudgmentViewHarnessProps {
             issues: vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            status: Some(FormStatus::Rejected(message.into())),
+            status: Some(FormStatus::Rejected(refusal)),
         },
     );
-    linked(&html, &field.id("state-judgment-1"), message)
+    linked(&html, &field.id("state-judgment-1"), &message)
 }
 
-/// The no-change confirmation of reconsideration 1 drawn with the server's
-/// `message` on its reason.
-fn linked_on_no_change(message: &str) -> bool {
+/// The no-change confirmation of reconsideration 1 drawn with the refusal
+/// of `code` on its reason.
+fn linked_on_no_change(code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
     let html = render(
         NoChangeViewHarness,
         NoChangeViewHarnessProps {
             issues: vec![Issue {
                 field: NoChangeField::Reason,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }],
-            status: Some(FormStatus::Rejected(message.into())),
+            status: Some(FormStatus::Rejected(refusal)),
         },
     );
     linked(
         &html,
         &NoChangeSpec::field_id(NoChangeField::Reason, "confirm-no-change-1"),
-        message,
+        &message,
     )
 }
 
@@ -1114,539 +1127,208 @@ fn note_draft(completes: bool, note: &str) -> ProgressDraft {
     }
 }
 
-/// The control each S-09 form ties the server's `message` to, in the order
+/// The control each S-09 form ties the refusal of `code` to, in the order
 /// objection, objection judgment, registration, progress note, completion
 /// note, execution judgment, no-change confirmation; `None` where the form
 /// does not map it.
-fn mapped_controls(message: &str) -> [Option<String>; 7] {
+fn mapped_controls(code: MessageCodeWire) -> [Option<String>; 7] {
+    let refusal = crate::test_support::refusal(code);
     [
-        RaiseObjectionSpec::server_field(message).map(|field| field.id("raise-scope-objection")),
-        JudgeObjectionSpec::server_field(message).map(|field| field.id("judge-scope-objection-1")),
-        RegisterExecutionSpec::server_field(message).map(|field| field.id("register-execution")),
-        ProgressSpec::server_field_in(&note_draft(false, ""), message)
+        RaiseObjectionSpec::server_field(refusal).map(|field| field.id("raise-scope-objection")),
+        JudgeObjectionSpec::server_field(refusal).map(|field| field.id("judge-scope-objection-1")),
+        RegisterExecutionSpec::server_field(refusal).map(|field| field.id("register-execution")),
+        ProgressSpec::server_field_in(&note_draft(false, ""), refusal)
             .map(|field| ProgressSpec::field_id(field, "record-progress-1")),
-        ProgressSpec::server_field_in(&note_draft(true, ""), message)
+        ProgressSpec::server_field_in(&note_draft(true, ""), refusal)
             .map(|field| ProgressSpec::field_id(field, "record-completion-1")),
-        ExecutionJudgmentSpec::server_field(message).map(|field| field.id("state-judgment-1")),
-        NoChangeSpec::server_field(message)
+        ExecutionJudgmentSpec::server_field(refusal).map(|field| field.id("state-judgment-1")),
+        NoChangeSpec::server_field(refusal)
             .map(|field| NoChangeSpec::field_id(field, "confirm-no-change-1")),
     ]
 }
 
-/// For each S-09 form that maps `message` (in [`mapped_controls`]' order):
+/// For each S-09 form that maps `code` (in [`mapped_controls`]' order):
 /// whether it shows it on the field's control. `None` where the form does
 /// not map it.
-fn linked_per_form(message: &str) -> [Option<bool>; 7] {
+fn linked_per_form(code: MessageCodeWire) -> [Option<bool>; 7] {
+    let refusal = crate::test_support::refusal(code);
     [
-        RaiseObjectionSpec::server_field(message).map(|field| linked_on_raise(field, message)),
-        JudgeObjectionSpec::server_field(message).map(|field| linked_on_judge(field, message)),
-        RegisterExecutionSpec::server_field(message)
-            .map(|field| linked_on_register(field, message)),
-        ProgressSpec::server_field_in(&note_draft(false, ""), message)
-            .map(|_| linked_on_note(false, message)),
-        ProgressSpec::server_field_in(&note_draft(true, ""), message)
-            .map(|_| linked_on_note(true, message)),
-        ExecutionJudgmentSpec::server_field(message)
-            .map(|field| linked_on_judgment(field, message)),
-        NoChangeSpec::server_field(message).map(|_| linked_on_no_change(message)),
+        RaiseObjectionSpec::server_field(refusal).map(|field| linked_on_raise(field, code)),
+        JudgeObjectionSpec::server_field(refusal).map(|field| linked_on_judge(field, code)),
+        RegisterExecutionSpec::server_field(refusal).map(|field| linked_on_register(field, code)),
+        ProgressSpec::server_field_in(&note_draft(false, ""), refusal)
+            .map(|_| linked_on_note(false, code)),
+        ProgressSpec::server_field_in(&note_draft(true, ""), refusal)
+            .map(|_| linked_on_note(true, code)),
+        ExecutionJudgmentSpec::server_field(refusal).map(|field| linked_on_judgment(field, code)),
+        NoChangeSpec::server_field(refusal).map(|_| linked_on_no_change(code)),
     ]
 }
 
-/// Whether the server's `message` shows on every S-09 form that maps it, and
+/// Whether the refusal of `code` shows on every S-09 form that maps it, and
 /// on at least one.
-pub(crate) fn server_message_is_linked(message: &str) -> bool {
-    let found = linked_per_form(message);
+pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+    let found = linked_per_form(code);
     found.iter().flatten().any(|linked| *linked) && found.iter().flatten().all(|linked| *linked)
 }
 
-/// Every S-09 server sentence a form maps, written out form by form (in
+/// Every S-09 refusal a form maps, written out form by form (in
 /// [`mapped_controls`]' order): the control it is shown on.
-fn expected_mappings() -> Vec<(&'static str, [Option<&'static str>; 7])> {
-    let raise = |control| [Some(control), None, None, None, None, None, None];
-    let register = |control| [None, None, Some(control), None, None, None, None];
-    let judgment = |control| [None, None, None, None, None, Some(control), None];
-    let no_change = |control| [None, None, None, None, None, None, Some(control)];
-    // A reason sentence: the objection's (when it maps it), the objection
-    // judgment's, the execution judgment's and the no-change
-    // confirmation's (when it maps it).
-    let reason = |raise, confirmation| {
-        [
-            raise,
-            Some("judge-scope-objection-1-reason"),
-            None,
-            None,
-            None,
-            Some("state-judgment-1-reason"),
-            confirmation,
+fn expected_mappings() -> Vec<(MessageCodeWire, [Option<&'static str>; 7])> {
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+    let at = |index: usize, control| {
+        let mut row = [None; 7];
+        row[index] = Some(control);
+        row
+    };
+    // The three rules every text input shares, for one field and its limit.
+    let rules = |field, limit, row: [Option<&'static str>; 7]| {
+        vec![
+            (C::Required { field }, row),
+            (C::ControlCharacters { field }, row),
+            (C::TooLong { field, limit }, row),
         ]
     };
-    let notes = [
-        None,
-        None,
-        None,
-        Some("record-progress-1-note"),
-        Some("record-completion-1-note"),
-        None,
-        None,
-    ];
-    vec![
-        (
-            "Describe how the decision affects you.",
-            raise("raise-scope-objection-impact"),
-        ),
-        (
-            "Remove control characters from the impact.",
-            raise("raise-scope-objection-impact"),
-        ),
-        (
-            "Keep the impact to 1000 characters or fewer.",
-            raise("raise-scope-objection-impact"),
-        ),
-        (
-            "Explain why you should take part in the decision.",
-            raise("raise-scope-objection-reason"),
-        ),
-        (
-            "Remove control characters from the reason.",
-            reason(
-                Some("raise-scope-objection-reason"),
-                Some("confirm-no-change-1-reason"),
-            ),
-        ),
-        (
-            "Keep the reason to 1000 characters or fewer.",
-            reason(
-                Some("raise-scope-objection-reason"),
-                Some("confirm-no-change-1-reason"),
-            ),
-        ),
-        ("Give a reason for your judgment.", reason(None, None)),
-        ("Name the execution.", register("register-execution-name")),
-        (
-            "Keep the execution name on one line.",
-            register("register-execution-name"),
-        ),
-        (
-            "Keep the execution name to 120 characters or fewer.",
-            register("register-execution-name"),
-        ),
-        (
-            "Describe the execution.",
-            register("register-execution-description"),
-        ),
-        (
-            "Remove control characters from the description.",
-            register("register-execution-description"),
-        ),
-        (
-            "Keep the description to 2000 characters or fewer.",
-            register("register-execution-description"),
-        ),
-        (
-            "Choose a related member as the assignee.",
-            register("register-execution-assignee"),
-        ),
-        (
-            "Write a progress note.",
-            [
-                None,
-                None,
-                None,
-                Some("record-progress-1-note"),
-                None,
-                None,
-                None,
-            ],
-        ),
-        (
-            "Write a completion note.",
-            [
-                None,
-                None,
-                None,
-                None,
-                Some("record-completion-1-note"),
-                None,
-                None,
-            ],
-        ),
-        ("Remove control characters from the note.", notes),
-        ("Keep the note to 1000 characters or fewer.", notes),
-        (
-            "State the risk and conditions for this judgment.",
-            judgment("state-judgment-1-conditions"),
-        ),
-        (
-            "Remove control characters from the risk and conditions.",
-            judgment("state-judgment-1-conditions"),
-        ),
-        (
-            "Keep the risk and conditions to 1000 characters or fewer.",
-            judgment("state-judgment-1-conditions"),
-        ),
-        (
-            "State when this judgment should be reviewed.",
-            judgment("state-judgment-1-review-condition"),
-        ),
-        (
-            "Remove control characters from the review condition.",
-            judgment("state-judgment-1-review-condition"),
-        ),
-        (
-            "Keep the review condition to 500 characters or fewer.",
-            judgment("state-judgment-1-review-condition"),
-        ),
-        (
-            "A halted execution can only be stopped or resumed.",
-            judgment("state-judgment-1-judgment"),
-        ),
-        (
-            "A stopped execution can only be kept stopped or resumed.",
-            judgment("state-judgment-1-judgment"),
-        ),
-        (
-            "Only a stopped execution can be resumed.",
-            judgment("state-judgment-1-judgment"),
-        ),
-        (
-            "Give a reason why no change is needed.",
-            no_change("confirm-no-change-1-reason"),
-        ),
-    ]
-}
-
-/// The table's S-09 rows, written out in its order: a reason sentence once
-/// for an objection's reason, once for its judgment's and once for an
-/// execution judgment's (and once for a no-change confirmation's, with its
-/// own sentence); a note sentence once for each note.
-fn expected_rows() -> Vec<(&'static str, &'static str)> {
-    vec![
-        (
-            "Describe how the decision affects you.",
-            crate::machine_text::SCOPE_OBJECTION_IMPACT,
-        ),
-        (
-            "Remove control characters from the impact.",
-            crate::machine_text::SCOPE_OBJECTION_IMPACT,
-        ),
-        (
-            "Keep the impact to 1000 characters or fewer.",
-            crate::machine_text::SCOPE_OBJECTION_IMPACT,
-        ),
-        (
-            "Explain why you should take part in the decision.",
-            crate::machine_text::SCOPE_OBJECTION_REASON,
-        ),
-        (
-            "Remove control characters from the reason.",
-            crate::machine_text::SCOPE_OBJECTION_REASON,
-        ),
-        (
-            "Keep the reason to 1000 characters or fewer.",
-            crate::machine_text::SCOPE_OBJECTION_REASON,
-        ),
-        (
-            "Give a reason for your judgment.",
-            crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
-        ),
-        (
-            "Remove control characters from the reason.",
-            crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
-        ),
-        (
-            "Keep the reason to 1000 characters or fewer.",
-            crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
-        ),
-        ("Name the execution.", crate::machine_text::EXECUTION_NAME),
-        (
-            "Keep the execution name on one line.",
-            crate::machine_text::EXECUTION_NAME,
-        ),
-        (
-            "Keep the execution name to 120 characters or fewer.",
-            crate::machine_text::EXECUTION_NAME,
-        ),
-        (
-            "Describe the execution.",
-            crate::machine_text::EXECUTION_DESCRIPTION,
-        ),
-        (
-            "Remove control characters from the description.",
-            crate::machine_text::EXECUTION_DESCRIPTION,
-        ),
-        (
-            "Keep the description to 2000 characters or fewer.",
-            crate::machine_text::EXECUTION_DESCRIPTION,
-        ),
-        (
-            "Choose a related member as the assignee.",
-            crate::machine_text::EXECUTION_ASSIGNEE,
-        ),
-        (
-            "Write a progress note.",
-            crate::machine_text::EXECUTION_PROGRESS_NOTE,
-        ),
-        (
-            "Write a completion note.",
-            crate::machine_text::EXECUTION_COMPLETION_NOTE,
-        ),
-        (
-            "Remove control characters from the note.",
-            crate::machine_text::EXECUTION_PROGRESS_NOTE,
-        ),
-        (
-            "Remove control characters from the note.",
-            crate::machine_text::EXECUTION_COMPLETION_NOTE,
-        ),
-        (
-            "Keep the note to 1000 characters or fewer.",
-            crate::machine_text::EXECUTION_PROGRESS_NOTE,
-        ),
-        (
-            "Keep the note to 1000 characters or fewer.",
-            crate::machine_text::EXECUTION_COMPLETION_NOTE,
-        ),
-        (
-            "Give a reason for your judgment.",
-            crate::machine_text::EXECUTION_REASON,
-        ),
-        (
-            "Remove control characters from the reason.",
-            crate::machine_text::EXECUTION_REASON,
-        ),
-        (
-            "Keep the reason to 1000 characters or fewer.",
-            crate::machine_text::EXECUTION_REASON,
-        ),
-        (
-            "State the risk and conditions for this judgment.",
-            crate::machine_text::EXECUTION_CONDITIONS,
-        ),
-        (
-            "Remove control characters from the risk and conditions.",
-            crate::machine_text::EXECUTION_CONDITIONS,
-        ),
-        (
-            "Keep the risk and conditions to 1000 characters or fewer.",
-            crate::machine_text::EXECUTION_CONDITIONS,
-        ),
-        (
-            "State when this judgment should be reviewed.",
-            crate::machine_text::EXECUTION_REVIEW_CONDITION,
-        ),
-        (
-            "Remove control characters from the review condition.",
-            crate::machine_text::EXECUTION_REVIEW_CONDITION,
-        ),
-        (
-            "Keep the review condition to 500 characters or fewer.",
-            crate::machine_text::EXECUTION_REVIEW_CONDITION,
-        ),
-        (
-            "A halted execution can only be stopped or resumed.",
-            crate::machine_text::EXECUTION_JUDGMENT,
-        ),
-        (
-            "A stopped execution can only be kept stopped or resumed.",
-            crate::machine_text::EXECUTION_JUDGMENT,
-        ),
-        (
-            "Only a stopped execution can be resumed.",
-            crate::machine_text::EXECUTION_JUDGMENT,
-        ),
-        (
-            "Give a reason why no change is needed.",
-            crate::machine_text::RECONSIDERATION_REASON,
-        ),
-        (
-            "Remove control characters from the reason.",
-            crate::machine_text::RECONSIDERATION_REASON,
-        ),
-        (
-            "Keep the reason to 1000 characters or fewer.",
-            crate::machine_text::RECONSIDERATION_REASON,
-        ),
-    ]
+    let mut rows = Vec::new();
+    rows.extend(rules(
+        F::ObjectionImpact,
+        1000,
+        at(0, "raise-scope-objection-impact"),
+    ));
+    rows.extend(rules(
+        F::ObjectionParticipationReason,
+        1000,
+        at(0, "raise-scope-objection-reason"),
+    ));
+    rows.extend(rules(
+        F::ObjectionJudgeReason,
+        1000,
+        at(1, "judge-scope-objection-1-reason"),
+    ));
+    rows.extend(rules(
+        F::ExecutionReason,
+        1000,
+        at(5, "state-judgment-1-reason"),
+    ));
+    rows.extend(rules(
+        F::ReconsiderationReason,
+        1000,
+        at(6, "confirm-no-change-1-reason"),
+    ));
+    rows.extend(rules(
+        F::ExecutionName,
+        120,
+        at(2, "register-execution-name"),
+    ));
+    rows.push((
+        C::OneLine {
+            field: F::ExecutionName,
+        },
+        at(2, "register-execution-name"),
+    ));
+    rows.extend(rules(
+        F::ExecutionDescription,
+        2000,
+        at(2, "register-execution-description"),
+    ));
+    rows.push((
+        C::Choose {
+            field: F::ExecutionAssignee,
+        },
+        at(2, "register-execution-assignee"),
+    ));
+    rows.extend(rules(
+        F::ExecutionProgressNote,
+        1000,
+        at(3, "record-progress-1-note"),
+    ));
+    rows.extend(rules(
+        F::ExecutionCompletionNote,
+        1000,
+        at(4, "record-completion-1-note"),
+    ));
+    rows.extend(rules(
+        F::ExecutionConditions,
+        1000,
+        at(5, "state-judgment-1-conditions"),
+    ));
+    rows.extend(rules(
+        F::ExecutionReviewCondition,
+        500,
+        at(5, "state-judgment-1-review-condition"),
+    ));
+    for code in [
+        C::ExecutionJudgmentHalted,
+        C::ExecutionJudgmentStopped,
+        C::ExecutionJudgmentResume,
+    ] {
+        rows.push((code, at(5, "state-judgment-1-judgment")));
+    }
+    rows
 }
 
 #[test]
-fn every_s09_server_sentence_has_its_explicit_form_and_field() {
-    // The client's rules say what the server says.
-    for (rule, sentence) in [
-        (
-            Msg::ScopeImpactRequired,
-            "Describe how the decision affects you.",
-        ),
-        (
-            Msg::ScopeImpactControl,
-            "Remove control characters from the impact.",
-        ),
-        (
-            Msg::ScopeImpactTooLong,
-            "Keep the impact to 1000 characters or fewer.",
-        ),
-        (
-            Msg::ScopeReasonRequired,
-            "Explain why you should take part in the decision.",
-        ),
-        (
-            Msg::ReasonControl,
-            "Remove control characters from the reason.",
-        ),
-        (
-            Msg::ReasonTooLong,
-            "Keep the reason to 1000 characters or fewer.",
-        ),
-        (
-            Msg::JudgmentReasonRequired,
-            "Give a reason for your judgment.",
-        ),
-        (Msg::ExecutionNameRequired, "Name the execution."),
-        (
-            Msg::ExecutionNameOneLine,
-            "Keep the execution name on one line.",
-        ),
-        (
-            Msg::ExecutionNameTooLong,
-            "Keep the execution name to 120 characters or fewer.",
-        ),
-        (Msg::ExecutionDescriptionRequired, "Describe the execution."),
-        (
-            Msg::ExecutionDescriptionControl,
-            "Remove control characters from the description.",
-        ),
-        (
-            Msg::ExecutionDescriptionTooLong,
-            "Keep the description to 2000 characters or fewer.",
-        ),
-        (
-            Msg::AssigneeRequired,
-            "Choose a related member as the assignee.",
-        ),
-        (Msg::ProgressNoteRequired, "Write a progress note."),
-        (Msg::CompletionNoteRequired, "Write a completion note."),
-        (Msg::NoteControl, "Remove control characters from the note."),
-        (
-            Msg::NoteTooLong,
-            "Keep the note to 1000 characters or fewer.",
-        ),
-        (
-            Msg::ConditionsRequired,
-            "State the risk and conditions for this judgment.",
-        ),
-        (
-            Msg::ConditionsControl,
-            "Remove control characters from the risk and conditions.",
-        ),
-        (
-            Msg::ConditionsTooLong,
-            "Keep the risk and conditions to 1000 characters or fewer.",
-        ),
-        (
-            Msg::ReviewConditionRequired,
-            "State when this judgment should be reviewed.",
-        ),
-        (
-            Msg::ReviewConditionControl,
-            "Remove control characters from the review condition.",
-        ),
-        (
-            Msg::ReviewConditionTooLong,
-            "Keep the review condition to 500 characters or fewer.",
-        ),
-        (
-            Msg::NoChangeReasonRequired,
-            "Give a reason why no change is needed.",
-        ),
-    ] {
-        assert_eq!(en().get(rule), sentence);
-    }
-    for (message, controls) in expected_mappings() {
-        assert_eq!(
-            mapped_controls(message),
-            controls.map(|control| control.map(str::to_owned)),
-            "{message}"
-        );
+fn every_s09_refusal_has_its_explicit_form_and_field() {
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+    for (code, expected) in expected_mappings() {
+        let controls = mapped_controls(code);
+        for index in 0..7 {
+            assert_eq!(
+                controls[index].as_deref(),
+                expected[index],
+                "{code:?} on form {index}"
+            );
+        }
         // And the drawn control of each mapping form shows it.
-        assert_eq!(
-            linked_per_form(message),
-            controls.map(|control| control.map(|_| true)),
-            "{message}"
-        );
+        let drawn = expected.map(|control| control.map(|_| true));
+        assert_eq!(linked_per_form(code), drawn, "{code:?}");
     }
-    // The table's S-09 rows are exactly these, no more and no fewer.
-    let names = [
-        crate::machine_text::SCOPE_OBJECTION_IMPACT,
-        crate::machine_text::SCOPE_OBJECTION_REASON,
-        crate::machine_text::SCOPE_OBJECTION_JUDGMENT,
-        crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
-        crate::machine_text::EXECUTION_NAME,
-        crate::machine_text::EXECUTION_DESCRIPTION,
-        crate::machine_text::EXECUTION_ASSIGNEE,
-        crate::machine_text::EXECUTION_REVERSIBILITY,
-        crate::machine_text::EXECUTION_PROGRESS_NOTE,
-        crate::machine_text::EXECUTION_COMPLETION_NOTE,
-        crate::machine_text::EXECUTION_JUDGMENT,
-        crate::machine_text::EXECUTION_REASON,
-        crate::machine_text::EXECUTION_CONDITIONS,
-        crate::machine_text::EXECUTION_REVIEW_CONDITION,
-        crate::machine_text::RECONSIDERATION_REASON,
-    ];
-    let rows: Vec<(&str, &str)> = crate::machine_text::SERVER_FIELD_ERRORS
-        .iter()
-        .filter(|(_, name)| names.contains(name))
-        .copied()
-        .collect();
-    assert_eq!(rows, expected_rows());
-    // No other sentence of the table is mapped by any of the forms (the
-    // S-02, S-06 and other reasons among them: their names are not these
-    // forms').
-    let mapped: Vec<&str> = expected_mappings()
-        .iter()
-        .map(|(message, _)| *message)
-        .collect();
-    for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-        if mapped.contains(message) {
+    // No other closed code is mapped by any of the forms (the S-02, S-06 and
+    // other reasons among them: their fields are not these forms').
+    let mapped: Vec<MessageCodeWire> = expected_mappings().iter().map(|(code, _)| *code).collect();
+    for code in MessageCodeWire::SAMPLES {
+        if mapped.contains(code) || code.field().is_none() {
             continue;
         }
-        assert_eq!(linked_per_form(message), [None; 7], "{message}");
+        assert_eq!(linked_per_form(*code), [None; 7], "{code:?}");
     }
     // A refusal without a field (a permission, a decided objection, an
     // execution's completion or state) is the status line's.
     for refusal in [
-        "Only the topic owner, the objector and the related members judge a participation objection.",
-        "You already have an open participation objection on this topic.",
-        "This participation objection is already decided.",
-        "Choose Accept or Reject.",
-        "Only related members can register executions.",
-        "Register executions after the decision is official.",
-        "Only related members and the assignee can record progress.",
-        "Only the topic owner and related members can state a judgment on an execution.",
-        "This execution is complete.",
-        "This execution is stopped. Progress and completion are recorded again only after every required judge states Resume.",
-        "This execution is halted pending a joint judgment. Progress and completion are recorded again only after every required judge states Resume.",
-        "Choose a judgment.",
-        "Choose whether the execution can be reversed.",
-        "Only a person can confirm that no change is needed.",
-        "Only related members can confirm that no change is needed.",
-        "There is no open reconsideration to confirm.",
-        "You already confirmed at this topic version that no change is needed.",
+        C::ScopeNotMember,
+        C::ScopeAlreadyRelated,
+        C::ScopeObjectionOpen,
+        C::ScopeNotParty,
+        C::ScopeObjectionDecided,
+        C::ScopeObjectionSuperseded,
+        C::ExecutionNeedsOfficial,
+        C::ExecutionNotRelated,
+        C::ExecutionNotRecorder,
+        C::ExecutionNotJudge,
+        C::ExecutionCompleted,
+        C::ExecutionStopped,
+        C::ExecutionHalted,
+        C::PersonRequired,
+        C::ReconsiderationNotRelated,
+        C::NoOpenReconsideration,
+        C::ReconsiderationConfirmed,
     ] {
-        assert_eq!(linked_per_form(refusal), [None; 7], "{refusal}");
+        assert_eq!(linked_per_form(refusal), [None; 7], "{refusal:?}");
     }
-    // Negative controls: sentences that are not exactly the server's are tied
-    // to nothing, and the check finds a control without the sentence.
+    // Negative controls: codes of other forms' fields are tied to nothing,
+    // and the check finds a control without the sentence.
     for near in [
-        "Describe how the decision affects you",
-        "Give a reason for your judgment",
-        "A reason is required",
-        "Reason is required",
-        "Write a progress note",
-        "Name the execution",
-        "Give a reason why no change is needed",
+        C::Required { field: F::Reason },
+        C::Required {
+            field: F::AlignmentReason,
+        },
+        C::Required {
+            field: F::ChangeReason,
+        },
+        C::Required { field: F::Purpose },
     ] {
-        assert_eq!(linked_per_form(near), [None; 7], "{near}");
-        assert!(!server_message_is_linked(near), "{near}");
+        assert_eq!(linked_per_form(near), [None; 7], "{near:?}");
+        assert!(!server_code_is_linked(near), "{near:?}");
     }
     let without = render(
         RaiseViewHarness,
@@ -1658,7 +1340,9 @@ fn every_s09_server_sentence_has_its_explicit_form_and_field() {
     assert!(!linked(
         &without,
         "raise-scope-objection-impact",
-        "Describe how the decision affects you."
+        &crate::test_support::said(C::Required {
+            field: F::ObjectionImpact
+        })
     ));
 }
 
@@ -1983,16 +1667,22 @@ fn a_note_is_required_for_progress_and_completion() {
     // Each note takes only its own server sentences.
     let progress = note_draft(false, "");
     let completion = note_draft(true, "");
+    let completion_note = crate::test_support::refusal(ideapot_wire::MessageCodeWire::Required {
+        field: ideapot_wire::RefusalFieldWire::ExecutionCompletionNote,
+    });
+    let progress_note = crate::test_support::refusal(ideapot_wire::MessageCodeWire::Required {
+        field: ideapot_wire::RefusalFieldWire::ExecutionProgressNote,
+    });
     assert_eq!(
-        ProgressSpec::server_field_in(&progress, "Write a completion note."),
+        ProgressSpec::server_field_in(&progress, completion_note),
         None
     );
     assert_eq!(
-        ProgressSpec::server_field_in(&completion, "Write a completion note."),
+        ProgressSpec::server_field_in(&completion, completion_note),
         Some(Note)
     );
     assert_eq!(
-        ProgressSpec::server_field_in(&completion, "Write a progress note."),
+        ProgressSpec::server_field_in(&completion, progress_note),
         None
     );
     // The two forms of an execution never share a key, nor with another's.

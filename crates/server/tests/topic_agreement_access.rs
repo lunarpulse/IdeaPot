@@ -2,6 +2,9 @@
 //! Request-scoped S-08 identities, serialized privacy, and reflected-read delivery.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     handle_membership, handle_open_topic,
@@ -26,11 +29,13 @@ use ideapot_web::{
     agreement::{read_topic_agreement, read_topic_agreement_reflected, submit_agreement},
     app_state::{init_app_state, AppState},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{agreement::*, workbench::WorkbenchResultWire, ReflectedReadWire};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use support::refusal::refusal;
 use tokio::sync::Notify;
 
 struct PausedContent {
@@ -469,14 +474,11 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
         )
         .await
         .expect_err("invalid cursor");
-        assert_eq!(
-            error.to_string(),
-            dioxus::prelude::ServerFnError::new("request failed").to_string()
-        );
+        assert_eq!(error.to_string(), refusal(MessageCodeWire::Unavailable));
     }
 
     let missing = Uuid::now_v7();
-    let not_found = dioxus::prelude::ServerFnError::new("not found").to_string();
+    let not_found = refusal(MessageCodeWire::NotFound);
     for target in [
         topic.to_string(),
         missing.to_string(),
@@ -571,10 +573,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
                 .await
                 .expect_err("different payload")
                 .to_string(),
-            dioxus::prelude::ServerFnError::new(
-                "Context changed since you loaded it; reload to compare"
-            )
-            .to_string()
+            refusal(MessageCodeWire::ContextChanged)
         );
         assert_eq!(store.event_count(), before);
     }
@@ -590,10 +589,7 @@ async fn agreement_delivery_preserves_serialized_privacy_pending_retry_and_revoc
         .await
         .expect_err("stale wording")
         .to_string(),
-        dioxus::prelude::ServerFnError::new(
-            "Context changed since you loaded it; reload to compare"
-        )
-        .to_string()
+        refusal(MessageCodeWire::ContextChanged)
     );
     let before = store.event_count();
     for request in retry_requests {

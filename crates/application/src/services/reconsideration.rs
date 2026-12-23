@@ -24,6 +24,7 @@ use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
+use ideapot_wire::RefusalFieldWire;
 use serde::{Deserialize, Serialize};
 
 /// Fold both facts in ledger order without taking another snapshot.
@@ -142,7 +143,7 @@ fn reconsideration_error(error: ReconsiderationError) -> WorkbenchError {
         ReconsiderationError::InvalidContentReference | ReconsiderationError::OutOfOrder => {
             WorkbenchError::Unavailable
         }
-        other => WorkbenchError::Invalid(other.to_string()),
+        other => WorkbenchError::Invalid(super::refusal::Refuse::code(&other)),
     }
 }
 
@@ -178,19 +179,9 @@ async fn confirm_inner(
     principal: &Principal,
     request: ConfirmNoChangeRequest,
 ) -> Result<(NoChangeReceipt, bool), WorkbenchError> {
-    let principal_id = person(
-        principal,
-        "Only a person can confirm that no change is needed.",
-    )?;
+    let principal_id = person(principal)?;
     let reason = text_block(&request.reason, 1000).map_err(|problem| {
-        line_problem_error(
-            problem,
-            [
-                "Give a reason why no change is needed.",
-                "Remove control characters from the reason.",
-                "Keep the reason to 1000 characters or fewer.",
-            ],
-        )
+        line_problem_error(problem, RefusalFieldWire::ReconsiderationReason, 1000)
     })?;
     let mut hasher = Sha256::new();
     hasher.update(b"reconsideration-no-change-v1");

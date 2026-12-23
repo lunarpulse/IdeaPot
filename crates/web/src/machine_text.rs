@@ -17,7 +17,7 @@ pub(crate) const FORM_OPINION: &str = "Opinion";
 
 pub(crate) const FORM_INSIGHT: &str = "Insight";
 
-/// The field names `SERVER_FIELD_ERRORS` ties the claim rules to.
+/// The field names `workbench::field_key` ties the claim rules to.
 pub(crate) const CLAIM_BODY: &str = "Claim body";
 
 pub(crate) const CONTRIBUTION_FORM: &str = "Contribution form";
@@ -35,14 +35,6 @@ pub(crate) const PURPOSE: &str = "Purpose";
 
 pub(crate) const CHANGE_REASON: &str = "Change reason";
 
-/// The server's refusals of a product owner change, in its words (tied to the
-/// profile form's owner field by [`crate::topic_forms::ProfileSpec`]).
-pub(crate) const PROFILE_OWNER_NOT_MEMBER: &str =
-    "The product owner must be a current topic member";
-
-pub(crate) const PROFILE_OWNER_NOT_ALLOWED: &str =
-    "Only the current product owner can reassign the product owner";
-
 pub(crate) const STATEMENT: &str = "Statement";
 
 pub(crate) const SOURCE: &str = "Source";
@@ -59,7 +51,7 @@ pub(crate) const TARGET_CITED_EVIDENCE: &str = "Target cited evidence";
 
 pub(crate) const RELATION_KIND: &str = "Relation kind";
 
-/// The field names of the S-07 and S-08 forms (`SERVER_FIELD_ERRORS` ties the
+/// The field names of the S-07 and S-08 forms (`workbench::field_key` ties the
 /// services' sentences to them) and the tokens their choices send.
 pub(crate) const KEY_QUESTION: &str = "Key question";
 
@@ -120,16 +112,6 @@ pub(crate) const BLOCK_NOT_CURRENT: &str = "StatementsNotCurrent";
 
 pub(crate) const BLOCK_AGREEMENT_MISSING: &str = "AgreementMissing";
 
-/// The sentences the officialization refuses with that the screen tells as
-/// they are.
-pub(crate) const OFFICIALIZE_NEEDS_AGREEMENT: &str = "Officializing requires explicit agreement from every related member on the current wording at the current topic version.";
-
-pub(crate) const OFFICIALIZE_ALREADY: &str =
-    "This wording is already official at the current topic version.";
-
-pub(crate) const OFFICIALIZE_ONLY_RELATED: &str =
-    "Only related members can officialize this decision.";
-
 pub(crate) const TO_CLAIM: &str = "To claim";
 
 pub(crate) const RELATION_DEPENDS_ON: &str = "Depends on";
@@ -189,10 +171,7 @@ pub(crate) const SOURCE_TOPIC_DEFAULT: &str = "Topic default";
 
 pub(crate) const SOURCE_WORKSPACE_DEFAULT: &str = "Workspace default";
 
-/// What a refusal says when the stored original is gone and has to be uploaded again.
-pub(crate) const UPLOAD_AGAIN: &str = "upload the file again";
-
-/// The field names `SERVER_FIELD_ERRORS` ties the material rules to.
+/// The field names `workbench::field_key` ties the material rules to.
 pub(crate) const MATERIAL_TITLE: &str = "Material title";
 
 pub(crate) const AUDIENCE: &str = "Audience";
@@ -207,10 +186,6 @@ pub(crate) const VERSION_REASON: &str = "Reason for new version";
 pub(crate) const INTERPRETATION: &str = "Interpretation";
 
 pub(crate) const POSITION: &str = "Position in image";
-
-/// Mirrors the server's message for a missing or blank interpretation or position.
-pub(crate) const INTERPRETATION_REQUIRED: &str =
-    "Enter the interpretation and its position in the image";
 
 /// The registration choice between a file, an offline record and an online
 /// material, and its options.
@@ -257,793 +232,10 @@ pub(crate) const OFFLINE_LABEL_RECORD: &str = "Direct record";
 
 pub(crate) const OFFLINE_LABEL_EXPLANATION: &str = "Recorder explanation";
 
-/// Mirror the server's messages for a missing kind or a blank required field.
-pub(crate) const KIND_REQUIRED: &str = "Choose the kind of offline record";
-
-pub(crate) const CONTEXT_REQUIRED: &str = "Enter who took part and in which role";
-
-pub(crate) const QUOTE_REQUIRED: &str = "Enter the direct quote of the record";
-
-pub(crate) const RECORDER_INTERPRETATION_REQUIRED: &str = "Enter the recorder's interpretation";
-
-pub(crate) const MISSING_REASON_REQUIRED: &str = "Enter why no record exists";
-
 /// The field-error key of the cited client statements.
 pub(crate) const CLIENT_STATEMENTS: &str = "Client statements";
 
-pub(crate) const TOO_MANY_STATEMENTS: &str = "Cite at most 8 client statements.";
-
-pub(crate) const SERVER_FIELD_ERRORS: &[(&str, &str)] = &[
-    ("Purpose is required", "Purpose"),
-    ("A change reason is required", "Change reason"),
-    ("A reason is required", "Reason"),
-    ("Invariant statement is required", "Statement"),
-    ("Invariant source is required", "Source"),
-    ("Invariant applicability is required", "Applicability"),
-    ("Choose a .md file", "Markdown file"),
-    (
-        "Choose a .md, .pdf, .docx, .png, .jpg or .webp file",
-        "Material file",
-    ),
-    (
-        "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original",
-        "Material file",
-    ),
-    ("Choose a .pdf file", "Material file"),
-    ("Choose a .docx file", "Material file"),
-    ("Choose a .png, .jpg or .webp file", "Material file"),
-    (
-        "Upload the PDF original before registering",
-        "Material file",
-    ),
-    (
-        "Upload the DOCX original before registering",
-        "Material file",
-    ),
-    (
-        "Upload the image original before registering",
-        "Material file",
-    ),
-    ("The file is not a PDF", "Material file"),
-    ("The file is not a DOCX", "Material file"),
-    ("The file is not a PNG, JPEG or WebP image", "Material file"),
-    (
-        "The file is not a PDF, DOCX, PNG, JPEG or WebP original",
-        "Material file",
-    ),
-    ("The PDF exceeds the input size limit", "Material file"),
-    ("The DOCX exceeds the input size limit", "Material file"),
-    ("The image exceeds the input size limit", "Material file"),
-    (
-        "Only an image takes an interpretation and position",
-        "Material file",
-    ),
-    (crate::machine_text::INTERPRETATION_REQUIRED, crate::machine_text::INTERPRETATION),
-    ("Enter the position on one line", crate::machine_text::POSITION),
-    (
-        "The uploaded original is missing; upload the file again",
-        "Material file",
-    ),
-    (
-        "The uploaded original does not match its digest; upload the file again",
-        "Material file",
-    ),
-    (
-        "The uploaded original expired; upload the file again",
-        "Material file",
-    ),
-    ("The Markdown file must not be empty", "Material file"),
-    ("The Markdown file must not be empty", "Markdown file"),
-    ("Material title is required", "Material title"),
-    ("Choose who can access this material", "Audience"),
-    (
-        "Reason for new version is required",
-        "Reason for new version",
-    ),
-    ("Claim body is required", "Claim body"),
-    ("Choose a contribution form", "Contribution form"),
-    ("Choose a verification state", "Verification state"),
-    (
-        "A confirmation condition is required for a conditional assumption",
-        "Confirmation condition",
-    ),
-    (
-        "conditional assumptions require a confirmation condition",
-        "Confirmation condition",
-    ),
-    (
-        "A review result is required for a verified fact",
-        "Review result",
-    ),
-    ("A review result is required", "Review result"),
-    ("An objection reason is required", "Reason"),
-    ("Accepting an objection requires readable evidence", "Readable evidence"),
-    ("Use evidence that every topic member can see to accept an objection", "Readable evidence"),
-    ("Choose an objection resolution", "Resolution"),
-    ("objection evidence must be cited by the target claim", "Target cited evidence"),
-    ("Withdrawn or unavailable material cannot be cited as evidence", "Readable evidence"),
-    (
-        "A verified fact requires readable evidence",
-        "Readable evidence",
-    ),
-    (
-        "verified facts require at least one readable evidence item",
-        "Readable evidence",
-    ),
-    (
-        "Material with unconfirmed extraction cannot be cited as evidence",
-        "Readable evidence",
-    ),
-    // The cited client statements; every such refusal names them.
-    (crate::machine_text::TOO_MANY_STATEMENTS, crate::machine_text::CLIENT_STATEMENTS),
-    ("Cite each client statement only once.", crate::machine_text::CLIENT_STATEMENTS),
-    (
-        "Choose client statements recorded in this topic's client relay.",
-        crate::machine_text::CLIENT_STATEMENTS,
-    ),
-    ("Choose a relation kind", "Relation kind"),
-    // S-07 and S-08: the sentences the services refuse with, tied to the
-    // field of the form that drew it.
-    ("Key question is required", crate::machine_text::KEY_QUESTION),
-    ("Reason is required", crate::machine_text::ALIGNMENT_REASON),
-    ("Choose a position", crate::machine_text::STANCE_POSITION),
-    ("Choose a position", crate::machine_text::STATEMENT_POSITION),
-    ("Choose who can see your stance", crate::machine_text::VISIBILITY),
-    ("Choose who can see your reason", crate::machine_text::REASON_VISIBILITY),
-    ("Decision wording is required", crate::machine_text::DECISION_WORDING),
-    ("Reason for revision is required", crate::machine_text::REVISION_REASON),
-    ("Only a person can link premises to a decision.", crate::machine_text::PREMISES),
-    // S-06 concepts, relations and links: the concept service's sentences,
-    // tied to the field of the form that drew it (a concept's creation, an
-    // added meaning, a meaning's correction; a relation's or link's record,
-    // correction or retraction). A reason sentence names both reasons: each
-    // form takes only the one it draws.
-    ("Enter the term.", crate::machine_text::CONCEPT_TERM),
-    (
-        "Remove control characters and line breaks from the term.",
-        crate::machine_text::CONCEPT_TERM,
-    ),
-    (
-        "Keep the term to 120 characters or fewer.",
-        crate::machine_text::CONCEPT_TERM,
-    ),
-    ("Enter the meaning.", crate::machine_text::CONCEPT_MEANING),
-    (
-        "Remove control characters from the meaning.",
-        crate::machine_text::CONCEPT_MEANING,
-    ),
-    (
-        "Keep the meaning to 4000 characters or fewer.",
-        crate::machine_text::CONCEPT_MEANING,
-    ),
-    (
-        "Enter why the meaning is corrected.",
-        crate::machine_text::CONCEPT_REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::CONCEPT_REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::CONCEPT_REASON,
-    ),
-    ("Enter why this is changed.", crate::machine_text::CONCEPT_CHANGE_REASON),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::CONCEPT_CHANGE_REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::CONCEPT_CHANGE_REASON,
-    ),
-    ("Enter the condition.", crate::machine_text::CONCEPT_CONDITION),
-    (
-        "Remove control characters from the condition.",
-        crate::machine_text::CONCEPT_CONDITION,
-    ),
-    (
-        "Keep the condition to 4000 characters or fewer.",
-        crate::machine_text::CONCEPT_CONDITION,
-    ),
-    ("Choose at most 10 sources.", crate::machine_text::CONCEPT_SOURCES),
-    ("Choose each source only once.", crate::machine_text::CONCEPT_SOURCES),
-    (
-        ideapot_wire::concept::CONCEPT_SOURCE_UNAVAILABLE,
-        crate::machine_text::CONCEPT_SOURCES,
-    ),
-    (
-        ideapot_wire::concept::CONCEPT_TARGET_UNAVAILABLE,
-        crate::machine_text::CONCEPT_LINKED_TARGET,
-    ),
-    (
-        "A meaning cannot be related to itself.",
-        crate::machine_text::CONCEPT_TO,
-    ),
-    // S-09 participation objections: the scope objection service's
-    // sentences, tied to the field of the form that drew it (an objection;
-    // a judgment of one). A reason sentence names both reasons: each form
-    // takes only the one it draws.
-    (
-        "Describe how the decision affects you.",
-        crate::machine_text::SCOPE_OBJECTION_IMPACT,
-    ),
-    (
-        "Remove control characters from the impact.",
-        crate::machine_text::SCOPE_OBJECTION_IMPACT,
-    ),
-    (
-        "Keep the impact to 1000 characters or fewer.",
-        crate::machine_text::SCOPE_OBJECTION_IMPACT,
-    ),
-    (
-        "Explain why you should take part in the decision.",
-        crate::machine_text::SCOPE_OBJECTION_REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::SCOPE_OBJECTION_REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::SCOPE_OBJECTION_REASON,
-    ),
-    (
-        "Give a reason for your judgment.",
-        crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::SCOPE_OBJECTION_JUDGE_REASON,
-    ),
-    // S-09 executions: the execution service's sentences and the domain's
-    // refusals of a judgment, tied to the field of the form that drew it (a
-    // registration; a progress or completion note; a judgment on an
-    // execution). A note sentence names both notes and a reason sentence
-    // the judgment's reason too: each form takes only the one it draws.
-    ("Name the execution.", crate::machine_text::EXECUTION_NAME),
-    (
-        "Keep the execution name on one line.",
-        crate::machine_text::EXECUTION_NAME,
-    ),
-    (
-        "Keep the execution name to 120 characters or fewer.",
-        crate::machine_text::EXECUTION_NAME,
-    ),
-    ("Describe the execution.", crate::machine_text::EXECUTION_DESCRIPTION),
-    (
-        "Remove control characters from the description.",
-        crate::machine_text::EXECUTION_DESCRIPTION,
-    ),
-    (
-        "Keep the description to 2000 characters or fewer.",
-        crate::machine_text::EXECUTION_DESCRIPTION,
-    ),
-    (
-        "Choose a related member as the assignee.",
-        crate::machine_text::EXECUTION_ASSIGNEE,
-    ),
-    ("Write a progress note.", crate::machine_text::EXECUTION_PROGRESS_NOTE),
-    ("Write a completion note.", crate::machine_text::EXECUTION_COMPLETION_NOTE),
-    (
-        "Remove control characters from the note.",
-        crate::machine_text::EXECUTION_PROGRESS_NOTE,
-    ),
-    (
-        "Remove control characters from the note.",
-        crate::machine_text::EXECUTION_COMPLETION_NOTE,
-    ),
-    (
-        "Keep the note to 1000 characters or fewer.",
-        crate::machine_text::EXECUTION_PROGRESS_NOTE,
-    ),
-    (
-        "Keep the note to 1000 characters or fewer.",
-        crate::machine_text::EXECUTION_COMPLETION_NOTE,
-    ),
-    (
-        "Give a reason for your judgment.",
-        crate::machine_text::EXECUTION_REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::EXECUTION_REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::EXECUTION_REASON,
-    ),
-    (
-        "State the risk and conditions for this judgment.",
-        crate::machine_text::EXECUTION_CONDITIONS,
-    ),
-    (
-        "Remove control characters from the risk and conditions.",
-        crate::machine_text::EXECUTION_CONDITIONS,
-    ),
-    (
-        "Keep the risk and conditions to 1000 characters or fewer.",
-        crate::machine_text::EXECUTION_CONDITIONS,
-    ),
-    (
-        "State when this judgment should be reviewed.",
-        crate::machine_text::EXECUTION_REVIEW_CONDITION,
-    ),
-    (
-        "Remove control characters from the review condition.",
-        crate::machine_text::EXECUTION_REVIEW_CONDITION,
-    ),
-    (
-        "Keep the review condition to 500 characters or fewer.",
-        crate::machine_text::EXECUTION_REVIEW_CONDITION,
-    ),
-    (
-        "A halted execution can only be stopped or resumed.",
-        crate::machine_text::EXECUTION_JUDGMENT,
-    ),
-    (
-        "A stopped execution can only be kept stopped or resumed.",
-        crate::machine_text::EXECUTION_JUDGMENT,
-    ),
-    (
-        "Only a stopped execution can be resumed.",
-        crate::machine_text::EXECUTION_JUDGMENT,
-    ),
-    // S-08 reconsideration: the "no change needed" confirmation's reason.
-    (
-        "Give a reason why no change is needed.",
-        crate::machine_text::RECONSIDERATION_REASON,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::RECONSIDERATION_REASON,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::RECONSIDERATION_REASON,
-    ),
-    (
-        "an if-premise cannot become a verified fact directly",
-        crate::machine_text::VERIFICATION_STATE,
-    ),
-    ("a claim cannot relate to itself", "To claim"),
-    ("this claim relation already exists", "To claim"),
-    (crate::machine_text::KIND_REQUIRED, crate::machine_text::OFFLINE_KIND),
-    (crate::machine_text::CONTEXT_REQUIRED, crate::machine_text::PARTICIPATION_CONTEXT),
-    (crate::machine_text::QUOTE_REQUIRED, crate::machine_text::DIRECT_QUOTE),
-    (crate::machine_text::RECORDER_INTERPRETATION_REQUIRED, crate::machine_text::RECORDER_INTERPRETATION),
-    (crate::machine_text::MISSING_REASON_REQUIRED, crate::machine_text::MISSING_REASON),
-    // The form sends only the fields the chosen kind takes; a refused
-    // combination asks for another kind.
-    ("Only a missing record takes a reason", crate::machine_text::OFFLINE_KIND),
-    (
-        "A recorder explanation has no direct quote; choose a direct record",
-        crate::machine_text::OFFLINE_KIND,
-    ),
-    (
-        "A missing record has no quote or interpretation",
-        crate::machine_text::OFFLINE_KIND,
-    ),
-    (
-        "The participation context must not contain a [quote], [interpretation] or [missing record] line",
-        crate::machine_text::PARTICIPATION_CONTEXT,
-    ),
-    (
-        "The quote must not contain a [quote], [interpretation] or [missing record] line",
-        crate::machine_text::DIRECT_QUOTE,
-    ),
-    (
-        "The interpretation must not contain a [quote], [interpretation] or [missing record] line",
-        crate::machine_text::RECORDER_INTERPRETATION,
-    ),
-    (
-        "The reason must not contain a [quote], [interpretation] or [missing record] line",
-        crate::machine_text::MISSING_REASON,
-    ),
-    (
-        "An offline record takes no file; register the original separately",
-        crate::machine_text::MATERIAL_INPUT,
-    ),
-    // S-10 artifacts and handoff: the generation service's kind sentences
-    // and the wire's handoff and delivery sentences, tied to the field of the
-    // form that draws it (the generation; the choice of a handoff; the
-    // record of a delivery). The other S-10 refusals (not related, an
-    // undetermined scope, review needed, an earlier version, already marked
-    // or delivered, a changed export, the re-delivery branches, the export's
-    // own four) name no field.
-    (
-        "Choose the kind of artifact to generate.",
-        crate::machine_text::ARTIFACTS_DRAFT_KIND,
-    ),
-    (
-        "Remove control characters from the artifact kind.",
-        crate::machine_text::ARTIFACTS_DRAFT_KIND,
-    ),
-    (
-        "Choose PRD, UX, Architecture, Epic or Story.",
-        crate::machine_text::ARTIFACTS_DRAFT_KIND,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[0],
-        crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[1],
-        crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TARGET_MESSAGES[2],
-        crate::machine_text::ARTIFACTS_HANDOFF_TARGET_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[0],
-        crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[1],
-        crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_PURPOSE_MESSAGES[2],
-        crate::machine_text::ARTIFACTS_HANDOFF_PURPOSE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_NO_ITEMS,
-        crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TOO_MANY_ITEMS,
-        crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_DUPLICATE_ITEM,
-        crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_SELECTION_CHANGED,
-        crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_TOO_LARGE,
-        crate::machine_text::ARTIFACTS_HANDOFF_ITEMS_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_ENTER_DELIVERY_DATE,
-        crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_DELIVERED_IN_FUTURE,
-        crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_DELIVERED_BEFORE_EXPORT,
-        crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD,
-    ),
-    (
-        ideapot_wire::delivery::HANDOFF_CONFIRM_FILE,
-        crate::machine_text::ARTIFACTS_HANDOFF_DELIVERY_CONFIRM_FIELD,
-    ),
-    // S-11 question and statement forms: the client relay service's
-    // sentences, tied to the field of the form that draws it (a question;
-    // an answer, an opinion, a later statement; a correction; a relay; a no
-    // response). The reason sentences the correction and the no response
-    // share name each form's own reason, chosen by what the form draws.
-    (
-        "Enter the question for the client.",
-        crate::machine_text::CLIENT_RELAY_QUESTION_FIELD,
-    ),
-    (
-        "Remove control characters from the question.",
-        crate::machine_text::CLIENT_RELAY_QUESTION_FIELD,
-    ),
-    (
-        "Keep the question to 1000 characters or fewer.",
-        crate::machine_text::CLIENT_RELAY_QUESTION_FIELD,
-    ),
-    (
-        "Enter the client's words.",
-        crate::machine_text::CLIENT_RELAY_QUOTE_FIELD,
-    ),
-    (
-        "Remove control characters from the client's words.",
-        crate::machine_text::CLIENT_RELAY_QUOTE_FIELD,
-    ),
-    (
-        "Keep the client's words to 4000 characters or fewer.",
-        crate::machine_text::CLIENT_RELAY_QUOTE_FIELD,
-    ),
-    (
-        "Nothing to correct: change the client's words, who said it, the channel or the date.",
-        crate::machine_text::CLIENT_RELAY_QUOTE_FIELD,
-    ),
-    ("Enter who said it.", crate::machine_text::CLIENT_RELAY_SPEAKER_FIELD),
-    (
-        "Remove control characters and line breaks from who said it.",
-        crate::machine_text::CLIENT_RELAY_SPEAKER_FIELD,
-    ),
-    (
-        "Keep who said it to 120 characters or fewer.",
-        crate::machine_text::CLIENT_RELAY_SPEAKER_FIELD,
-    ),
-    ("Choose the channel.", crate::machine_text::CLIENT_RELAY_CHANNEL_FIELD),
-    (
-        "Enter the date the client said it as YYYY-MM-DD.",
-        crate::machine_text::CLIENT_RELAY_SAID_ON_FIELD,
-    ),
-    (
-        "The date the client said it cannot be later than today.",
-        crate::machine_text::CLIENT_RELAY_SAID_ON_FIELD,
-    ),
-    (
-        "Mark at most 8 records the client's words change.",
-        crate::machine_text::CLIENT_RELAY_CHANGES_FIELD,
-    ),
-    (
-        "Choose what the client's words change from this topic's claims, invariants and decision.",
-        crate::machine_text::CLIENT_RELAY_CHANGES_FIELD,
-    ),
-    (
-        "Mark each claim, invariant or the decision only once.",
-        crate::machine_text::CLIENT_RELAY_CHANGES_FIELD,
-    ),
-    (
-        "Give the reason for the correction.",
-        crate::machine_text::CLIENT_RELAY_CORRECTION_REASON_FIELD,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::CLIENT_RELAY_CORRECTION_REASON_FIELD,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::CLIENT_RELAY_CORRECTION_REASON_FIELD,
-    ),
-    (
-        "Enter the date the question was relayed as YYYY-MM-DD.",
-        crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
-    ),
-    (
-        "The date the question was relayed cannot be later than today.",
-        crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
-    ),
-    (
-        "Enter why you are recording no response.",
-        crate::machine_text::CLIENT_RELAY_NO_RESPONSE_REASON_FIELD,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::CLIENT_RELAY_NO_RESPONSE_REASON_FIELD,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::CLIENT_RELAY_NO_RESPONSE_REASON_FIELD,
-    ),
-    (
-        "Enter the date you checked for a response as YYYY-MM-DD.",
-        crate::machine_text::CLIENT_RELAY_CHECKED_ON_FIELD,
-    ),
-    (
-        "The date you checked for a response cannot be earlier than the date of the latest relay.",
-        crate::machine_text::CLIENT_RELAY_CHECKED_ON_FIELD,
-    ),
-    (
-        "The date you checked for a response cannot be later than today.",
-        crate::machine_text::CLIENT_RELAY_CHECKED_ON_FIELD,
-    ),
-    // S-11 result relay and client response: the relay's day; the
-    // response's outcome, conditions, day, evidence, correction reason and
-    // marks (its words, speaker and channel share the statements' rows).
-    (
-        "Enter the date the result was relayed as YYYY-MM-DD.",
-        crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
-    ),
-    (
-        "The date the result was relayed cannot be earlier than the day this official version was officialized.",
-        crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
-    ),
-    (
-        "The date the result was relayed cannot be later than today.",
-        crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
-    ),
-    (
-        "Choose the client's response.",
-        crate::machine_text::CLIENT_RELAY_OUTCOME_FIELD,
-    ),
-    (
-        "Enter the conditions the client stated.",
-        crate::machine_text::CLIENT_RELAY_CONDITIONS_FIELD,
-    ),
-    (
-        "Remove control characters from the conditions.",
-        crate::machine_text::CLIENT_RELAY_CONDITIONS_FIELD,
-    ),
-    (
-        "Keep the conditions to 2000 characters or fewer.",
-        crate::machine_text::CLIENT_RELAY_CONDITIONS_FIELD,
-    ),
-    (
-        "Conditions apply only to an acceptance with conditions.",
-        crate::machine_text::CLIENT_RELAY_CONDITIONS_FIELD,
-    ),
-    (
-        "Enter the date the client responded as YYYY-MM-DD.",
-        crate::machine_text::CLIENT_RELAY_SAID_ON_FIELD,
-    ),
-    (
-        "The date the client responded cannot be earlier than the day the result was relayed.",
-        crate::machine_text::CLIENT_RELAY_SAID_ON_FIELD,
-    ),
-    (
-        "Choose evidence from this topic's materials that every topic member can see.",
-        crate::machine_text::CLIENT_RELAY_EVIDENCE_FIELD,
-    ),
-    (
-        "Enter why the record is corrected.",
-        crate::machine_text::CLIENT_RELAY_REVIEW_REASON_FIELD,
-    ),
-    (
-        "Remove control characters from the reason.",
-        crate::machine_text::CLIENT_RELAY_REVIEW_REASON_FIELD,
-    ),
-    (
-        "Keep the reason to 1000 characters or fewer.",
-        crate::machine_text::CLIENT_RELAY_REVIEW_REASON_FIELD,
-    ),
-    (
-        "Mark what the client's response changes only when the client did not accept or requested changes.",
-        crate::machine_text::CLIENT_RELAY_REVIEW_CHANGES_FIELD,
-    ),
-    (
-        "Mark at most 8 records the client's words change.",
-        crate::machine_text::CLIENT_RELAY_REVIEW_CHANGES_FIELD,
-    ),
-    (
-        "Choose what the client's words change from this topic's claims, invariants and decision.",
-        crate::machine_text::CLIENT_RELAY_REVIEW_CHANGES_FIELD,
-    ),
-    (
-        "Mark each claim, invariant or the decision only once.",
-        crate::machine_text::CLIENT_RELAY_REVIEW_CHANGES_FIELD,
-    ),
-    // S-12: the sharing default's audience, on the form of each scope.
-    (
-        "Choose Only me or Topic members.",
-        crate::machine_text::SHARING_POLICY_WORKSPACE_AUDIENCE_FIELD,
-    ),
-    (
-        "Choose Only me or Topic members.",
-        crate::machine_text::SHARING_POLICY_TOPIC_AUDIENCE_FIELD,
-    ),
-];
-
-/// Server messages naming a configured limit (`<prefix><N> characters`), linked
-/// to their field whatever `N` the input budget sets. The interpretation limit
-/// names the image's or the offline record's control, whichever the form renders.
-pub(crate) const SERVER_LIMIT_ERRORS: &[(&str, &str)] = &[
-    (
-        "The interpretation exceeds ",
-        crate::machine_text::INTERPRETATION,
-    ),
-    ("The position exceeds ", crate::machine_text::POSITION),
-    (
-        "The participation context exceeds ",
-        crate::machine_text::PARTICIPATION_CONTEXT,
-    ),
-    ("The quote exceeds ", crate::machine_text::DIRECT_QUOTE),
-    (
-        "The interpretation exceeds ",
-        crate::machine_text::RECORDER_INTERPRETATION,
-    ),
-    ("The reason exceeds ", crate::machine_text::MISSING_REASON),
-];
-
-/// What the server says of a topic or record the member may not know, and of
-/// a service it cannot reach (request tokens: the screens never show them).
-pub(crate) const NOT_FOUND: &str = "not found";
-
-pub(crate) const SERVICE_UNAVAILABLE: &str = "unavailable";
-
-/// What the server says of a review of key-question proposals it refuses:
-/// the proposals are out of date or gone, or the state they were reviewed
-/// against has moved (the screens say their own sentence for each, and
-/// compare only with these).
-pub(crate) const PROPOSALS_OUT_OF_DATE: &str = "These proposals are out of date";
-
-pub(crate) const PROPOSALS_GONE: &str = "These proposals are no longer available";
-
-pub(crate) const STATE_CONFLICT: &str = "conflicts with current state";
-
-/// What the server says of a recipient who cannot be asked: not a related
-/// member of the topic, or the requester themselves.
-pub(crate) const INELIGIBLE_RECIPIENT: &str = "Choose a related topic member other than yourself";
-
-/// What the server says of a response or a withdrawal on an exchange that
-/// moved on.
-pub(crate) const NO_LONGER_OPEN: &str = "This request is no longer open";
-
-/// What the server says of the withdrawal of an answer that is not there.
-pub(crate) const NO_ANSWER_TO_WITHDRAW: &str = "There is no answer to withdraw";
-
-/// What the server says of a request for a suggestion it refuses.
-pub(crate) const REQUEST_CONFLICT: &str = "request conflicts with current state";
-
-pub(crate) const BUDGET_EXHAUSTED: &str = "question budget exhausted";
-
-pub(crate) const REQUEST_DENIED: &str = "request denied";
-
-pub(crate) const AI_UNAVAILABLE: &str = "AI response unavailable";
-
-/// What the server says of a private session it cannot read or write, and of
-/// a job it cannot parse (every AI job's stream turns its refusal codes back
-/// into these, see `job_progress::refusal_error`).
-pub(crate) const SESSION_UNAVAILABLE: &str = "session unavailable";
-
-pub(crate) const INVALID_REQUEST: &str = "invalid request";
-
-/// What the server says of a wording suggestion requested by a member who is
-/// not related to the topic, and of one for a topic without decision wording
-/// (the stream's `NotRelated` and `NoWording` codes turn back into them, see
-/// `job_progress::refusal_error`).
-pub(crate) const NOT_RELATED: &str = "Only related members can request an AI wording suggestion.";
-
-pub(crate) const NO_WORDING: &str = "There is no decision wording to clarify.";
-
-/// What the server says of an AI request that used material whose source
-/// cannot be sent to the AI: nothing was sent and nothing was charged (the
-/// stream's `SourceNotSent` code turns back into it, see
-/// `job_progress::refusal_error`).
-pub(crate) const SOURCE_NOT_SENT: &str =
-    "This request used material whose source cannot be sent to the AI.";
-
-/// What the server says of a model call that was admitted and charged and
-/// then did not end in a recorded result (the stream's `CallInterrupted`,
-/// `CallConflict`, `CallDenied` and `CallUnavailable` codes turn back into
-/// them, see `job_progress::refusal_error`). Each is distinct from every
-/// refusal that happens before a charge. An interrupted outcome retains the
-/// exact command; a settled failure permits a new explicit request.
-pub(crate) const MODEL_CALL_INTERRUPTED: &str = "model call interrupted";
-
-pub(crate) const MODEL_CALL_CONFLICT: &str = "model call conflict";
-
-pub(crate) const MODEL_CALL_DENIED: &str = "model call denied";
-
-pub(crate) const MODEL_CALL_UNAVAILABLE: &str = "model call unavailable";
-
-/// The catalog sentence of a charged model call that did not end in a
-/// recorded result; `None` for any other sentence.
-pub(crate) fn model_call_failure(sentence: &str) -> Option<crate::i18n::Msg> {
-    use crate::i18n::Msg;
-    match sentence {
-        MODEL_CALL_INTERRUPTED => Some(Msg::ModelCallInterrupted),
-        MODEL_CALL_CONFLICT => Some(Msg::ModelCallConflict),
-        MODEL_CALL_DENIED => Some(Msg::ModelCallDenied),
-        MODEL_CALL_UNAVAILABLE => Some(Msg::ModelCallUnavailable),
-        _ => None,
-    }
-}
-
-pub(crate) fn settled_model_failure(sentence: &str) -> bool {
-    matches!(
-        sentence,
-        MODEL_CALL_CONFLICT | MODEL_CALL_DENIED | MODEL_CALL_UNAVAILABLE
-    )
-}
-
-/// What the server says of a summary whose selected Q&A rests on evidence
-/// that changed since it was answered (the stream's `EvidenceChanged` code
-/// turns back into it, see `job_progress::refusal_error`).
-pub(crate) const EVIDENCE_CHANGED: &str = "Evidence changed — regenerate before use";
-
-/// The server message that hides the home section (no session). It stays a
-/// string comparison until the home list migrates to coded refusals (see the
-/// deferred-work list).
-pub(crate) const UNAUTHENTICATED_MESSAGE: &str = "unauthenticated";
-
-/// The field names `SERVER_FIELD_ERRORS` ties the concept, relation and link
+/// The field names `workbench::field_key` ties the concept, relation and link
 /// rules to (the controls' labels are the catalog's, the same English words).
 pub(crate) const CONCEPT_TERM: &str = "Term";
 
@@ -1078,7 +270,7 @@ pub(crate) const SHARING_KIND_INSIGHT: &str = "Insight";
 
 pub(crate) const SHARING_KIND_MATERIAL: &str = "Material";
 
-/// The field names `SERVER_FIELD_ERRORS` ties the sharing default's refusal
+/// The field names `workbench::field_key` ties the sharing default's refusal
 /// to (none of them is another form's name).
 pub(crate) const SHARING_POLICY_WORKSPACE_AUDIENCE_FIELD: &str = "Workspace audience";
 
@@ -1089,7 +281,7 @@ pub(crate) const SHARING_POLICY_SCOPE_WORKSPACE: &str = "Workspace";
 
 pub(crate) const SHARING_POLICY_SCOPE_TOPIC: &str = "Topic";
 
-/// The field names `SERVER_FIELD_ERRORS` ties the execution rules to (the
+/// The field names `workbench::field_key` ties the execution rules to (the
 /// controls' labels are the catalog's). The reason of a judgment and its
 /// radio group have names of their own, so a sentence about another form's
 /// reason or judgment is never tied to them.
@@ -1113,7 +305,7 @@ pub(crate) const EXECUTION_CONDITIONS: &str = "Risk and conditions";
 
 pub(crate) const EXECUTION_REVIEW_CONDITION: &str = "Review condition";
 
-/// The field names `SERVER_FIELD_ERRORS` ties the objection rules to (the
+/// The field names `workbench::field_key` ties the objection rules to (the
 /// controls' labels are the catalog's, the same English words). The radio
 /// group of a judgment has a name of its own, so a sentence about another
 /// form's judgment is never tied to it.
@@ -1125,11 +317,11 @@ pub(crate) const SCOPE_OBJECTION_JUDGMENT: &str = "Judgment on a participation o
 
 pub(crate) const SCOPE_OBJECTION_JUDGE_REASON: &str = "Reason for your judgment";
 
-/// The field name `SERVER_FIELD_ERRORS` ties the generation's kind rules to
+/// The field name `workbench::field_key` ties the generation's kind rules to
 /// (a key, never drawn: the control's label is the catalog's).
 pub(crate) const ARTIFACTS_DRAFT_KIND: &str = "Draft kind";
 
-/// The field names `SERVER_FIELD_ERRORS` ties the handoff rules to (keys,
+/// The field names `workbench::field_key` ties the handoff rules to (keys,
 /// never drawn: each control's label is the catalog's). The purpose's key is
 /// its own, so the topic purpose form never takes a handoff refusal.
 pub(crate) const ARTIFACTS_HANDOFF_TARGET_FIELD: &str = "External target";
@@ -1142,7 +334,7 @@ pub(crate) const ARTIFACTS_HANDOFF_DELIVERY_DATE_FIELD: &str = "Delivered on";
 
 pub(crate) const ARTIFACTS_HANDOFF_DELIVERY_CONFIRM_FIELD: &str = "Delivery confirmation";
 
-/// The field names `SERVER_FIELD_ERRORS` ties the S-11 forms' refusals to
+/// The field names `workbench::field_key` ties the S-11 forms' refusals to
 /// (none of them is an S-02 or S-06 form's name).
 pub(crate) const CLIENT_RELAY_QUESTION_FIELD: &str = "Question for the client";
 
@@ -1190,25 +382,9 @@ pub(crate) const HIDDEN_SELECTOR: &str = "[hidden]";
 #[cfg(feature = "web")]
 pub(crate) const HTTP_POST: &str = "POST";
 
-#[cfg(not(feature = "web"))]
-pub(crate) const REFLECTION_PENDING: &str = "reflection pending";
-pub(crate) const TOPIC_WORKBENCH_UNAVAILABLE: &str = "Topic workbench unavailable";
-pub(crate) const SHARING_STALE: &str = "stale";
-pub(crate) const SHARING_REGENERATE: &str = "regenerate before use";
-pub(crate) const SHARING_CONFLICT_UPPER: &str = "Conflict";
-pub(crate) const SHARING_CONFLICT: &str = "conflict";
-pub(crate) const SHARING_CHANGED: &str = "Sharing changed";
-pub(crate) const SHARING_DENIED_UPPER: &str = "Denied";
-pub(crate) const SHARING_DENIED: &str = "denied";
-pub(crate) const SHARING_RECIPIENT_CANNOT: &str = "recipient cannot";
 #[cfg(feature = "web")]
 pub(crate) const DOM_BODY_TAG: &str = "BODY";
-pub(crate) const LIMIT_CHARACTERS_SUFFIX: &str = " characters";
-
 pub(crate) const ARTIFACT_PRD: &str = "PRD";
-
-pub(crate) const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
-pub(crate) const UNAVAILABLE: &str = "Topic unavailable";
 
 macro_rules! JS_SCROLL_INTO_VIEW_SCRIPT {
     () => {
@@ -1301,6 +477,5 @@ pub(crate) const AUTOMATION_PANEL_HEADING_ANCHOR: &str = "settings-automation-he
 /// server answers a change that is out of date, and the `data-state` of a key.
 pub(crate) const DATA_APPROVAL_PROVIDER: &str = "openai";
 pub(crate) const DATA_APPROVAL_PURPOSE: &str = "demo";
-pub(crate) const DATA_APPROVAL_CONFLICT: &str = "conflict";
 pub(crate) const DATA_APPROVAL_IN_FORCE: &str = "in_force";
 pub(crate) const DATA_APPROVAL_WITHDRAWN: &str = "withdrawn";

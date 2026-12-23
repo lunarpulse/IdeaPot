@@ -543,7 +543,7 @@ pub(super) async fn client_relay_result_review(
             .await
             .map(|receipt| numbers(&receipt)),
         Err(WorkbenchError::Invalid(
-            ClientRelayError::NoOfficialContent.to_string()
+            crate::services::refusal::Refuse::code(&ClientRelayError::NoOfficialContent)
         ))
     );
     nothing_written(
@@ -679,7 +679,9 @@ pub(super) async fn client_relay_result_review(
                 relayed_on: YESTERDAY,
                 ..current_today
             },
-            WorkbenchError::Invalid(ClientRelayError::RelayedBeforeOfficialization.to_string()),
+            WorkbenchError::Invalid(crate::services::refusal::Refuse::code(
+                &ClientRelayError::RelayedBeforeOfficialization,
+            )),
         ),
         (
             owner,
@@ -688,7 +690,9 @@ pub(super) async fn client_relay_result_review(
                 relayed_on: TODAY + 2 * DAY_MICROS,
                 ..current_today
             },
-            WorkbenchError::Invalid(ClientRelayError::ResultRelayedAfterRecording.to_string()),
+            WorkbenchError::Invalid(crate::services::refusal::Refuse::code(
+                &ClientRelayError::ResultRelayedAfterRecording,
+            )),
         ),
     ];
     for (who, command, relay, error) in refusals {

@@ -6,6 +6,9 @@
 //! and removed members get the same `not found`.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -31,6 +34,7 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::{read_topic_workbench, submit_workbench},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire},
     understanding::{UnderstandingActionWire, UnderstandingCommandWire},
@@ -40,6 +44,7 @@ use ideapot_wire::{
     LinkTargetKindWire, MeaningEndWire, RecordLinkWire, TopicWorkbenchWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const CLAIM: &str = "Accounts are billing entities";
 const OTHER_CLAIM: &str = "Invoices are monthly";
@@ -52,10 +57,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -211,7 +212,7 @@ async fn the_reach_of_a_correction_is_shared_exact_identifier_free_and_hidden_fr
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // A premise the current decision wording links, a claim outside it, one
     // concept meaning linked to both, then the correction.

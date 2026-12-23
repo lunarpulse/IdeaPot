@@ -6,6 +6,7 @@ use ideapot_application::testkit::{
     determinism_fakes::{FakeClock, FakeId},
 };
 use ideapot_application::*;
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{sharing::*, workbench::OfflineMaterialWire};
 use std::sync::Arc;
 
@@ -1989,7 +1990,7 @@ async fn shared_ai_copies_use_actual_viewer_visibility_for_each_stale_cause() {
             for selection in fixture.selections().into_iter().take(3) {
                 assert!(matches!(
                     fixture.preview(vec![selection]).await,
-                    Err(SharingError::Invalid(message)) if message.contains("stale")
+                    Err(SharingError::Invalid(MessageCodeWire::EvidenceChanged))
                 ));
             }
             assert!(fixture
@@ -2059,7 +2060,7 @@ async fn forged_stale_qa_and_summary_selections_are_rejected_at_commit() {
                 },
             )
             .await,
-            Err(SharingError::Invalid(message)) if message.contains("stale")
+            Err(SharingError::Invalid(MessageCodeWire::EvidenceChanged))
         ));
         assert_eq!(fixture.store.event_count(), count);
     }

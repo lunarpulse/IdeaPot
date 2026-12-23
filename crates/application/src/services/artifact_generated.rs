@@ -53,12 +53,6 @@ const MARK_COMMAND_TYPE: &str = "MarkArtifactOfficial";
 const DIGEST_VERSION: &str = "artifact-generate-v1";
 const UPDATE_DIGEST_VERSION: &str = "artifact-update-v1";
 const MARK_DIGEST_VERSION: &str = "artifact-mark-v1";
-const NOT_HUMAN: &str = "Only a person can generate an artifact draft.";
-const KIND_MESSAGES: [&str; 3] = [
-    "Choose the kind of artifact to generate.",
-    "Remove control characters from the artifact kind.",
-    "Choose PRD, UX, Architecture, Epic or Story.",
-];
 
 /// The ports a generation commits and reads through: the topic command ports
 /// plus the content store the official bodies are read from.

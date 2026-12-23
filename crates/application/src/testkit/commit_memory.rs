@@ -1523,6 +1523,10 @@ impl MemoryPersistenceHarness {
 impl PersistenceHarness for MemoryPersistenceHarness {
     async fn fresh(&self) -> PersistencePorts {
         let store = Arc::new(MemoryCommitPort::default());
+        // The same handles every backend's fixture accounts carry (the second
+        // principal of the scenarios is 999_999 where the harness has one).
+        store.set_handle(Uuid::from_u128(1), "conformance-0");
+        store.set_handle(Uuid::from_u128(999_999), "conformance-1");
         *self.store.lock() = Some(store.clone());
         *self.retention.lock() = Some(Arc::new(MemoryRetention::new()));
         PersistencePorts {

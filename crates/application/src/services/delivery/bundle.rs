@@ -10,8 +10,9 @@ use crate::services::workbench::WorkbenchError;
 use ideapot_domain::delivery::MAX_BUNDLE_BYTES;
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
-    BundleHandoffV1, BundleScopeV1, BundleTopicV1, HandoffBundleV1, HANDOFF_BUNDLE_FORMAT,
-    HANDOFF_BUNDLE_SCHEMA_VERSION, HANDOFF_SCOPE_NOTICE, HANDOFF_STATES_NOTICE, HANDOFF_TOO_LARGE,
+    BundleHandoffV1, BundleScopeV1, BundleTopicV1, HandoffBundleV1, MessageCodeWire,
+    HANDOFF_BUNDLE_FORMAT, HANDOFF_BUNDLE_SCHEMA_VERSION, HANDOFF_SCOPE_NOTICE,
+    HANDOFF_STATES_NOTICE,
 };
 use std::fmt::Write as _;
 
@@ -98,7 +99,7 @@ pub(super) fn encode(bundle: &HandoffBundleV1) -> Result<(String, String), Workb
         .to_pretty_json()
         .map_err(|_| WorkbenchError::Unavailable)?;
     if json.len() > MAX_BUNDLE_BYTES {
-        return Err(invalid(HANDOFF_TOO_LARGE));
+        return Err(invalid(MessageCodeWire::HandoffTooLarge));
     }
     let sha = sha256_hex(json.as_bytes());
     Ok((json, sha))
@@ -172,7 +173,7 @@ mod tests {
         let over = bundle("x".repeat(MAX_BUNDLE_BYTES - overhead + 1));
         assert_eq!(
             encode(&over).unwrap_err(),
-            WorkbenchError::Invalid(HANDOFF_TOO_LARGE.into())
+            WorkbenchError::Invalid(MessageCodeWire::HandoffTooLarge)
         );
     }
 

@@ -41,6 +41,7 @@ use crate::form::{
     FormRequest, FormShell, FormSpec, FormStatus, FormStore, Issue, Issues, Landing, LandingReads,
 };
 use crate::i18n::{use_text, Msg, Text};
+use crate::refusal::Rejection;
 use crate::relation_list::{
     candidate_label, corrected_text, current_ends, end_label, selectable, type_label, Candidates,
     TYPES,
@@ -495,8 +496,8 @@ fn apply_edit(draft: &mut ConceptDraft, edit: ConceptEdit) -> ConceptField {
 }
 
 /// The field a server sentence is tied to among `drawn`.
-fn concept_server_field(message: &str, drawn: &[ConceptField]) -> Option<ConceptField> {
-    server_field_name(message, |name| {
+fn concept_server_field(refusal: Rejection, drawn: &[ConceptField]) -> Option<ConceptField> {
+    server_field_name(refusal, |name| {
         ConceptField::of_name(name).is_some_and(|field| drawn.contains(&field))
     })
     .and_then(ConceptField::of_name)
@@ -551,9 +552,9 @@ impl FormSpec for CreateConceptSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<ConceptField> {
+    fn server_field(refusal: Rejection) -> Option<ConceptField> {
         concept_server_field(
-            message,
+            refusal,
             &[
                 ConceptField::Term,
                 ConceptField::Meaning,
@@ -612,8 +613,8 @@ impl FormSpec for AddMeaningSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<ConceptField> {
-        concept_server_field(message, &[ConceptField::Meaning, ConceptField::Sources])
+    fn server_field(refusal: Rejection) -> Option<ConceptField> {
+        concept_server_field(refusal, &[ConceptField::Meaning, ConceptField::Sources])
     }
 }
 
@@ -674,9 +675,9 @@ impl FormSpec for CorrectMeaningSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<ConceptField> {
+    fn server_field(refusal: Rejection) -> Option<ConceptField> {
         concept_server_field(
-            message,
+            refusal,
             &[
                 ConceptField::Meaning,
                 ConceptField::Reason,
@@ -1113,8 +1114,8 @@ pub(crate) fn validate_retract(draft: &ChangeDraft) -> Issues<ChangeField> {
 }
 
 /// The field a server sentence is tied to among `drawn`.
-fn change_server_field(message: &str, drawn: &[ChangeField]) -> Option<ChangeField> {
-    server_field_name(message, |name| {
+fn change_server_field(refusal: Rejection, drawn: &[ChangeField]) -> Option<ChangeField> {
+    server_field_name(refusal, |name| {
         ChangeField::of_name(name).is_some_and(|field| drawn.contains(&field))
     })
     .and_then(ChangeField::of_name)
@@ -1402,8 +1403,8 @@ macro_rules! change_spec {
                 field.id(base)
             }
 
-            fn server_field(message: &str) -> Option<ChangeField> {
-                change_server_field(message, &[$(ChangeField::$field),*])
+            fn server_field(refusal: Rejection) -> Option<ChangeField> {
+                change_server_field(refusal, &[$(ChangeField::$field),*])
             }
         }
     };

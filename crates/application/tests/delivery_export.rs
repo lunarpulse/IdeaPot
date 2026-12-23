@@ -12,6 +12,8 @@
 //! The 7.8 preview tests stay in `tests/delivery.rs`; the fixture below is a
 //! copy of its helpers so the two targets stay independent.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -93,21 +95,20 @@ const U_TEXT: &str = "The office has two floors";
 const TARGET: &str = "Implementation agent";
 const PURPOSE: &str = "Plan the first slice\nKeep it small";
 
-const PREVIEW_AGAIN: &str = "Preview the bundle again before exporting.";
-const CONFIRM_EVERY_ITEM: &str = "Confirm external sharing of every chosen item before exporting.";
-const NOT_ALL_INCLUDED: &str =
-    "Not exported: some chosen items can no longer be included. Preview again to see why.";
-const BUNDLE_CHANGED: &str =
-    "Not exported: the bundle changed since your preview. Preview again before exporting.";
-const ENTER_DELIVERY_DATE: &str = "Enter the delivery date.";
-const DELIVERED_IN_FUTURE: &str = "The delivery date cannot be later than today.";
-const DELIVERED_BEFORE_EXPORT: &str =
-    "The delivery date cannot be earlier than the day of the export.";
-const CONFIRM_FILE: &str = "Confirm that you gave exactly this file to the recipient.";
-const ALREADY_DELIVERED: &str = "This export is already recorded as delivered.";
-const EXPORT_CHANGED: &str = "The export changed. Reload the handoff.";
-const NOT_HUMAN_EXPORT: &str = "Only a person can export a handoff bundle.";
-const NOT_HUMAN_DELIVERY: &str = "Only a person can record a delivery.";
+const PREVIEW_AGAIN: MessageCodeWire = MessageCodeWire::HandoffPreviewAgain;
+const CONFIRM_EVERY_ITEM: MessageCodeWire = MessageCodeWire::HandoffConfirmItems;
+const NOT_ALL_INCLUDED: MessageCodeWire = MessageCodeWire::HandoffNotAllIncluded;
+const BUNDLE_CHANGED: MessageCodeWire = MessageCodeWire::HandoffBundleChanged;
+const ENTER_DELIVERY_DATE: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::DeliveryDate,
+};
+const DELIVERED_IN_FUTURE: MessageCodeWire = MessageCodeWire::DeliveryInFuture;
+const DELIVERED_BEFORE_EXPORT: MessageCodeWire = MessageCodeWire::DeliveryBeforeExport;
+const CONFIRM_FILE: MessageCodeWire = MessageCodeWire::ConfirmDelivery;
+const ALREADY_DELIVERED: MessageCodeWire = MessageCodeWire::AlreadyDelivered;
+const EXPORT_CHANGED: MessageCodeWire = MessageCodeWire::HandoffExportChanged;
+const NOT_HUMAN_EXPORT: MessageCodeWire = MessageCodeWire::PersonRequired;
+const NOT_HUMAN_DELIVERY: MessageCodeWire = MessageCodeWire::PersonRequired;
 
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -122,8 +123,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {
@@ -1599,47 +1600,63 @@ async fn raw_input_is_refused_before_any_read_and_records_nothing() {
         (
             human(A),
             with(&|r| r.target = "  ".into()),
-            invalid("Enter the external target."),
+            invalid(MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffTarget,
+            }),
         ),
         (
             human(A),
             with(&|r| r.target = "agent\nsecond line".into()),
-            invalid("The external target must be one line without control characters."),
+            invalid(MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget,
+            }),
         ),
         (
             human(A),
             with(&|r| r.target = "\u{85}agent".into()),
-            invalid("The external target must be one line without control characters."),
+            invalid(MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget,
+            }),
         ),
         (
             human(A),
             with(&|r| r.target = "x".repeat(201)),
-            invalid("The external target is too long (200 characters at most)."),
+            invalid(MessageCodeWire::TooLong {
+                field: RefusalFieldWire::HandoffTarget,
+                limit: 200,
+            }),
         ),
         (
             human(A),
             with(&|r| r.purpose = "a\u{b}b".into()),
-            invalid("The purpose can't contain control characters."),
+            invalid(MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffPurpose,
+            }),
         ),
         (
             human(A),
             with(&|r| r.purpose = "x".repeat(2001)),
-            invalid("The purpose is too long (2000 characters at most)."),
+            invalid(MessageCodeWire::TooLong {
+                field: RefusalFieldWire::HandoffPurpose,
+                limit: 2000,
+            }),
         ),
         (
             human(A),
             with(&|r| r.items = Vec::new()),
-            invalid("Choose at least one item."),
+            invalid(MessageCodeWire::Choose {
+                field: RefusalFieldWire::HandoffItems,
+            }),
         ),
         (
             human(A),
             with(&|r| r.items = many.clone()),
-            invalid("Choose at most 32 items."),
+            invalid(MessageCodeWire::TooManyHandoffItems),
         ),
         (
             human(A),
             with(&|r| r.items = vec![yes(official(1)), yes(official(1))]),
-            invalid("Each item can be chosen once."),
+            invalid(MessageCodeWire::DuplicateHandoffItem),
         ),
     ];
     // Every malformed digest, with valid items.
@@ -1921,7 +1938,7 @@ async fn a_write_between_the_judgement_and_the_commit_conflicts_and_records_noth
         assert_eq!(outcome, Err(WorkbenchError::Conflict), "{race:?}");
         assert_eq!(
             WorkbenchError::Conflict.to_string(),
-            "Context changed since you loaded it; reload to compare"
+            ideapot_wire::refusal_token(MessageCodeWire::ContextChanged)
         );
         assert!(f.exports().is_empty(), "{race:?}");
         assert!(f.recorder.committed.lock().is_empty(), "{race:?}");
@@ -3097,14 +3114,12 @@ async fn every_text_of_the_bundle_has_an_input_naming_the_event_that_wrote_it() 
 
 // ── Re-delivery (7.10) ─────────────────────────────────────────────────
 
-const REDELIVERY_NOT_DELIVERED: &str =
-    "Export 1 can't be re-delivered because its delivery was never recorded.";
-const REDELIVERY_LATEST: &str =
-    "Export 1 was already re-delivered as Export 2. Start from the latest delivery.";
-const REDELIVERY_TARGET: &str = "A re-delivery goes to the same external target as Export 1. Start a new handoff for a different target.";
-const REDELIVERY_BRANCH: &str =
-    "Export 1 was already re-delivered by another export. Reload the handoff.";
-const SELECTION_CHANGED: &str = "The selection changed. Reload the handoff and choose again.";
+const REDELIVERY_NOT_DELIVERED: MessageCodeWire =
+    MessageCodeWire::RedeliveryNotDelivered { export: 1 };
+const REDELIVERY_LATEST: MessageCodeWire = MessageCodeWire::RedeliveredAs { export: 1, by: 2 };
+const REDELIVERY_TARGET: MessageCodeWire = MessageCodeWire::RedeliveryTargetDiffers { export: 1 };
+const REDELIVERY_BRANCH: MessageCodeWire = MessageCodeWire::RedeliveryBranch { export: 1 };
+const SELECTION_CHANGED: MessageCodeWire = MessageCodeWire::HandoffSelectionChanged;
 const COMPARED_SCOPE_OK: &str = "";
 
 impl Fixture {

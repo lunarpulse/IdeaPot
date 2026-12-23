@@ -4,6 +4,7 @@
 use super::client_relay_support::lp;
 use super::officialization::officialization_events;
 use super::*;
+use ideapot_wire::MessageCodeWire;
 
 /// Epic 6 entry 4: a client opinion is a client statement on the topic's
 /// relay stream (kind `Opinion`, no question) in entry 1's two-stream batch,
@@ -54,8 +55,8 @@ pub(super) async fn client_relay_interpretation(
     const OPINION_THREE: &str = "The weekly summary is the part we value most.";
     const CLAIM_P: &str = "The client prefers to start with the finance team";
     const CLAIM_Q: &str = "The client values the weekly summary";
-    const NO_EVIDENCE_RECORD: &str = "verified facts require at least one readable evidence item";
-    const NO_EVIDENCE_REVIEW: &str = "A verified fact requires readable evidence";
+    const NO_EVIDENCE_RECORD: MessageCodeWire = MessageCodeWire::ReadableEvidenceRequired;
+    const NO_EVIDENCE_REVIEW: MessageCodeWire = MessageCodeWire::ReadableEvidenceRequired;
     /// 2025-11-03 00:00 UTC, before the fixed clock.
     const SAID_ON: i64 = 1_762_128_000_000_000;
     const NOW_MILLIS: i64 = 1_762_300_000_000;
@@ -134,7 +135,9 @@ pub(super) async fn client_relay_interpretation(
         (receipt.question, receipt.statement)
     }
     fn invalid(error: ClientRelayError) -> Result<Uuid, WorkbenchError> {
-        Err(WorkbenchError::Invalid(error.to_string()))
+        Err(WorkbenchError::Invalid(
+            crate::services::refusal::Refuse::code(&error),
+        ))
     }
     /// The one event of a relay command: on the relay stream, caused and
     /// correlated by the command key, the principal as actor, its canonical
@@ -854,7 +857,7 @@ pub(super) async fn client_relay_interpretation(
         ),
         (
             verified_claim(cite(&[(1, 1)])),
-            Err(WorkbenchError::Invalid(NO_EVIDENCE_RECORD.into())),
+            Err(WorkbenchError::Invalid(NO_EVIDENCE_RECORD)),
         ),
         (
             review(claim_p, 2, "Uncertainty", Some(cite(&[(999, 1)]))),
@@ -862,7 +865,7 @@ pub(super) async fn client_relay_interpretation(
         ),
         (
             review(claim_p, 2, "Verified fact", Some(cite(&[(1, 1)]))),
-            Err(WorkbenchError::Invalid(NO_EVIDENCE_REVIEW.into())),
+            Err(WorkbenchError::Invalid(NO_EVIDENCE_REVIEW)),
         ),
     ];
     for (command, (action, expected)) in (0x6A460..).zip(refused) {

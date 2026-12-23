@@ -40,23 +40,24 @@ async fn wording_job(
     let (state, view) = crate::routes::owned_ai_session(&session_id).await?;
     let principal = crate::routes::request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let model_id = state
         .ai_model_id
         .as_deref()
         .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .ok_or_else(|| crate::refusal::refused(ideapot_wire::MessageCodeWire::AiUnavailable))?
         .to_owned();
     if state.ai_question_limit.is_none()
         || state
             .ai_context_input_budget
             .is_none_or(|budget| budget == 0)
     {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     let probe = match (
         state.ai_stage_hook.is_some(),
         state.ai_session_read.as_deref(),

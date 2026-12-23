@@ -15,10 +15,7 @@ use ideapot_domain::delivery::{
     decide_redelivery_link, DeliveryError, DeliveryState, ExportedItem, LinkRedelivery,
     RedeliveryError,
 };
-use ideapot_wire::{
-    HANDOFF_REDELIVERY_ALREADY, HANDOFF_REDELIVERY_NOT_DELIVERED, HANDOFF_REDELIVERY_NOT_LATEST,
-    HANDOFF_REDELIVERY_TARGET_DIFFERS,
-};
+use ideapot_wire::MessageCodeWire;
 use std::collections::BTreeMap;
 
 /// The refusal of a re-delivery in the member's words. `previous` is the
@@ -28,20 +25,19 @@ pub(super) fn redelivery_error(previous: u64, error: DeliveryError) -> Workbench
         DeliveryError::NotMember => WorkbenchError::NotFound,
         DeliveryError::Redelivery(RedeliveryError::Missing) => selection_changed(),
         DeliveryError::Redelivery(RedeliveryError::NotDelivered) => {
-            let [before, after] = HANDOFF_REDELIVERY_NOT_DELIVERED;
-            invalid(&format!("{before}{previous}{after}"))
+            invalid(MessageCodeWire::RedeliveryNotDelivered { export: previous })
         }
         DeliveryError::Redelivery(RedeliveryError::NotLatest { by }) => {
-            let [before, between, after] = HANDOFF_REDELIVERY_NOT_LATEST;
-            invalid(&format!("{before}{previous}{between}{by}{after}"))
+            invalid(MessageCodeWire::RedeliveredAs {
+                export: previous,
+                by,
+            })
         }
         DeliveryError::Redelivery(RedeliveryError::TargetDiffers) => {
-            let [before, after] = HANDOFF_REDELIVERY_TARGET_DIFFERS;
-            invalid(&format!("{before}{previous}{after}"))
+            invalid(MessageCodeWire::RedeliveryTargetDiffers { export: previous })
         }
         DeliveryError::Redelivery(RedeliveryError::AlreadyRedelivered) => {
-            let [before, after] = HANDOFF_REDELIVERY_ALREADY;
-            invalid(&format!("{before}{previous}{after}"))
+            invalid(MessageCodeWire::RedeliveryBranch { export: previous })
         }
         _ => WorkbenchError::Unavailable,
     }
@@ -258,34 +254,34 @@ mod tests {
     }
 
     #[test]
-    fn every_refusal_has_its_own_words_and_a_removed_member_is_not_found() {
+    fn every_refusal_has_its_own_code_and_a_removed_member_is_not_found() {
         let said = |error| match redelivery_error(1, error) {
-            WorkbenchError::Invalid(message) => message,
+            WorkbenchError::Invalid(code) => code,
             other => panic!("expected Invalid, got {other:?}"),
         };
         assert_eq!(
             said(DeliveryError::Redelivery(RedeliveryError::NotDelivered)),
-            "Export 1 can't be re-delivered because its delivery was never recorded."
+            MessageCodeWire::RedeliveryNotDelivered { export: 1 }
         );
         assert_eq!(
             said(DeliveryError::Redelivery(RedeliveryError::NotLatest {
                 by: 2
             })),
-            "Export 1 was already re-delivered as Export 2. Start from the latest delivery."
+            MessageCodeWire::RedeliveredAs { export: 1, by: 2 }
         );
         assert_eq!(
             said(DeliveryError::Redelivery(RedeliveryError::TargetDiffers)),
-            "A re-delivery goes to the same external target as Export 1. Start a new handoff for a different target."
+            MessageCodeWire::RedeliveryTargetDiffers { export: 1 }
         );
         assert_eq!(
             said(DeliveryError::Redelivery(
                 RedeliveryError::AlreadyRedelivered
             )),
-            "Export 1 was already re-delivered by another export. Reload the handoff."
+            MessageCodeWire::RedeliveryBranch { export: 1 }
         );
         assert_eq!(
             said(DeliveryError::Redelivery(RedeliveryError::Missing)),
-            "The selection changed. Reload the handoff and choose again."
+            MessageCodeWire::HandoffSelectionChanged
         );
         assert_eq!(
             redelivery_error(1, DeliveryError::NotMember),

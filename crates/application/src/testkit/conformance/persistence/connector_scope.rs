@@ -8,6 +8,7 @@ use super::officialization::{
     officialization_events, officialization_fixture, OFFICIALIZATION_TOPIC,
 };
 use super::*;
+use ideapot_wire::MessageCodeWire;
 
 const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs",
@@ -393,7 +394,7 @@ pub(super) async fn connector_scope(
             .await
             .map(|_| ()),
             Err(crate::services::workbench::WorkbenchError::Invalid(
-                "This address is not among the allowed online sources.".into()
+                MessageCodeWire::OnlineAddressNotAllowed
             ))
         );
         assert_eq!(stub.calls().len(), fetches);

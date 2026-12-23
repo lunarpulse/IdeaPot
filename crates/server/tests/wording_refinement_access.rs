@@ -6,6 +6,9 @@
 //! every related member states on the refinement.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use dioxus::prelude::ServerFnError;
 use ideapot_application::{
     handle_membership, handle_open_topic,
@@ -31,6 +34,7 @@ use ideapot_web::{
     official::{officialize_decision, read_official_content},
     understanding::submit_understanding,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::*,
     understanding::{
@@ -43,15 +47,16 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+use support::refusal::refusal;
 
 const WORDING: &str = "Officialize a bounded pilot";
 /// One letter differs from `WORDING`.
 const TYPO_FIX: &str = "Officialise a bounded pilot";
 const CONDITIONS: &str = "Only reversible operations";
 const UNCERTAINTY: &str = "Pilot duration under review";
-const NOT_RELATED: &str = "Only related members can propose wording or state on this decision.";
-const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
-const NOT_CONSENSUS: &str = "Officializing requires explicit agreement from every related member on the current wording at the current topic version.";
+const NOT_RELATED: MessageCodeWire = MessageCodeWire::RelatedMembersOnly;
+const CONFLICT: MessageCodeWire = MessageCodeWire::ContextChanged;
+const NOT_CONSENSUS: MessageCodeWire = MessageCodeWire::OfficializeNeedsAgreement;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -60,10 +65,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn message(text: &str) -> String {
-    ServerFnError::new(text).to_string()
 }
 
 #[derive(serde::Deserialize)]
@@ -351,12 +352,12 @@ async fn refinement_is_a_related_members_revision_and_never_officializes_by_itse
             .await
             .expect_err("non-related refinement")
             .to_string(),
-        message(NOT_RELATED)
+        refusal(NOT_RELATED)
     );
     assert_eq!(store.event_count(), before);
 
     // The outsider cannot tell this topic from a random one.
-    let not_found = message("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let missing = Uuid::now_v7();
     let mut outsider_answers = Vec::new();
     for target in [topic, missing] {
@@ -428,14 +429,14 @@ async fn refinement_is_a_related_members_revision_and_never_officializes_by_itse
             .await
             .expect_err("earlier wording")
             .to_string(),
-        message(CONFLICT)
+        refusal(CONFLICT)
     );
     assert_eq!(
         officialize(owner, topic, version, 2)
             .await
             .expect_err("refinement before restatement")
             .to_string(),
-        message(NOT_CONSENSUS)
+        refusal(NOT_CONSENSUS)
     );
     assert_eq!(store.event_count(), after);
     let official =

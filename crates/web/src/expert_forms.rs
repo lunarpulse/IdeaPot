@@ -28,6 +28,7 @@ use crate::form::{
     FormStatusLine, FormStore, Issue, Issues, Landing, OnDemand,
 };
 use crate::i18n::{use_text, Msg};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 
 /// The id base of the request form (the section that holds it is
@@ -112,10 +113,10 @@ pub(crate) fn limit_line(session: &AiSessionWire) -> Msg {
     }
 }
 
-/// What the web says of a refused request: the server's sentence decides
-/// which of two, the text itself is never shown.
-pub(crate) fn request_refusal(message: &str) -> Msg {
-    if message.contains(crate::machine_text::INELIGIBLE_RECIPIENT) {
+/// What the web says of a refused request: the refusal's code decides which
+/// of two.
+pub(crate) fn request_refusal(refusal: Rejection) -> Msg {
+    if refusal.is(ideapot_wire::MessageCodeWire::RecipientIneligible) {
         Msg::ExpertRecipientGone
     } else {
         Msg::ExpertRequestNotSent
@@ -123,8 +124,8 @@ pub(crate) fn request_refusal(message: &str) -> Msg {
 }
 
 /// What the web says of a refused answer or "cannot answer".
-pub(crate) fn answer_refusal(message: &str) -> Msg {
-    if message.contains(crate::machine_text::NO_LONGER_OPEN) {
+pub(crate) fn answer_refusal(refusal: Rejection) -> Msg {
+    if refusal.is(ideapot_wire::MessageCodeWire::ExchangeNotOpen) {
         Msg::AnswerNotOpen
     } else {
         Msg::AnswerNotSent
@@ -349,15 +350,15 @@ impl FormSpec for ExpertRequestSpec {
     }
 
     /// A member who can no longer receive requests is the recipient's problem.
-    fn server_field(message: &str) -> Option<ExpertField> {
-        message
-            .contains(crate::machine_text::INELIGIBLE_RECIPIENT)
+    fn server_field(refusal: Rejection) -> Option<ExpertField> {
+        refusal
+            .is(ideapot_wire::MessageCodeWire::RecipientIneligible)
             .then_some(ExpertField::Recipient)
     }
 
     /// The member who can no longer receive requests is no longer chosen.
-    fn after_refusal(draft: &mut ExpertRequestDraft, message: &str) {
-        if message.contains(crate::machine_text::INELIGIBLE_RECIPIENT) {
+    fn after_refusal(draft: &mut ExpertRequestDraft, refusal: Rejection) {
+        if refusal.is(ideapot_wire::MessageCodeWire::RecipientIneligible) {
             draft.recipient = None;
         }
     }
@@ -403,7 +404,7 @@ pub(crate) fn ExpertRequestFormView(
 ) -> Element {
     let t = use_text();
     let refusal = match &status {
-        Some(FormStatus::Rejected(text)) => Some(request_refusal(text)),
+        Some(FormStatus::Rejected(refusal)) => Some(request_refusal(*refusal)),
         _ => None,
     };
     rsx! {
@@ -515,7 +516,7 @@ pub(crate) fn ExpertPreviewView(
 ) -> Element {
     let t = use_text();
     let refusal = match &status {
-        Some(FormStatus::Rejected(text)) => Some(request_refusal(text)),
+        Some(FormStatus::Rejected(refusal)) => Some(request_refusal(*refusal)),
         _ => None,
     };
     rsx! {
@@ -665,7 +666,8 @@ pub(crate) fn ExpertRequestComposer(
     // members who still can.
     let gone = matches!(
         &status,
-        Some(FormStatus::Rejected(text)) if text.contains(crate::machine_text::INELIGIBLE_RECIPIENT)
+        Some(FormStatus::Rejected(refusal))
+            if refusal.is(ideapot_wire::MessageCodeWire::RecipientIneligible)
     );
     use_effect(use_reactive!(|gone| {
         if gone {
@@ -690,6 +692,8 @@ pub(crate) fn ExpertRequestComposer(
             )
         });
     let lookup_key = reuse.as_ref().map(|(key, _)| key.clone());
+    // What the current lookup was asked for; an edit to either is a new lookup.
+    let asked = (shown.recipient.clone(), shown.question.clone());
     let opener = format!("expert-request-opener-{}", draft.index);
     let turn_id = draft.turn_id.clone();
     rsx! {
@@ -733,8 +737,15 @@ pub(crate) fn ExpertRequestComposer(
                     cancel_blocked,
                     onedit: move |edit| {
                         intent.set(PreviewIntent::Idle);
-                        // A new recipient or question is a new lookup; a reason keeps it.
-                        if !matches!(edit, ExpertEdit::Reason(_)) {
+                        // A changed recipient or question is a new lookup. An
+                        // unchanged value keeps the mounted lookup, which will
+                        // not settle again.
+                        let new_lookup = match &edit {
+                            ExpertEdit::Recipient(member) => asked.0.as_ref() != Some(member),
+                            ExpertEdit::Question(question) => *question != asked.1,
+                            ExpertEdit::Reason(_) => false,
+                        };
+                        if new_lookup {
                             looked_up.set(None);
                         }
                         editing.edit(&edit_ctx, edit)
@@ -1010,7 +1021,7 @@ impl FormSpec for ExpertAnswerSpec {
     }
 
     /// The server's refusals are general sentences; none belongs to a field.
-    fn server_field(_message: &str) -> Option<AnswerField> {
+    fn server_field(_: Rejection) -> Option<AnswerField> {
         None
     }
 
@@ -1079,7 +1090,7 @@ impl FormSpec for ExpertDeclineSpec {
         format!("{base}-note")
     }
 
-    fn server_field(_message: &str) -> Option<DeclineField> {
+    fn server_field(_: Rejection) -> Option<DeclineField> {
         None
     }
 
@@ -1103,7 +1114,7 @@ pub(crate) fn ExpertAnswerFormView(
 ) -> Element {
     let t = use_text();
     let refusal = match &status {
-        Some(FormStatus::Rejected(text)) => Some(answer_refusal(text)),
+        Some(FormStatus::Rejected(refusal)) => Some(answer_refusal(*refusal)),
         _ => None,
     };
     rsx! {
@@ -1153,7 +1164,7 @@ pub(crate) fn ExpertAnswerPreviewView(
 ) -> Element {
     let t = use_text();
     let refusal = match &status {
-        Some(FormStatus::Rejected(text)) => Some(answer_refusal(text)),
+        Some(FormStatus::Rejected(refusal)) => Some(answer_refusal(*refusal)),
         _ => None,
     };
     rsx! {
@@ -1210,7 +1221,7 @@ pub(crate) fn ExpertDeclineFormView(
 ) -> Element {
     let t = use_text();
     let refusal = match &status {
-        Some(FormStatus::Rejected(text)) => Some(answer_refusal(text)),
+        Some(FormStatus::Rejected(refusal)) => Some(answer_refusal(*refusal)),
         _ => None,
     };
     rsx! {
@@ -1299,16 +1310,12 @@ mod tests {
         dioxus_ssr::render(&vdom)
     }
 
-    fn rejected(message: &str) -> ServerFnError {
-        ServerFnError::ServerError {
-            message: message.into(),
-            code: 500,
-            details: None,
-        }
+    fn rejected(code: ideapot_wire::MessageCodeWire) -> ServerFnError {
+        crate::test_support::coded(code)
     }
 
     fn lost() -> ServerFnError {
-        rejected("unavailable")
+        rejected(ideapot_wire::MessageCodeWire::Unavailable)
     }
 
     fn ctx(question: &str, reason: &str) -> ExpertCtx {
@@ -1428,7 +1435,7 @@ mod tests {
         let (settled, focus) = model
             .settle(
                 generation,
-                Err(rejected(crate::machine_text::INELIGIBLE_RECIPIENT)),
+                Err(rejected(ideapot_wire::MessageCodeWire::RecipientIneligible)),
             )
             .unwrap();
         assert!(matches!(settled, Err(FormStatus::Rejected(_))));
@@ -1441,7 +1448,9 @@ mod tests {
             messages(&model),
             vec![(
                 ExpertField::Recipient,
-                Msg::ServerSentence(crate::machine_text::INELIGIBLE_RECIPIENT.into())
+                Msg::Refused(crate::test_support::refusal(
+                    ideapot_wire::MessageCodeWire::RecipientIneligible
+                ))
             )]
         );
         // The request recorded nothing: the next one is a new command.
@@ -1456,7 +1465,10 @@ mod tests {
         let first = sent(model.submit(id(8)));
         let generation = model.generation;
         let (_, focus) = model
-            .settle(generation, Err(rejected("request denied")))
+            .settle(
+                generation,
+                Err(rejected(ideapot_wire::MessageCodeWire::Denied)),
+            )
             .unwrap();
         assert_eq!(model.draft.recipient, Some(id(11).to_string()));
         assert_eq!(focus, None);
@@ -1580,26 +1592,29 @@ mod tests {
 
     #[test]
     fn request_refusals_say_their_sentences() {
-        // The two branches of the table, each by the server's own sentence.
-        for (server, expected) in [
+        // The two branches of the table, each by the server's own code.
+        for (code, expected) in [
             (
-                crate::machine_text::INELIGIBLE_RECIPIENT,
+                ideapot_wire::MessageCodeWire::RecipientIneligible,
                 "This member can no longer receive requests. Choose another recipient.",
             ),
             (
-                "request denied",
+                ideapot_wire::MessageCodeWire::Denied,
                 "The request could not be sent. Your text is kept; review it and try again.",
             ),
         ] {
+            let server = ideapot_wire::refusal_token(code);
+            let server = server.as_str();
+            let rejection = crate::test_support::refusal(code);
             assert_eq!(
-                crate::i18n::Text::english().get(request_refusal(server)),
+                crate::i18n::Text::english().get(request_refusal(rejection)),
                 expected
             );
             let draft = written("Q", "R").draft;
             let html = form_view(
                 draft,
                 Issues::none(),
-                Some(FormStatus::Rejected(server.into())),
+                Some(FormStatus::Rejected(rejection)),
                 false,
             );
             assert!(html.contains(expected), "{server}: {html}");
@@ -1607,7 +1622,7 @@ mod tests {
             assert!(!html.contains(&format!(">{server}<")), "{server}: {html}");
             // The preview says the same.
             let html = preview(
-                Some(FormStatus::Rejected(server.into())),
+                Some(FormStatus::Rejected(rejection)),
                 Msg::ExpertLimitUses { remaining: 3 },
             );
             assert!(html.contains(expected), "{server}: {html}");
@@ -1995,23 +2010,26 @@ mod tests {
     #[test]
     fn answer_refusals_say_their_sentences() {
         // The two branches of the table, in the form and in the preview.
-        for (server, expected) in [
+        for (code, expected) in [
             (
-                crate::machine_text::NO_LONGER_OPEN,
+                ideapot_wire::MessageCodeWire::ExchangeNotOpen,
                 "This request is no longer open.",
             ),
             (
-                "request conflicts with current state",
+                ideapot_wire::MessageCodeWire::RequestConflict,
                 "The answer could not be sent. Your text is kept; try again.",
             ),
         ] {
+            let server = ideapot_wire::refusal_token(code);
+            let server = server.as_str();
+            let rejection = crate::test_support::refusal(code);
             assert_eq!(
-                crate::i18n::Text::english().get(answer_refusal(server)),
+                crate::i18n::Text::english().get(answer_refusal(rejection)),
                 expected
             );
             for preview in [false, true] {
                 let html = answer_view(
-                    Some(FormStatus::Rejected(server.into())),
+                    Some(FormStatus::Rejected(rejection)),
                     Issues::none(),
                     preview,
                 );

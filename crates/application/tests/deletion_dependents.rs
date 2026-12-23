@@ -27,6 +27,7 @@ use ideapot_wire::agreement::{AgreementActionWire, AgreementCommandWire};
 use ideapot_wire::sharing::{ShareSelectionWire, SharingPreviewRequestWire};
 use ideapot_wire::workbench::*;
 use ideapot_wire::AiStaleReasonWire;
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{JobKindWire, ProgressStageWire};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -4260,8 +4261,7 @@ const PQ_DISPUTE_TEXT: &str = "에 반론한다";
 const PQ_OBJECTION_REASON: &str = "The claim over the original M needs correction";
 /// The refusal text of a request that would carry material whose source the
 /// AI never receives, from the assembler.
-const PQ_SOURCE_NOT_SENT: &str =
-    "This request used material whose source cannot be sent to the AI.";
+const PQ_SOURCE_NOT_SENT: MessageCodeWire = MessageCodeWire::SourceNotSent;
 
 /// What happened to the original M after the claim cited it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4855,7 +4855,7 @@ async fn private_question_requested_lineage_objection_on_a_rooted_claim_is_refus
         let what = format!("requested before the question, objection on the claim, {change:?}");
         assert_eq!(
             ran.result,
-            Err(AiSessionCommandError::Invalid(PQ_SOURCE_NOT_SENT.into())),
+            Err(AiSessionCommandError::Invalid(PQ_SOURCE_NOT_SENT)),
             "{what}: the objection question must be refused"
         );
         assert_eq!(ran.calls, 0, "{what}: the provider was entered");
@@ -5491,7 +5491,7 @@ async fn summary_requested_lineage_a_selected_answer_that_used_the_change_event_
         // the original nor the deletion.
         f.assert_refused(
             &ran,
-            AiSessionCommandError::Invalid("Evidence changed — regenerate before use".into()),
+            AiSessionCommandError::Invalid(MessageCodeWire::EvidenceChanged),
             &what,
         )
         .await;

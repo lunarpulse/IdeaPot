@@ -7,6 +7,7 @@
 //! move the block or the list.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use ideapot_wire::MessageCodeWire;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -35,8 +36,7 @@ use ideapot_domain::concept::{
 };
 use ideapot_wire::connector::{
     AdoptOnlineVersionRequestWire, ImportOnlineMaterialAgainRequestWire,
-    OnlineVersionDiffRequestWire, RefreshOnlineMaterialRequestWire, ONLINE_IMPORT_NOT_REGISTRANT,
-    ONLINE_MATERIAL_UNAVAILABLE,
+    OnlineVersionDiffRequestWire, RefreshOnlineMaterialRequestWire,
 };
 use ideapot_wire::sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire};
 use ideapot_wire::workbench::*;
@@ -73,22 +73,22 @@ fn clock() -> Arc<dyn ClockPort> {
     Arc::new(FakeClock::new(NOW_MS))
 }
 
-const NOT_REGISTRANT_REFRESH: &str = "Only the member who registered this material can refresh it.";
-const NOT_REGISTRANT_ADOPT: &str =
-    "Only the member who registered this material can adopt a newer version.";
-const NOT_REGISTRANT_COMPARE: &str =
-    "Only the member who registered this material can compare its versions.";
-const WITHDRAWN: &str = "Withdrawn material cannot be revised or withdrawn again";
+const NOT_REGISTRANT_REFRESH: MessageCodeWire = MessageCodeWire::OnlineNotRegistrant;
+const NOT_REGISTRANT_ADOPT: MessageCodeWire = MessageCodeWire::OnlineNotRegistrant;
+const NOT_REGISTRANT_COMPARE: MessageCodeWire = MessageCodeWire::OnlineNotRegistrant;
+const WITHDRAWN: MessageCodeWire = MessageCodeWire::MaterialWithdrawn;
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// The refusal a requested deletion gives a command that would fetch, read or
 /// write a copy.
 fn unavailable<T: std::fmt::Debug>(result: Result<T, WorkbenchError>) {
     match result {
-        Err(WorkbenchError::Invalid(sentence)) => assert_eq!(sentence, ONLINE_MATERIAL_UNAVAILABLE),
+        Err(WorkbenchError::Invalid(sentence)) => {
+            assert_eq!(sentence, MessageCodeWire::OnlineMaterialUnavailable)
+        }
         other => panic!("expected the unavailable refusal, got {other:?}"),
     }
 }
@@ -1245,7 +1245,7 @@ async fn a_member_who_may_not_refresh_gets_that_sentence_and_a_withdrawn_import_
         assert_eq!(adopt, Err(invalid(NOT_REGISTRANT_ADOPT)), "{channel:?}");
         assert_eq!(
             import,
-            Err(invalid(ONLINE_IMPORT_NOT_REGISTRANT)),
+            Err(invalid(MessageCodeWire::OnlineNotRegistrant)),
             "{channel:?}"
         );
         assert_eq!(compare, Err(invalid(NOT_REGISTRANT_COMPARE)), "{channel:?}");

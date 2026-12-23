@@ -5,7 +5,7 @@
 //! of a resolution are drawn, checked and sent only for `Accepted`. What the
 //! stored records decide (the evidence's audience, a position already
 //! maintained, a resolution already final) is the server's, tied to a field
-//! through the one `SERVER_FIELD_ERRORS` table.
+//! through the one `workbench::field_key` table.
 
 use std::rc::Rc;
 
@@ -23,6 +23,7 @@ use crate::form::{
     Issue, Issues,
 };
 use crate::i18n::{use_text, Msg};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::server_field_name;
 
@@ -226,8 +227,8 @@ impl FormSpec for RaiseSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<RaiseField> {
-        server_field_name(message, |name| RaiseField::from_server_name(name).is_some())
+    fn server_field(refusal: Rejection) -> Option<RaiseField> {
+        server_field_name(refusal, |name| RaiseField::from_server_name(name).is_some())
             .and_then(RaiseField::from_server_name)
     }
 }
@@ -449,7 +450,7 @@ impl FormSpec for MaintainSpec {
         format!("{base}-known-reason")
     }
 
-    fn server_field(_: &str) -> Option<MaintainField> {
+    fn server_field(_: Rejection) -> Option<MaintainField> {
         None
     }
 }
@@ -745,8 +746,8 @@ impl FormSpec for ResolveSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<ResolveField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<ResolveField> {
+        server_field_name(refusal, |name| {
             ResolveField::from_server_name(name).is_some()
         })
         .and_then(ResolveField::from_server_name)
@@ -1465,33 +1466,37 @@ pub(crate) mod tests {
     // ── The server's refusals, tied to a field ──
 
     #[test]
-    fn what_only_the_server_can_judge_is_tied_to_its_field_by_the_one_table() {
+    fn what_only_the_server_can_judge_is_tied_to_its_field_by_its_code() {
+        use crate::test_support::refusal;
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
         assert_eq!(
-            ResolveSpec::server_field(
-                "Use evidence that every topic member can see to accept an objection"
-            ),
+            ResolveSpec::server_field(refusal(C::ObjectionEvidenceNotVisible)),
             Some(ResolveField::Evidence)
         );
         assert_eq!(
-            ResolveSpec::server_field("Choose an objection resolution"),
+            ResolveSpec::server_field(refusal(C::Choose {
+                field: F::Resolution
+            })),
             Some(ResolveField::Resolution)
         );
         assert_eq!(
-            RaiseSpec::server_field("objection evidence must be cited by the target claim"),
+            RaiseSpec::server_field(refusal(C::ObjectionEvidenceNotCited)),
             Some(RaiseField::Target)
         );
         assert_eq!(
-            RaiseSpec::server_field("An objection reason is required"),
+            RaiseSpec::server_field(refusal(C::Required {
+                field: F::ObjectionReason
+            })),
             Some(RaiseField::Reason)
         );
         // The citations of client statements are the review's, not a resolution's.
         assert_eq!(
-            ResolveSpec::server_field("Cite at most 8 client statements."),
+            ResolveSpec::server_field(refusal(C::TooManyClientStatements)),
             None
         );
         // A position already maintained names no field: the status line says it.
         assert_eq!(
-            MaintainSpec::server_field("this member already maintained a position"),
+            MaintainSpec::server_field(refusal(C::ObjectionPositionMaintained)),
             None
         );
     }
@@ -1514,59 +1519,76 @@ pub(crate) mod tests {
             ))
     }
 
-    /// Whether the server's `message` shows on the rendered raise or resolve
-    /// form, on its field's control (or group), as it came.
-    pub(crate) fn server_message_is_linked(message: &str) -> bool {
+    /// Whether the refusal of `code` shows on the rendered raise or resolve
+    /// form, on its field's control (or group), as the catalog words it.
+    pub(crate) fn server_code_is_linked(code: ideapot_wire::MessageCodeWire) -> bool {
+        let refusal = crate::test_support::refusal(code);
+        let message = crate::test_support::said(code);
         let mut linked_anywhere = false;
-        if let Some(field) = RaiseSpec::server_field(message) {
+        if let Some(field) = RaiseSpec::server_field(refusal) {
             let html = render_raise(RaiseShown {
                 draft: RaiseDraft::default(),
                 issues: vec![Issue {
                     field,
-                    message: Msg::ServerSentence(message.into()),
+                    message: Msg::Refused(refusal),
                 }],
-                status: Some(FormStatus::Rejected(message.into())),
+                status: Some(FormStatus::Rejected(refusal)),
             });
             linked_anywhere |= linked(
                 &html,
                 &RaiseSpec::field_id(field, "raise-objection-1"),
-                message,
+                &message,
             );
         }
-        if let Some(field) = ResolveSpec::server_field(message) {
+        if let Some(field) = ResolveSpec::server_field(refusal) {
             let mut with_error = shown(ResolveDraft {
                 state: crate::machine_text::CONDITIONAL_ASSUMPTION.into(),
                 ..resolution(crate::machine_text::RESOLUTION_ACCEPTED)
             });
             with_error.issues = vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }];
-            with_error.status = Some(FormStatus::Rejected(message.into()));
+            with_error.status = Some(FormStatus::Rejected(refusal));
             let html = render_resolve(with_error);
             linked_anywhere |= linked(
                 &html,
                 &ResolveSpec::field_id(field, "resolve-objection-2"),
-                message,
+                &message,
             );
         }
         linked_anywhere
     }
 
     #[test]
-    fn every_mapped_objection_message_is_linked_on_the_rendered_form() {
+    fn every_mapped_objection_refusal_is_linked_on_the_rendered_form() {
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
         let mut checked = 0;
-        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-            if RaiseSpec::server_field(message).is_some()
-                || ResolveSpec::server_field(message).is_some()
+        for code in C::SAMPLES.iter().copied().chain([
+            C::Required {
+                field: F::ObjectionReason,
+            },
+            C::Choose {
+                field: F::Resolution,
+            },
+            C::Required {
+                field: F::ReviewResult,
+            },
+            C::Required {
+                field: F::ConfirmationCondition,
+            },
+        ]) {
+            let refusal = crate::test_support::refusal(code);
+            if RaiseSpec::server_field(refusal).is_some()
+                || ResolveSpec::server_field(refusal).is_some()
             {
-                assert!(server_message_is_linked(message), "{message}");
+                assert!(server_code_is_linked(code), "{code:?}");
                 checked += 1;
             }
         }
         assert!(checked >= 9, "{checked}");
-        // Positive control of the check itself: a message no field takes is not.
-        assert!(!server_message_is_linked("Purpose is required"));
+        // Positive control of the check itself: a code no field takes is not.
+        assert!(!server_code_is_linked(C::Required { field: F::Purpose }));
     }
 
     // ── The disclosure on the frame ──

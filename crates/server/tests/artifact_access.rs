@@ -5,6 +5,9 @@
 //! map onto server function errors.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -32,6 +35,7 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::submit_workbench,
 };
+use ideapot_wire::DraftKindWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
     understanding::{
@@ -41,10 +45,12 @@ use ideapot_wire::{
     ArtifactsWire, GenerateArtifactResultWire, GenerateArtifactWire, MarkArtifactResultWire,
     MarkArtifactWire, UpdateArtifactResultWire, UpdateArtifactWire,
 };
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const PRIVATE_TITLE: &str = "SECRET_ONLY_ME_TITLE";
-const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+const CONFLICT: MessageCodeWire = MessageCodeWire::ContextChanged;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -53,10 +59,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -365,7 +367,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // A non-member, a missing topic, no principal and a malformed id are all
     // the same `not found`, and refusing changes nothing.
@@ -424,18 +426,25 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
     }
     assert_eq!(
         generate(Some(observer), probe.clone()).await,
-        Err(refusal(
-            "Official content is required before generating a PRD draft."
-        ))
+        Err(refusal(MessageCodeWire::DraftNeedsOfficial {
+            kind: DraftKindWire::Prd
+        }))
     );
     for (kind, message) in [
-        ("", "Choose the kind of artifact to generate."),
+        (
+            "",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::DraftKind,
+            },
+        ),
         (
             "prd\u{7}",
-            "Remove control characters from the artifact kind.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::DraftKind,
+            },
         ),
-        ("design", "Choose PRD, UX, Architecture, Epic or Story."),
-        ("Ux", "Choose PRD, UX, Architecture, Epic or Story."),
+        ("design", MessageCodeWire::UnknownDraftKind),
+        ("Ux", MessageCodeWire::UnknownDraftKind),
     ] {
         assert_eq!(
             generate(Some(observer), request(topic, kind, &start)).await,
@@ -674,9 +683,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
     // A draft the input changed cannot be marked.
     assert_eq!(
         mark(Some(related), mark_request(topic, &reached)).await,
-        Err(refusal(
-            "Review needed: update the draft before marking it as an official artifact."
-        ))
+        Err(refusal(MessageCodeWire::ReviewNeededBeforeMark))
     );
     let updated = update(Some(observer), wanted.clone())
         .await
@@ -704,17 +711,15 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
     let current = read(Some(owner), topic.to_string()).await.unwrap();
     assert_eq!(
         update(Some(owner), update_request(topic, &current)).await,
-        Err(refusal(
-            "The PRD draft already reflects the current topic input; there is nothing to update."
-        ))
+        Err(refusal(MessageCodeWire::DraftUpToDate {
+            kind: DraftKindWire::Prd
+        }))
     );
     // Only a related member marks, once; the label never touches S-08.
     let to_mark = mark_request(topic, &current);
     assert_eq!(
         mark(Some(observer), to_mark.clone()).await,
-        Err(refusal(
-            "Only related members can mark an artifact version as official."
-        ))
+        Err(refusal(MessageCodeWire::ArtifactNotRelated))
     );
     let marked = mark(Some(related), to_mark.clone())
         .await
@@ -725,9 +730,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
     let after_mark = read(Some(owner), topic.to_string()).await.unwrap();
     assert_eq!(
         mark(Some(owner), mark_request(topic, &after_mark)).await,
-        Err(refusal(
-            "This artifact version is already marked as an official artifact."
-        ))
+        Err(refusal(MessageCodeWire::ArtifactAlreadyMarked))
     );
     let shown = read(Some(owner), topic.to_string()).await.unwrap();
     assert_eq!(shown.drafts[0].version, 3);
@@ -831,9 +834,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
     // related member and nobody else, and each kind's refusal names it.
     assert_eq!(
         mark(Some(observer), mark_request_of(topic, &current, "UX")).await,
-        Err(refusal(
-            "Only related members can mark an artifact version as official."
-        ))
+        Err(refusal(MessageCodeWire::ArtifactNotRelated))
     );
     let ux_mark = mark(Some(related), mark_request_of(topic, &current, "UX"))
         .await
@@ -849,9 +850,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
             )
         )
         .await,
-        Err(refusal(
-            "This artifact version is already marked as an official artifact."
-        ))
+        Err(refusal(MessageCodeWire::ArtifactAlreadyMarked))
     );
     assert_eq!(
         update(
@@ -863,9 +862,9 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
             )
         )
         .await,
-        Err(refusal(
-            "The Story draft already reflects the current topic input; there is nothing to update."
-        ))
+        Err(refusal(MessageCodeWire::DraftUpToDate {
+            kind: DraftKindWire::Story
+        }))
     );
     let after = read(Some(owner), topic.to_string()).await.unwrap();
     let marked: Vec<_> = after
@@ -892,7 +891,7 @@ async fn artifacts_are_member_generated_shared_identifier_free_and_hidden_from_o
             }
         )
         .await,
-        Err(refusal("No such artifact version."))
+        Err(refusal(MessageCodeWire::ArtifactVersionMissing))
     );
     let shown = read(Some(owner), topic.to_string()).await.unwrap();
 

@@ -6,6 +6,9 @@
 //! text.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic, official_stream_id,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -32,6 +35,7 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::*,
     understanding::{
@@ -40,8 +44,9 @@ use ideapot_wire::{
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
 };
 use std::{collections::BTreeSet, sync::Arc};
+use support::refusal::refusal;
 
-const NOT_RELATED: &str = "Only related members can confirm that no change is needed.";
+const NOT_RELATED: MessageCodeWire = MessageCodeWire::ReconsiderationNotRelated;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -280,7 +285,7 @@ async fn reconsideration_is_confirmed_by_related_members_and_read_alike_by_every
         )),
         connector: None,
     });
-    let not_found = dioxus::prelude::ServerFnError::new("not found").to_string();
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // The non-related member registers the Topic members material; both
     // related members check their understanding, agree with private reasons
@@ -576,7 +581,7 @@ async fn reconsideration_is_confirmed_by_related_members_and_read_alike_by_every
         .await
         .expect_err("non-related confirmation")
         .to_string(),
-        dioxus::prelude::ServerFnError::new(NOT_RELATED).to_string()
+        refusal(NOT_RELATED)
     );
     assert_eq!(store.event_count(), before);
 
@@ -712,8 +717,7 @@ async fn reconsideration_is_confirmed_by_related_members_and_read_alike_by_every
         .await
         .expect_err("nothing open")
         .to_string(),
-        dioxus::prelude::ServerFnError::new("There is no open reconsideration to confirm.")
-            .to_string()
+        refusal(MessageCodeWire::NoOpenReconsideration)
     );
     assert_eq!(store.event_count(), before + 3);
 

@@ -69,8 +69,6 @@ use ideapot_wire::{
     CheckStepWire, CoveredByWire, JobKindWire, ProgressStageWire,
 };
 
-const NOT_A_PERSON: &str = "Only a person can run automatic questions.";
-const NO_ANSWER: &str = "Write an answer before sending it.";
 /// Longest human answer, in characters.
 const MAX_ANSWER_CHARS: usize = 4000;
 /// Longest generated question, in characters.
@@ -155,7 +153,9 @@ fn require_person(principal: &Principal) -> Result<(), AiSessionCommandError> {
     if principal.actor.kind == ActorKind::Human {
         Ok(())
     } else {
-        Err(AiSessionCommandError::Invalid(NOT_A_PERSON.into()))
+        Err(AiSessionCommandError::Invalid(
+            ideapot_wire::MessageCodeWire::PersonRequired,
+        ))
     }
 }
 
@@ -566,8 +566,11 @@ pub async fn answer_automatic_question_with_progress(
     let model = &ports.model;
     let owner = principal_id(principal)?;
     require_person(principal)?;
-    let answer = clean_text(&answer, MAX_ANSWER_CHARS)
-        .ok_or_else(|| AiSessionCommandError::Invalid(NO_ANSWER.into()))?;
+    let answer = clean_text(&answer, MAX_ANSWER_CHARS).ok_or({
+        AiSessionCommandError::Invalid(ideapot_wire::MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::Answer,
+        })
+    })?;
     let key = key_for(owner, "AutomaticQuestionAnswer", session_id, command_id);
     let call_key = IdempotencyKey {
         command_type: "AutomaticQuestionAnswerModelCall".into(),
@@ -1759,20 +1762,13 @@ async fn run_step(
     };
     let mut history_materials = impact.material_dependencies_for(&history_outputs);
     // Existing evidence only a question prompt may offer: the readable
-    // materials and the owner's own current check, with every offered
-    // material's stream guarded like the history's.
+    // materials and the owner's own current check. The streams of the ones
+    // that went into the request are guarded once it is assembled.
     let mut offered: Vec<EvidenceOffer> = if step == CheckStep::NextQuestion {
         existing_evidence::offers(owner, &s1, &fold)
     } else {
         Vec::new()
     };
-    for offer in &offered {
-        if let CoveringEvidence::Material { material_id, .. } = offer.evidence {
-            history_materials.push(material_id);
-        }
-    }
-    let context_versions =
-        ContextAssembler::context_stream_versions_with_fold(&s1, &fold, owner, &history_materials);
     let carried = ContextAssembler::perspectives_unrequested(&s1, owner, &fold);
     let withheld = carried.markers();
     let perspective_records = carried.records;
@@ -2007,6 +2003,15 @@ async fn run_step(
             .first()
             .is_some_and(|primary| context.used_content.contains(primary))
     });
+    // An offered material left out of the prompt (too large for what the
+    // budget left) is no input: its stream is not guarded.
+    for offer in &offered {
+        if let CoveringEvidence::Material { material_id, .. } = offer.evidence {
+            history_materials.push(material_id);
+        }
+    }
+    let context_versions =
+        ContextAssembler::context_stream_versions_with_fold(&s1, &fold, owner, &history_materials);
     // Report the model wait before the last checks, never between them and
     // the provider call.
     progress

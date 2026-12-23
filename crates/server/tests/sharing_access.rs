@@ -3,6 +3,7 @@
 #![cfg(feature = "server")]
 mod support {
     pub mod job;
+    pub mod refusal;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -29,11 +30,13 @@ use ideapot_web::{
     },
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::*;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use support::refusal::refusal;
 use tokio::sync::Notify;
 
 fn actor(id: Uuid) -> Principal {
@@ -623,9 +626,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         )
         .await
         .expect_err("preview must bind the exact selection and recipients");
-        assert!(error
-            .to_string()
-            .contains("Sharing changed since the preview"));
+        assert_eq!(error.to_string(), refusal(MessageCodeWire::SharingChanged));
     }
     for token_index in 0..2 {
         let mut tokens = preview.expected_versions.clone();
@@ -647,9 +648,7 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
         )
         .await
         .expect_err("mutated commitment");
-        assert!(error
-            .to_string()
-            .contains("Sharing changed since the preview"));
+        assert_eq!(error.to_string(), refusal(MessageCodeWire::SharingChanged));
     }
     assert_eq!(store.event_count(), before_mutations);
     let request = ShareItemsWire {
@@ -925,9 +924,10 @@ async fn sharing_delivery_is_selected_only_idempotent_denies_bypass_and_rechecks
     )
     .await
     .expect_err("forged share must be denied");
-    assert!(bypass
-        .to_string()
-        .contains("Not shared: a recipient cannot access every input"));
+    assert_eq!(
+        bypass.to_string(),
+        refusal(MessageCodeWire::SharingRecipientCannot)
+    );
     assert_eq!(store.event_count(), count);
     // A separate observer grant permits the derivative without exposing private Q&A.
     let observer_source = share(

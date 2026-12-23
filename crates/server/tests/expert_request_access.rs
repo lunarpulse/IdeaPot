@@ -5,6 +5,7 @@
 #![cfg(feature = "server")]
 mod support {
     pub mod job;
+    pub mod refusal;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -34,12 +35,14 @@ use ideapot_web::{
         ask_topic_ai, open_topic_ai_session, request_expert_clarification, send_expert_request,
     },
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     ExpertAnswerSourceWire, ExpertAnswerWire, ExpertDeclineWire, ExpertExchangeCommandWire,
     ExpertRequestBlockWire, ExpertRequestCreateWire, ExpertRequestStatusWire, ExpertRequestWire,
     ExpertResponseStateWire, ReflectedReadWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 use dioxus::prelude::ServerFnError;
 
@@ -265,7 +268,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
         with_request_principal(None, list_expert_candidates(session.session_id.clone()))
             .await
             .expect_err("anonymous candidates");
-    assert!(anonymous_candidates.to_string().contains("unauthenticated"));
+    assert!(anonymous_candidates.to_string() == refusal(MessageCodeWire::Unauthenticated));
     for who in [recipient, bystander, colleague, outsider] {
         let error = with_request_principal(
             Some(actor(who)),
@@ -274,7 +277,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
         .await
         .expect_err("non-owner candidates")
         .to_string();
-        assert!(error.contains("not found"), "{error}");
+        assert!(error == refusal(MessageCodeWire::NotFound), "{error}");
     }
     let candidates = with_request_principal(
         Some(actor(owner)),
@@ -306,9 +309,10 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     )
     .await
     .expect_err("anonymous");
-    assert!(anonymous.to_string().contains("unauthenticated"));
+    assert!(anonymous.to_string() == refusal(MessageCodeWire::Unauthenticated));
     for who in [recipient, bystander] {
-        let denied = |error: String| assert!(error.contains("not found"), "{error}");
+        let denied =
+            |error: String| assert!(error == refusal(MessageCodeWire::NotFound), "{error}");
         denied(
             with_request_principal(
                 Some(actor(who)),
@@ -448,7 +452,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     assert_eq!(nothing_for_related, ready(nothing_for_owner));
     for who in [Some(outsider), None] {
         let error = incoming(who).await.expect_err("not a member").to_string();
-        assert!(error.contains("not found"), "{error}");
+        assert!(error == refusal(MessageCodeWire::NotFound), "{error}");
     }
     assert_eq!(
         (
@@ -472,7 +476,10 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     )
     .await
     .expect_err("blocked send");
-    assert!(refused.to_string().contains("question budget exhausted"));
+    assert_eq!(
+        refused.to_string(),
+        refusal(MessageCodeWire::BudgetExhausted)
+    );
 
     // Responses: every new function rejects an anonymous caller.
     let answer_of = |request_id: &str, command_id: &str, answer: &str| ExpertAnswerWire {
@@ -537,7 +544,10 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     ];
     for result in anonymous {
         let error = result.expect_err("anonymous").to_string();
-        assert!(error.contains("unauthenticated"), "{error}");
+        assert!(
+            error == refusal(MessageCodeWire::Unauthenticated),
+            "{error}"
+        );
     }
 
     // Nobody but the eligible recipient can respond, and nobody can tell a
@@ -550,7 +560,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     .await
     .expect_err("nothing addressed")
     .to_string();
-    assert!(unknown.contains("not found"), "{unknown}");
+    assert!(unknown == refusal(MessageCodeWire::NotFound), "{unknown}");
     for who in [owner, bystander, colleague, outsider] {
         let answered = with_request_principal(
             Some(actor(who)),
@@ -586,7 +596,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
         .await
         .expect_err("non-owner withdrawal")
         .to_string();
-        assert!(error.contains("not found"), "{error}");
+        assert!(error == refusal(MessageCodeWire::NotFound), "{error}");
     }
     assert_eq!(store.event_count(), events, "refused calls write nothing");
 
@@ -652,7 +662,10 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     .await
     .expect_err("one response per request")
     .to_string();
-    assert!(twice.contains("This request is no longer open"), "{twice}");
+    assert!(
+        twice == refusal(MessageCodeWire::ExchangeNotOpen),
+        "{twice}"
+    );
     let late = with_request_principal(
         Some(actor(owner)),
         withdraw_expert_request(session.session_id.clone(), sent.request_id.clone(), fresh()),
@@ -660,7 +673,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     .await
     .expect_err("an answered request stays")
     .to_string();
-    assert!(late.contains("This request is no longer open"), "{late}");
+    assert!(late == refusal(MessageCodeWire::ExchangeNotOpen), "{late}");
     assert_eq!(store.event_count(), events + 1);
 
     // The requester reads the answer, attributed and with the same exact keys.
@@ -880,7 +893,10 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
     .await
     .expect_err("nothing left to withdraw")
     .to_string();
-    assert!(again.contains("There is no answer to withdraw"), "{again}");
+    assert!(
+        again == refusal(MessageCodeWire::NoAnswerToWithdraw),
+        "{again}"
+    );
     assert!(find(owner, "First?", None).await.is_empty());
     assert_eq!(read(owner, None).await, None);
     let owner_view = sent_list(owner, &session.session_id)
@@ -927,7 +943,7 @@ async fn expert_request_functions_are_owner_only_and_exhaustion_leaves_requests_
         .await
         .expect_err("removed recipient")
         .to_string();
-    assert!(error.contains("not found"), "{error}");
+    assert!(error == refusal(MessageCodeWire::NotFound), "{error}");
     let after = sent_list(owner, &session.session_id)
         .await
         .expect("owner list after removal");

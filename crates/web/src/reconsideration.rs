@@ -1,8 +1,8 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Reconsideration of an official version: the "no change needed"
 //! confirmation's server function and the lines the official view and the
-//! decision area say about a reconsideration. The server's field names and
-//! sentences are tied together in [`crate::machine_text::SERVER_FIELD_ERRORS`].
+//! decision area say about a reconsideration. A refusal's input is tied to
+//! its field by [`crate::workbench::field_key`].
 //! The confirmation's form and its frame state are
 //! [`crate::impact_forms`]; the records and the decision area's panel are
 //! [`crate::reconsideration_records`].
@@ -18,7 +18,7 @@ pub async fn confirm_no_change_needed(
 ) -> Result<NoChangeResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     let ports = crate::command::topic_command_ports()?;
     let receipt = ideapot_application::confirm_no_change_needed(
         &ports,
@@ -32,7 +32,7 @@ pub async fn confirm_no_change_needed(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(NoChangeResultWire {
         reconsideration: receipt.reconsideration,
         closed: receipt.closed,

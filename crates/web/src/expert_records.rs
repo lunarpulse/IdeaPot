@@ -321,9 +321,8 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
                     }
                     if !withdrawing {
                         problem.set(Some(Msg::SentFailed));
-                    } else if error
-                        .to_string()
-                        .contains(crate::machine_text::NO_LONGER_OPEN)
+                    } else if crate::refusal::rejection_of(&error)
+                        .is(ideapot_wire::MessageCodeWire::ExchangeNotOpen)
                     {
                         // The exchange moved on: nothing to withdraw, the list reads again.
                         problem.set(Some(Msg::RequestAlreadyResponded));
@@ -366,15 +365,15 @@ pub(crate) fn use_expert_state(session_revision: Signal<u64>) -> ExpertState {
                     );
                 }
                 Err(error) => {
-                    let text = error.to_string();
+                    let refusal = crate::refusal::rejection_of(&error);
                     problem.set(Some(
-                        if text.contains(crate::machine_text::NO_LONGER_OPEN) {
+                        if refusal.is(ideapot_wire::MessageCodeWire::ExchangeNotOpen) {
                             Msg::AnswerNotOpen
                         } else {
                             Msg::AnswerNotWithdrawn
                         },
                     ));
-                    if text.contains(crate::machine_text::NO_ANSWER_TO_WITHDRAW) {
+                    if refusal.is(ideapot_wire::MessageCodeWire::NoAnswerToWithdraw) {
                         // There is nothing to withdraw any more: the list reads again.
                         withdrawals.write().remove(&key);
                         close_own_form(open, key, IncomingForm::WithdrawAnswer);
@@ -1865,7 +1864,9 @@ mod tests {
         // In flight: nothing is sent twice.
         assert_eq!(retry.resubmit(0, send("r")), Ok(None));
         // A refusal keeps the command for the next try of the same request.
-        retry.failed(&Failure::Rejected("request denied".into()));
+        retry.failed(&Failure::Rejected(crate::test_support::refusal(
+            ideapot_wire::MessageCodeWire::Denied,
+        )));
         let again = retry.resubmit(0, send("r")).unwrap().expect("sent");
         assert_eq!(again.command_id(), first.command_id());
         // An unknown outcome is confirmed by the same command only.
@@ -2413,7 +2414,11 @@ mod tests {
     #[test]
     fn a_not_found_incoming_read_is_an_empty_list() {
         // A viewer who is not a member gets nothing, not a failure to retry.
-        assert!(emptied_by_refusal(&ServerFnError::new("not found")));
+        assert!(emptied_by_refusal(&crate::test_support::coded(
+            ideapot_wire::MessageCodeWire::NotFound
+        )));
+        // The message alone is never read.
+        assert!(!emptied_by_refusal(&ServerFnError::new("not found")));
         let coded = ServerFnError::ServerError {
             message: "Topic unavailable".into(),
             code: 500,
@@ -3375,7 +3380,9 @@ mod tests {
         // A definite refusal keeps nothing.
         let mut refused = Retry::<SentAction>::new();
         let _ = refused.resubmit(0, withdrawal);
-        refused.failed(&crate::command::Failure::Rejected("denied".into()));
+        refused.failed(&crate::command::Failure::Rejected(
+            crate::test_support::refusal(ideapot_wire::MessageCodeWire::Denied),
+        ));
         let none = BTreeMap::new();
         assert_eq!(
             held_by_experts(&refused_as_map(refused), &none),
@@ -3676,7 +3683,7 @@ mod tests {
             held_reads::drive(&mut dom).await;
             assert_eq!(held_reads::sent(name).len(), 2);
         }
-        held_reads::fail(name, crate::machine_text::NOT_FOUND);
+        held_reads::fail(name, ideapot_wire::MessageCodeWire::TopicUnavailable);
         held_reads::drive(&mut dom).await;
         assert_eq!(
             held_reads::sent(name),
@@ -3684,7 +3691,7 @@ mod tests {
         );
         assert!(dom.in_runtime(|| probe.rows.peek().is_none()));
         assert!(!dioxus_ssr::render(&dom).contains("Protected field notes"));
-        held_reads::fail(name, "unavailable");
+        held_reads::fail(name, ideapot_wire::MessageCodeWire::Unavailable);
         held_reads::drive(&mut dom).await;
         assert!(dom.in_runtime(|| probe.rows.peek().is_none()));
         assert!(!dioxus_ssr::render(&dom).contains("Protected field notes"));

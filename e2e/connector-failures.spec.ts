@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 import type { Browser, Page } from "@playwright/test";
 import {
   cliLive, commandId, containsJsonString, disclosureSummaryContaining, escape, events, fakeDocument, fakeHits, fakeRemove, form, formUnknown, grantScope, importAgain, live, noLeaks,
-  notified, onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, recordAnchor, register, seedMembersTopic, signInMembers, neverOffered,
+  notified, onlinePreview, onlineRegister, openEvidence, openMembersFixture, probe, recordAnchor, register, seedMembersTopic, signInMembers, neverOffered, refusalCode,
 } from "./support";
 import type { FakeDocument, MembersFixture } from "./support";
 
@@ -127,7 +127,7 @@ test("every failed fetch is one fixed reason with a single hit, nothing recorded
     await serve(online, bounce, { status: 302, location: `${publicOrigin}${target}?token=${marker}`, headers: planted });
     const refused = await onlinePreview(owner, { source: docsSource, address: `${docsOrigin}${bounce}`, title: `Bounce ${unique}` });
     expect(refused.response.ok(), refused.text).toBe(false);
-    expect(refused.text).toContain(notAllowed);
+    expect(refusalCode(refused.text)).toEqual("OnlineAddressNotAllowed");
     expect(refused.text).not.toContain(marker);
     await expect(alerted(owner, notAllowed)).toBeVisible();
     for (const button of ["Register online material", "Register as unconfirmed"]) await expect(owner.getByRole("button", { name: button, exact: true })).toHaveCount(0);
@@ -310,7 +310,7 @@ test("a member's second import while their first is still fetching is refused at
       registration.getByRole("button", { name: "Preview online material", exact: true }).click(),
     ]);
     expect(refusal.ok(), await refusal.text()).toBe(false);
-    expect(await refusal.text()).toContain(memberBusy);
+    expect(refusalCode(await refusal.text())).toEqual("ImportInProgress");
     await expect(alerted(second, memberBusy)).toBeVisible();
     expect(await fakeHits(otherPath), "the refused request never reached its target").toBe(0);
 

@@ -31,8 +31,8 @@ pub(crate) const WAKE_KINDS: &[ChangeKind] = &[
 async fn viewer() -> Result<Uuid, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
-    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
+        .map_err(|_| crate::refusal::not_found())?;
+    Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::not_found())
 }
 
 #[cfg(feature = "server")]
@@ -42,15 +42,15 @@ fn service() -> Result<ideapot_application::ConceptService, ServerFnError> {
         state
             .workbench_read
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_content
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.clock_port.clone(),
     ))
 }
@@ -73,7 +73,7 @@ pub async fn create_concept(
 ) -> Result<ConceptResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::create_concept(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -88,7 +88,7 @@ pub async fn create_concept(
     )
     .await
     .map(result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// A missing principal is "not found"; the service's error is passed on in
@@ -97,7 +97,7 @@ pub async fn create_concept(
 pub async fn add_meaning(request: AddMeaningWire) -> Result<ConceptResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::add_meaning(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -112,7 +112,7 @@ pub async fn add_meaning(request: AddMeaningWire) -> Result<ConceptResultWire, S
     )
     .await
     .map(result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// A missing principal is "not found"; the service's error is passed on in
@@ -123,7 +123,7 @@ pub async fn correct_meaning(
 ) -> Result<ConceptResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::correct_meaning(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -141,7 +141,7 @@ pub async fn correct_meaning(
     )
     .await
     .map(result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 #[cfg(feature = "server")]
@@ -169,7 +169,7 @@ pub async fn record_relation(
 ) -> Result<RelationResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::record_relation(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -186,7 +186,7 @@ pub async fn record_relation(
     )
     .await
     .map(relation_result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// A missing principal is "not found"; the service's error is passed on in
@@ -197,7 +197,7 @@ pub async fn correct_relation(
 ) -> Result<RelationResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::correct_relation(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -217,7 +217,7 @@ pub async fn correct_relation(
     )
     .await
     .map(relation_result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// A missing principal is "not found"; the service's error is passed on in
@@ -228,7 +228,7 @@ pub async fn retract_relation(
 ) -> Result<RelationResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::retract_relation(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -242,7 +242,7 @@ pub async fn retract_relation(
     )
     .await
     .map(relation_result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// A missing principal is "not found"; the service's error is passed on in
@@ -251,7 +251,7 @@ pub async fn retract_relation(
 pub async fn record_link(request: RecordLinkWire) -> Result<LinkResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::record_link(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -268,7 +268,7 @@ pub async fn record_link(request: RecordLinkWire) -> Result<LinkResultWire, Serv
     )
     .await
     .map(link_result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// A missing principal is "not found"; the service's error is passed on in
@@ -277,7 +277,7 @@ pub async fn record_link(request: RecordLinkWire) -> Result<LinkResultWire, Serv
 pub async fn correct_link(request: CorrectLinkWire) -> Result<LinkResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::correct_link(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -298,7 +298,7 @@ pub async fn correct_link(request: CorrectLinkWire) -> Result<LinkResultWire, Se
     )
     .await
     .map(link_result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// A missing principal is "not found"; the service's error is passed on in
@@ -307,7 +307,7 @@ pub async fn correct_link(request: CorrectLinkWire) -> Result<LinkResultWire, Se
 pub async fn retract_link(request: RetractLinkWire) -> Result<LinkResultWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::retract_link(
         &crate::command::topic_command_ports()?,
         &principal,
@@ -322,19 +322,19 @@ pub async fn retract_link(request: RetractLinkWire) -> Result<LinkResultWire, Se
     )
     .await
     .map(link_result_of)
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// Unreflected read for server tests.
 #[cfg(feature = "server")]
 pub async fn read_concepts(topic_id: String) -> Result<ConceptsWire, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .read_reflected(viewer, topic)
         .await
         .map(|(value, _)| value)
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// A non-member topic, an unknown one and an unparseable id are the same "not found".
@@ -344,11 +344,11 @@ pub async fn read_concepts_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<ConceptsWire>, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .read_reflected(viewer, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 

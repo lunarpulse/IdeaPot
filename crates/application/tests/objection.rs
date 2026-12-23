@@ -6,6 +6,7 @@ use ideapot_application::{
     testkit::{commit_memory::MemoryCommitPort, conformance::persistence::CommitStage},
     *,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{sharing::*, understanding::*, workbench::*};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -500,21 +501,21 @@ async fn acceptance_requires_public_citable_evidence_and_nonblank_result_even_fo
     let id = f.raise(claim, None).await;
     let before = f.view(f.owner).await;
     let count = f.store.event_count();
-    for evidence in [Vec::new(), vec![cite(private)]] {
+    for (evidence, code) in [
+        (Vec::new(), MessageCodeWire::ObjectionAcceptNeedsEvidence),
+        (
+            vec![cite(private)],
+            MessageCodeWire::ObjectionEvidenceNotVisible,
+        ),
+    ] {
         let mut action = resolve(id, 1, 1, "Accepted", evidence);
         if let WorkbenchActionWire::ResolveObjection { state, .. } = &mut action {
             *state = "Uncertainty".into();
         }
-        let error = f.execute(f.owner, action).await.unwrap_err();
-        assert!(matches!(error, WorkbenchError::Invalid(_)));
-        if let WorkbenchError::Invalid(message) = error {
-            if message.contains("every topic member") {
-                assert_eq!(
-                    message,
-                    "Use evidence that every topic member can see to accept an objection"
-                );
-            }
-        }
+        assert_eq!(
+            f.execute(f.owner, action).await,
+            Err(WorkbenchError::Invalid(code))
+        );
         assert_eq!(f.store.event_count(), count);
         assert_eq!(f.view(f.owner).await, before);
     }
@@ -555,7 +556,7 @@ async fn directly_shared_private_evidence_cannot_authorize_topic_wide_correction
         f.execute(f.member, resolve(id, 1, 1, "Accepted", vec![cite(private)]))
             .await,
         Err(WorkbenchError::Invalid(
-            "Use evidence that every topic member can see to accept an objection".into()
+            MessageCodeWire::ObjectionEvidenceNotVisible
         ))
     );
     assert_eq!(f.view(f.member).await, before);

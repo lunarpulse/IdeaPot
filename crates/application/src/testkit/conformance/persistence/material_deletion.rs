@@ -1712,7 +1712,7 @@ async fn online_copies(
 ) {
     use crate::testkit::connector_stub::{open_admission, seed_connector_material};
     use crate::{ConnectorSource, ContentDigest, MaterialCitation};
-    use ideapot_wire::connector::{RefreshOnlineMaterialRequestWire, ONLINE_MATERIAL_UNAVAILABLE};
+    use ideapot_wire::connector::RefreshOnlineMaterialRequestWire;
 
     let p = h.fresh().await;
     append(
@@ -2061,7 +2061,9 @@ async fn online_copies(
     .await;
     assert_eq!(
         refused.map(|_| ()),
-        Err(WorkbenchError::Invalid(ONLINE_MATERIAL_UNAVAILABLE.into())),
+        Err(WorkbenchError::Invalid(
+            MessageCodeWire::OnlineMaterialUnavailable
+        )),
         "material_deletion: a refresh after the request"
     );
     assert!(stub.calls().is_empty() && stub.credential_reads().is_empty());

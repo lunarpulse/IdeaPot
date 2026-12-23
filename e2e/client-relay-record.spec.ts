@@ -8,7 +8,7 @@ import {
   noResponseTwice, noSuchRelay, notificationKeys, notRelayed, notSubmitted, officialContent, officialize, openClientRelay, openOfficialView, openPreview, openTopic, openWorkbench,
   poseClientQuestion, probe, readyDecision, reasonControl, recordClientAnswer, recordClientNoResponse, recordClientRelay, relayedKind, relayHistory, relayHistoryOf, relayResult,
   relaySubmit, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, stageKept, stageNoResponse, stageRelayed, statusLine, topicLine, topicRevoked, utcDay,
-  utcMidnight, uuid,
+  utcMidnight, uuid, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { ClientNoResponseResult, ClientQuestionRelayedResult } from "./support";
 
@@ -418,23 +418,23 @@ test("refused relays and no responses write nothing, a no response needs the lat
     const refuseNoResponse = (change: Partial<NoResponseRequest>) => replay(consultant, noResponseReq.request, freshCommand(noResponseReq.payload, change));
     const refuseRelay = (change: Partial<RelayRequest>) => replay(owner, relayReq.request, freshCommand(relayReq.payload, change));
     // Each request is sent only after the previous refusal returned.
-    const refusals: [() => Promise<{ ok: boolean; status: number; text: string }>, string][] = [
-      [() => refuseNoResponse({ question: 2, relay: 1 }), notRelayed],
-      [() => refuseNoResponse({}), noResponseTwice],
-      [() => refuseNoResponse({ reason: "Line\u0007bell" }), reasonControl],
-      [() => refuseNoResponse({ reason: "No reply\t" }), reasonControl],
-      [() => refuseNoResponse({ checked_on_micros: utcMidnight(today) + 1 }), checkedDate],
-      [() => refuseNoResponse({ checked_on_micros: utcMidnight(utcDay(3)) }), checkedLater],
-      [() => refuseNoResponse({ relay: 0 }), noSuchRelay],
-      [() => refuseNoResponse({ relay: 9 }), noSuchRelay],
-      [() => refuseRelay({ question: 9 }), noSuchQuestion],
-      [() => refuseRelay({ relayed_on_micros: utcMidnight(utcDay(3)) }), relayedLater],
-      [() => refuseRelay({ relayed_on_micros: utcMidnight(yesterday) + 1 }), relayDate],
+    const refusals: [() => Promise<{ ok: boolean; status: number; text: string }>, unknown][] = [
+      [() => refuseNoResponse({ question: 2, relay: 1 }), "QuestionNotRelayed"],
+      [() => refuseNoResponse({}), "NoResponseRecorded"],
+      [() => refuseNoResponse({ reason: "Line\u0007bell" }), { ControlCharacters: {"field": "ClientNoResponseReason"} }],
+      [() => refuseNoResponse({ reason: "No reply\t" }), { ControlCharacters: {"field": "ClientNoResponseReason"} }],
+      [() => refuseNoResponse({ checked_on_micros: utcMidnight(today) + 1 }), { DateFormat: {"field": "ClientCheckedOn"} }],
+      [() => refuseNoResponse({ checked_on_micros: utcMidnight(utcDay(3)) }), "ClientCheckedInFuture"],
+      [() => refuseNoResponse({ relay: 0 }), "NoSuchRelay"],
+      [() => refuseNoResponse({ relay: 9 }), "NoSuchRelay"],
+      [() => refuseRelay({ question: 9 }), "NoSuchClientQuestion"],
+      [() => refuseRelay({ relayed_on_micros: utcMidnight(utcDay(3)) }), "ClientRelayedInFuture"],
+      [() => refuseRelay({ relayed_on_micros: utcMidnight(yesterday) + 1 }), { DateFormat: {"field": "ClientRelayedOn"} }],
     ];
     for (const [send, message] of refusals) {
       const refused = await send();
       expect(refused.ok).toBe(false);
-      expect(refused.text).toContain(message);
+      expect(refusalCode(refused.text)).toEqual(message);
       expect(refused.text).not.toMatch(uuid);
     }
     const untouched = await reloadClientRelay<ClientRelayView>(owner);
@@ -464,10 +464,10 @@ test("refused relays and no responses write nothing, a no response needs the lat
     // A no response for the earlier relay 1 conflicts; one checked before relay 2 is refused; neither writes.
     const stale = await refuseNoResponse({ relay: 1 });
     expect(stale.ok).toBe(false);
-    expect(stale.text).toContain(conflict);
+    expect(refusalCode(stale.text)).toEqual("ContextChanged");
     const early = await refuseNoResponse({ relay: 2, checked_on_micros: utcMidnight(utcDay(-3)) });
     expect(early.ok).toBe(false);
-    expect(early.text).toContain(checkedBeforeRelay);
+    expect(refusalCode(early.text)).toEqual("ClientCheckedBeforeRelay");
     expect(questionOf(await reloadClientRelay<ClientRelayView>(owner), 1)!.no_responses?.map(item => item.no_response)).toEqual([1]);
 
     // Once the client's answer is recorded, question 1 still takes a relay but no longer a no response.
@@ -483,7 +483,7 @@ test("refused relays and no responses write nothing, a no response needs the lat
     }
     const afterAnswer = await refuseNoResponse({ relay: 2, checked_on_micros: utcMidnight(today) });
     expect(afterAnswer.ok).toBe(false);
-    expect(afterAnswer.text).toContain(alreadyAnswered);
+    expect(refusalCode(afterAnswer.text)).toEqual("QuestionAnswered");
     expect(questionOf(await reloadClientRelay<ClientRelayView>(owner), 1)!.no_responses?.map(item => item.no_response)).toEqual([1]);
 
     // A topic the consultant is not a member of answers both commands like an unknown topic.
@@ -493,7 +493,7 @@ test("refused relays and no responses write nothing, a no response needs the lat
       [await refuseNoResponse({ topic_id: outside.topic }), unknownNoResponse],
     ]) {
       expect(foreign.ok).toBe(false);
-      expect(foreign.text).toContain("not found");
+      expectUnknownTarget(foreign.text);
       expect(foreign).toEqual(unknown);
       expect(foreign.text).not.toContain(outside.topic);
     }
@@ -506,7 +506,7 @@ test("refused relays and no responses write nothing, a no response needs the lat
     await noLeaks(consultant, [reason]);
     const revoked = await replay(consultant, noResponseReq.request, noResponseReq.payload);
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(unknownNoResponse);
     await relayHistory(owner, 1);
     await expect(clientQuestion(owner, 1).locator("#client-question-no-response-1-source")).toHaveText(/recorded by a former member at Topic v\d+ · .+ UTC$/, cliLive);
@@ -670,7 +670,7 @@ test("a relay and a no response whose responses are lost are confirmed by resend
       staleForm.getByRole("button", { name: "Record no response", exact: true }).click(),
     ]);
     expect(staleResponse.ok()).toBe(false);
-    expect(await staleResponse.text()).toContain(conflict);
+    expect(refusalCode(await staleResponse.text())).toEqual("ContextChanged");
     const staleRequest = staleResponse.request().postDataJSON() as { request: NoResponseRequest };
     expect(staleRequest.request.relay).toBe(2);
     await expectFormStatus(consultant, "client-question-1-no-response", formRejected(conflict));

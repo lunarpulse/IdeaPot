@@ -7,7 +7,7 @@ import {
   freshCommand, generatePrd, kinds, live, loseNextResponse, markBoundary, markButton, markConfirm, markDraft, markedDraft, markFact, noLeaks, notificationKeys, officialize,
   officializedWithPremise, onlyIds, openArtifacts, openOfficialView, openPreview, openRefinement, openWorkbench, partsOf, probe, refusedTopicRead, register, reloadArtifacts, replay,
   reviewedRequest, run, seedTopicAccounts, routes, stateDecision, submitMark, submitRefinement, submitUpdate, topicLine, topicRevoked, updateButton, updateDraft,
-  withoutParagraphs, workbench, dissentPart, notRelated, unavailable,
+  withoutParagraphs, workbench, dissentPart, notRelated, unavailable, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { DecisionFixture, MarkRequest, PremiseClaims, UpdateRequest } from "./support";
 
@@ -38,8 +38,8 @@ const officialPart = "Official decision";
 const premisesPart = "Premises and evidence";
 const unconfirmedPart = "Unconfirmed";
 const sectionHeadings = [officialPart, "Conditions and uncertainty", premisesPart, dissentPart, unconfirmedPart];
-const updateUndetermined = "Affected part: undetermined. The draft cannot be updated until the affected part is known.";
-const markUndetermined = "Affected part: undetermined. This version cannot be marked as an official artifact until the affected part is known.";
+const updateUndetermined = "Affected part: undetermined. This cannot proceed until the affected part is known.";
+const markUndetermined = "Affected part: undetermined. This cannot proceed until the affected part is known.";
 const alreadyMarked = "This artifact version is already marked as an official artifact.";
 const pendingUndetermined = "Affected part: undetermined. A recorded change reaches this draft but names no part, so it cannot be updated or marked as an official artifact until the affected part is known.";
 const updated = (version: number) => `PRD draft v${version} created by the update.`;
@@ -368,11 +368,11 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     expect(JSON.parse(again.text)).toEqual(receipt);
     const second = await replay(owner, marking.request, freshCommand(marking.payload, versionsOf(markedRead)));
     expect(second.ok).toBe(false);
-    expect(second.text).toContain(alreadyMarked);
+    expect(refusalCode(second.text)).toEqual("ArtifactAlreadyMarked");
     // The server refuses the member who is not related in its own wording, whatever the version, and writes nothing.
     const unrelated = await replay(consultant, marking.request, freshCommand(marking.payload, versionsOf(markedRead)));
     expect(unrelated.ok).toBe(false);
-    expect(unrelated.text).toContain(notRelated);
+    expect(refusalCode(unrelated.text)).toEqual("ArtifactNotRelated");
     expect((await reloadArtifacts<ArtifactsRead>(owner)).generated_version).toBe(markedRead.generated_version);
 
     // The input changes after the mark: the mark stays beside Review needed, and the version is not marked again.
@@ -386,7 +386,7 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
       await expect(artifactDraft(page, 1).locator('[data-record-kind="mark_boundary"]')).toHaveText(markBoundary);
     }
     const stillMarked = await replay(owner, marking.request, freshCommand(marking.payload, versionsOf(changedRead)));
-    expect(stillMarked.text).toContain(alreadyMarked);
+    expect(refusalCode(stillMarked.text)).toEqual("ArtifactAlreadyMarked");
 
     // Any current member updates, related or not; the marked version is superseded and keeps its mark.
     const update = await updateFrom(consultant, topic, changedRead);
@@ -400,11 +400,11 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     // A mark of the older version and an update of the old base are conflicts, with nothing written.
     const older = await replay(observer, marking.request, freshCommand(marking.payload, { version: 1, ...versionsOf(update.read) }));
     expect(older.ok).toBe(false);
-    expect(older.text).toContain(conflict);
+    expect(refusalCode(older.text)).toEqual("ContextChanged");
     const updateRequest = update.request;
     const staleBase = await replay(consultant, updateRequest, { request: { command_id: randomUUID(), topic_id: topic, kind: "prd", base_version: 1, ...versionsOf(update.read) } });
     expect(staleBase.ok).toBe(false);
-    expect(staleBase.text).toContain(conflict);
+    expect(refusalCode(staleBase.text)).toEqual("ContextChanged");
     expect((await reloadArtifacts<ArtifactsRead>(owner)).generated_version).toBe(update.read.generated_version);
 
     // A recorded change that names no part: Affected part: undetermined; an update and a mark are refused and the text stays.
@@ -418,7 +418,7 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     await expect(artifactDraft(owner, 2).locator('[data-record-kind="pending_undetermined"]')).toHaveText(pendingUndetermined);
     const refusedUpdate = await updateDraft(owner, 2);
     expect(refusedUpdate.response.ok()).toBe(false);
-    expect(await refusedUpdate.response.text()).toContain(updateUndetermined);
+    expect(refusalCode(await refusedUpdate.response.text())).toEqual("AffectedPartUndetermined");
     // The refusal names no field: the form stays open with its status line in the server's words.
     const ownerUpdate = artifactPanel(owner).getByRole("form", { name: artifactUpdateForm, exact: true });
     await expect(ownerUpdate.getByRole("alert")).toHaveText(formRejected(updateUndetermined));
@@ -455,10 +455,10 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     }
     const blockedUpdate = await replay(owner, updateRequest, { request: { command_id: randomUUID(), topic_id: topic, kind: "prd", base_version: 2, ...versionsOf(hiddenRead) } });
     expect(blockedUpdate.ok).toBe(false);
-    expect(blockedUpdate.text).toContain(unavailable);
+    expect(refusalCode(blockedUpdate.text)).toEqual("DraftSourceUnavailable");
     const blockedMark = await replay(observer, marking.request, freshCommand(marking.payload, { version: 2, ...versionsOf(hiddenRead) }));
     expect(blockedMark.ok).toBe(false);
-    expect(blockedMark.text).toContain(unavailable);
+    expect(refusalCode(blockedMark.text)).toEqual("DraftSourceUnavailable");
     expect((await reloadArtifacts<ArtifactsRead>(owner)).generated_version).toBe(hiddenRead.generated_version);
 
     // A topic the member is not in and a random topic are the same "not found" for both commands, with nothing of the topic shown.
@@ -467,13 +467,13 @@ test("an undetermined scope, a withdrawn input, an unrelated member, an older ve
     const [outsiderUpdate, missingUpdate] = [await replay(observer, updateRequest, outsideUpdate), await replay(observer, updateRequest, randomUpdate)];
     expect(outsiderUpdate.ok).toBe(false);
     expect([outsiderUpdate.status, outsiderUpdate.text]).toEqual([missingUpdate.status, missingUpdate.text]);
-    expect(outsiderUpdate.text).toContain("not found");
+    expectUnknownTarget(outsiderUpdate.text);
     const outsideMark = { request: { command_id: randomUUID(), topic_id: outside.topic, kind: "prd", version: 1, topic_version: outsideBefore.topic_version, official_version: 0, generated_version: 0 } };
     const randomMark = { request: { ...outsideMark.request, command_id: randomUUID(), topic_id: randomUUID() } };
     const [outsiderMark, missingMark] = [await replay(observer, marking.request, outsideMark), await replay(observer, marking.request, randomMark)];
     expect(outsiderMark.ok).toBe(false);
     expect([outsiderMark.status, outsiderMark.text]).toEqual([missingMark.status, missingMark.text]);
-    expect(outsiderMark.text).toContain("not found");
+    expectUnknownTarget(outsiderMark.text);
     // The topic frame refuses the outside topic on its artifacts screen: the same answer as for a topic that does not exist, and no drafts.
     const nowhere = randomUUID();
     expect(await refusedTopicRead(observer, routes.artifacts(outside.topic), outside.topic)).toBe(await refusedTopicRead(observer, routes.artifacts(nowhere), nowhere));
@@ -680,7 +680,7 @@ test("a lost update response stays offered and pinned after the reflected read c
     await noLeaks(observer, [claims.text.p, claims.text.u, markBoundary, causesOf(reviewed)[0].slice("Cause: ".length)]);
     const refused = await replay(observer, lostMarkResponse.request, lostMarkBody);
     expect(refused.ok).toBe(false);
-    expect(refused.text).toContain("not found");
+    expectUnknownTarget(refused.text);
     const final = await reloadArtifacts<ArtifactsRead>(owner);
     expect(final.generated_version).toBe(markedRead.generated_version);
     expect(final.drafts[0]).toMatchObject({ version: 2, status: "official_marked", mark: { marked_by: "a former member" } });

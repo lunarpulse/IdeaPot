@@ -18,6 +18,7 @@ use crate::{
     RecordRelationRequest, TopicCommandPorts,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     ConceptSourceChoiceWire, ConceptSourceKindWire, HandoffItemWire, HandoffMeaningWire,
     HandoffPreviewRequestWire, HandoffPreviewWire, HandoffSelectionWire, MeaningEndWire,
@@ -355,9 +356,7 @@ pub(super) async fn delivery(
             preview(viewer, vec![item(concept(3, 3))])
                 .await
                 .unwrap_err(),
-            WorkbenchError::Invalid(
-                "The selection changed. Reload the handoff and choose again.".into()
-            ),
+            WorkbenchError::Invalid(MessageCodeWire::HandoffSelectionChanged),
             "{LABEL}"
         );
     }

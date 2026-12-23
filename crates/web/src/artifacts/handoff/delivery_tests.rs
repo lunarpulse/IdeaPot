@@ -9,6 +9,7 @@ use crate::handoff_area::{ExportArea, ExportResult, ExportResultProps, RecordsSe
 use crate::handoff_forms::{delivery_day, delivery_issues, DeliveryField, Shown};
 use crate::i18n::{Msg, Text};
 use crate::test_support::has_uuid;
+use ideapot_wire::MessageCodeWire;
 
 /// The screen's sentences, as `export_and_delivery_wording_is_the_plans`
 /// pins the catalog's English to them.
@@ -34,9 +35,9 @@ fn en(message: Msg) -> String {
     Text::english().get(message).into_owned()
 }
 
-/// The server's own sentence `text`.
-fn said(text: &str) -> Msg {
-    Msg::ServerSentence(text.to_owned())
+/// The catalog's words of the refusal of `code`.
+fn said(code: MessageCodeWire) -> Msg {
+    Msg::Refused(crate::test_support::refusal(code))
 }
 
 fn exported_line(export: u64, sha: &str) -> String {
@@ -203,39 +204,32 @@ fn export_and_delivery_wording_is_the_plans() {
     ] {
         assert_eq!(en(message), english);
     }
-    assert_eq!(
-        HANDOFF_BUNDLE_CHANGED,
-        "Not exported: the bundle changed since your preview. Preview again before exporting."
-    );
-    assert_eq!(
-        HANDOFF_NOT_ALL_INCLUDED,
-        "Not exported: some chosen items can no longer be included. Preview again to see why."
-    );
-    assert_eq!(
-        HANDOFF_CONFIRM_EVERY_ITEM,
-        "Confirm external sharing of every chosen item before exporting."
-    );
-    assert_eq!(
-        HANDOFF_PREVIEW_AGAIN,
-        "Preview the bundle again before exporting."
-    );
+    for (code, english) in [
+        (
+            MessageCodeWire::HandoffBundleChanged,
+            "Not exported: the bundle changed since your preview. Preview again before exporting.",
+        ),
+        (
+            MessageCodeWire::HandoffNotAllIncluded,
+            "Not exported: some chosen items can no longer be included. Preview again to see why.",
+        ),
+        (
+            MessageCodeWire::HandoffConfirmItems,
+            "Confirm external sharing of every chosen item before exporting.",
+        ),
+        (
+            MessageCodeWire::HandoffPreviewAgain,
+            "Preview the bundle again before exporting.",
+        ),
+    ] {
+        assert_eq!(en(said(code)), english, "{code:?}");
+    }
     assert_eq!(
         exported_line(4, SHA),
         format!("Exported as export 4. Bundle SHA-256: {SHA}")
     );
     assert_eq!(recorded_line(4), "Recorded as export 4 earlier. The topic has changed since, so the bundle is not shown again. Preview again to export the current version.");
     assert_eq!(download_name(4), "ideapot-handoff-export-4.json");
-    assert_eq!(
-        DELIVERY_TEXTS,
-        [
-            "Enter the delivery date.",
-            "The delivery date cannot be later than today.",
-            "The delivery date cannot be earlier than the day of the export.",
-            "Confirm that you gave exactly this file to the recipient.",
-            "This export is already recorded as delivered.",
-            "The export changed. Reload the handoff.",
-        ]
-    );
     assert_eq!(en(delivery_summary(3)), "Record the delivery of export 3");
     assert_eq!(
         en(acknowledgement(SHA)),
@@ -386,11 +380,11 @@ fn an_unknown_export_keeps_its_exact_request_through_reads_reloads_and_live_upda
 fn only_a_definite_answer_ends_the_command_and_the_next_one_has_a_new_id() {
     for (answer, outcome) in [
         (
-            ServerFnError::new(HANDOFF_BUNDLE_CHANGED),
-            ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED)),
+            crate::test_support::coded(MessageCodeWire::HandoffBundleChanged),
+            ExportOutcome::Refused(said(MessageCodeWire::HandoffBundleChanged)),
         ),
         (
-            ServerFnError::new(crate::machine_text::CONFLICT),
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged),
             ExportOutcome::Refused(Msg::ExportConflict),
         ),
     ] {
@@ -486,7 +480,10 @@ fn lost_access_drops_the_request_the_bytes_and_any_late_answer() {
     let (mut state, _) = unknown_export();
     let (_, generation) = state.recover().expect("recoverable");
     assert_eq!(
-        state.settle(generation, Err(ServerFnError::new("not found"))),
+        state.settle(
+            generation,
+            Err(crate::test_support::coded(MessageCodeWire::NotFound))
+        ),
         Settled::Lost
     );
     assert!(state.attempt.is_clear());
@@ -511,102 +508,129 @@ fn a_failed_read_leaves_only_the_record_number_and_keeps_the_retained_request() 
     assert!(unknown.attempt.unknown);
     // A refusal holds no protected text and stays.
     let mut refused = ExportState {
-        outcome: Some(ExportOutcome::Refused(said(HANDOFF_NOT_ALL_INCLUDED))),
+        outcome: Some(ExportOutcome::Refused(said(
+            MessageCodeWire::HandoffNotAllIncluded,
+        ))),
         ..ExportState::default()
     };
     assert!(!refused.affected_by(ReadState::Failed));
     refused.after_read(ReadState::Failed);
     assert_eq!(
         refused.outcome,
-        Some(ExportOutcome::Refused(said(HANDOFF_NOT_ALL_INCLUDED)))
+        Some(ExportOutcome::Refused(said(
+            MessageCodeWire::HandoffNotAllIncluded
+        )))
     );
 }
 
 // ── Failure classification ─────────────────────────────────────────────────
 
 #[test]
-fn export_failures_are_lost_refused_in_fixed_words_or_unknown() {
+fn export_failures_are_lost_refused_in_catalog_words_or_unknown() {
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+    let coded = crate::test_support::coded;
+    assert_eq!(export_failure(&coded(C::NotFound)), CommandFailure::Lost);
     assert_eq!(
-        export_failure(&ServerFnError::new("not found")),
-        CommandFailure::Lost
-    );
-    assert_eq!(
-        export_failure(&ServerFnError::new(crate::machine_text::CONFLICT)),
+        export_failure(&coded(C::ContextChanged)),
         CommandFailure::Refused(Msg::ExportConflict)
     );
-    let preview_refusals = [
-        HANDOFF_TARGET_MESSAGES[0],
-        HANDOFF_TARGET_MESSAGES[1],
-        HANDOFF_TARGET_MESSAGES[2],
-        HANDOFF_PURPOSE_MESSAGES[0],
-        HANDOFF_PURPOSE_MESSAGES[1],
-        HANDOFF_PURPOSE_MESSAGES[2],
-        HANDOFF_NO_ITEMS,
-        HANDOFF_TOO_MANY_ITEMS,
-        HANDOFF_DUPLICATE_ITEM,
-        HANDOFF_SELECTION_CHANGED,
-        HANDOFF_TOO_LARGE,
+    let refusals = [
+        C::HandoffPreviewAgain,
+        C::HandoffConfirmItems,
+        C::HandoffNotAllIncluded,
+        C::HandoffBundleChanged,
+        // The choice's own.
+        C::Required {
+            field: F::HandoffTarget,
+        },
+        C::OneLine {
+            field: F::HandoffTarget,
+        },
+        C::TooLong {
+            field: F::HandoffTarget,
+            limit: 200,
+        },
+        C::Required {
+            field: F::HandoffPurpose,
+        },
+        C::ControlCharacters {
+            field: F::HandoffPurpose,
+        },
+        C::TooLong {
+            field: F::HandoffPurpose,
+            limit: 2000,
+        },
+        C::Required {
+            field: F::HandoffItems,
+        },
+        C::TooManyHandoffItems,
+        C::DuplicateHandoffItem,
+        C::HandoffSelectionChanged,
+        C::HandoffTooLarge,
+        // A re-delivery's, with the export numbers.
+        C::RedeliveryNotDelivered { export: 1 },
+        C::RedeliveredAs { export: 1, by: 2 },
+        C::RedeliveryTargetDiffers { export: 1 },
+        C::RedeliveryBranch { export: 1 },
     ];
-    for text in EXPORT_TEXTS.iter().chain(preview_refusals.iter()) {
+    for code in refusals {
         assert_eq!(
-            export_failure(&ServerFnError::new(*text)),
-            CommandFailure::Refused(said(text)),
-            "{text}"
+            export_failure(&coded(code)),
+            CommandFailure::Refused(said(code)),
+            "{code:?}"
         );
     }
-    assert_eq!(
-        EXPORT_TEXTS,
-        [
-            HANDOFF_PREVIEW_AGAIN,
-            HANDOFF_CONFIRM_EVERY_ITEM,
-            HANDOFF_NOT_ALL_INCLUDED,
-            HANDOFF_BUNDLE_CHANGED
-        ]
-    );
     for other in [
-        "Topic workbench unavailable",
-        "unavailable",
-        "request failed",
-        "Only a person can export a handoff bundle.",
-        "Not exported: the topic changed while exporting. Preview again.",
-        HANDOFF_ALREADY_DELIVERED,
+        coded(C::Unavailable),
+        coded(C::PersonRequired),
+        // The delivery's own refusal is no export's.
+        coded(C::AlreadyDelivered),
+        // A bare message is never read as a refusal.
+        ServerFnError::new("not found"),
+        ServerFnError::new("request failed"),
     ] {
-        assert_eq!(
-            export_failure(&ServerFnError::new(other)),
-            CommandFailure::Unknown,
-            "{other}"
-        );
+        assert_eq!(export_failure(&other), CommandFailure::Unknown, "{other:?}");
     }
     assert_eq!(export_failure(&transport()), CommandFailure::Unknown);
 }
 
 #[test]
-fn delivery_failures_are_lost_refused_in_fixed_words_or_unknown() {
+fn delivery_failures_are_lost_refused_in_catalog_words_or_unknown() {
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+    let coded = crate::test_support::coded;
+    assert_eq!(delivery_failure(&coded(C::NotFound)), CommandFailure::Lost);
     assert_eq!(
-        delivery_failure(&ServerFnError::new("not found")),
-        CommandFailure::Lost
+        delivery_failure(&coded(C::ContextChanged)),
+        CommandFailure::Refused(said(C::HandoffExportChanged))
     );
-    assert_eq!(
-        delivery_failure(&ServerFnError::new(crate::machine_text::CONFLICT)),
-        CommandFailure::Refused(said(HANDOFF_EXPORT_CHANGED))
-    );
-    for text in DELIVERY_TEXTS {
+    for code in [
+        C::Required {
+            field: F::DeliveryDate,
+        },
+        C::DeliveryInFuture,
+        C::DeliveryBeforeExport,
+        C::ConfirmDelivery,
+        C::AlreadyDelivered,
+        C::HandoffExportChanged,
+        C::RedeliveryBranch { export: 3 },
+    ] {
         assert_eq!(
-            delivery_failure(&ServerFnError::new(text)),
-            CommandFailure::Refused(said(text)),
-            "{text}"
+            delivery_failure(&coded(code)),
+            CommandFailure::Refused(said(code)),
+            "{code:?}"
         );
     }
     for other in [
-        "Topic workbench unavailable",
-        "unavailable",
-        HANDOFF_BUNDLE_CHANGED,
-        "Only a person can record a delivery.",
+        coded(C::Unavailable),
+        // The export's own refusal is no delivery's.
+        coded(C::HandoffBundleChanged),
+        coded(C::PersonRequired),
+        ServerFnError::new("already delivered"),
     ] {
         assert_eq!(
-            delivery_failure(&ServerFnError::new(other)),
+            delivery_failure(&other),
             CommandFailure::Unknown,
-            "{other}"
+            "{other:?}"
         );
     }
     assert_eq!(delivery_failure(&transport()), CommandFailure::Unknown);
@@ -647,20 +671,6 @@ fn problems(issues: Issues<DeliveryField>) -> Vec<(DeliveryField, Msg)> {
         .collect()
 }
 
-fn rule(text: &str) -> Msg {
-    crate::handoff_forms::rule_message(
-        [
-            HANDOFF_ENTER_DELIVERY_DATE,
-            HANDOFF_DELIVERED_IN_FUTURE,
-            HANDOFF_DELIVERED_BEFORE_EXPORT,
-            HANDOFF_CONFIRM_FILE,
-        ]
-        .into_iter()
-        .find(|rule| *rule == text)
-        .expect("a delivery rule"),
-    )
-}
-
 #[test]
 fn a_date_is_the_utc_midnight_of_the_chosen_calendar_day() {
     assert_eq!(delivery_day("2026-11-10"), Some(NOV_10));
@@ -677,8 +687,8 @@ fn delivery_prechecks_come_in_order_with_the_servers_words() {
     assert_eq!(
         problems(delivery_issues("", "2026-11-10", NOV_9_LATE, false)),
         [
-            (Date, rule(HANDOFF_ENTER_DELIVERY_DATE)),
-            (Confirm, rule(HANDOFF_CONFIRM_FILE)),
+            (Date, Msg::DeliveryDateRequired),
+            (Confirm, Msg::DeliveryConfirmFile),
         ]
     );
     assert_eq!(
@@ -688,7 +698,7 @@ fn delivery_prechecks_come_in_order_with_the_servers_words() {
             NOV_9_LATE,
             true
         )),
-        [(Date, rule(HANDOFF_ENTER_DELIVERY_DATE))]
+        [(Date, Msg::DeliveryDateRequired)]
     );
     // A day later than the browser's today.
     assert_eq!(
@@ -699,8 +709,8 @@ fn delivery_prechecks_come_in_order_with_the_servers_words() {
             false
         )),
         [
-            (Date, rule(HANDOFF_DELIVERED_IN_FUTURE)),
-            (Confirm, rule(HANDOFF_CONFIRM_FILE)),
+            (Date, Msg::DeliveredInFuture),
+            (Confirm, Msg::DeliveryConfirmFile),
         ]
     );
     // A day before the export's day.
@@ -712,8 +722,8 @@ fn delivery_prechecks_come_in_order_with_the_servers_words() {
             false
         )),
         [
-            (Date, rule(HANDOFF_DELIVERED_BEFORE_EXPORT)),
-            (Confirm, rule(HANDOFF_CONFIRM_FILE)),
+            (Date, Msg::DeliveredBeforeExport),
+            (Confirm, Msg::DeliveryConfirmFile),
         ]
     );
     // The acknowledgement alone.
@@ -724,29 +734,7 @@ fn delivery_prechecks_come_in_order_with_the_servers_words() {
             NOV_9_LATE,
             false
         )),
-        [(Confirm, rule(HANDOFF_CONFIRM_FILE))]
-    );
-    // The catalog's words are the server's.
-    for text in [
-        HANDOFF_ENTER_DELIVERY_DATE,
-        HANDOFF_DELIVERED_IN_FUTURE,
-        HANDOFF_DELIVERED_BEFORE_EXPORT,
-        HANDOFF_CONFIRM_FILE,
-    ] {
-        assert_eq!(en(rule(text)), text);
-    }
-    assert_eq!(HANDOFF_ENTER_DELIVERY_DATE, "Enter the delivery date.");
-    assert_eq!(
-        HANDOFF_DELIVERED_IN_FUTURE,
-        "The delivery date cannot be later than today."
-    );
-    assert_eq!(
-        HANDOFF_DELIVERED_BEFORE_EXPORT,
-        "The delivery date cannot be earlier than the day of the export."
-    );
-    assert_eq!(
-        HANDOFF_CONFIRM_FILE,
-        "Confirm that you gave exactly this file to the recipient."
+        [(Confirm, Msg::DeliveryConfirmFile)]
     );
 }
 
@@ -778,11 +766,16 @@ fn an_unknown_delivery_keeps_its_exact_request_until_a_definite_answer() {
     assert_eq!(
         state.settle(
             generation,
-            Err(ServerFnError::new(HANDOFF_ALREADY_DELIVERED))
+            Err(crate::test_support::coded(
+                MessageCodeWire::AlreadyDelivered
+            ))
         ),
         Settled::Definite { refresh: true }
     );
-    assert_eq!(state.refusal, Some((2, said(HANDOFF_ALREADY_DELIVERED))));
+    assert_eq!(
+        state.refusal,
+        Some((2, said(MessageCodeWire::AlreadyDelivered)))
+    );
     assert!(state.attempt.is_clear());
     let (next, generation) = state.start(topic(), 2, NOV_10).expect("a new command");
     assert_ne!(next.command_id, request.command_id);
@@ -810,7 +803,9 @@ fn lost_access_drops_a_retained_delivery_and_its_late_answer() {
     assert_eq!(
         state.settle(
             generation,
-            Err(ServerFnError::new(HANDOFF_ALREADY_DELIVERED))
+            Err(crate::test_support::coded(
+                MessageCodeWire::AlreadyDelivered
+            ))
         ),
         Settled::Ignored
     );
@@ -818,7 +813,10 @@ fn lost_access_drops_a_retained_delivery_and_its_late_answer() {
     let mut state = DeliveryState::default();
     let (_, generation) = state.start(topic(), 2, NOV_10).expect("sent");
     assert_eq!(
-        state.settle(generation, Err(ServerFnError::new("not found"))),
+        state.settle(
+            generation,
+            Err(crate::test_support::coded(MessageCodeWire::NotFound))
+        ),
         Settled::Lost
     );
     assert!(state.attempt.is_clear());
@@ -864,7 +862,7 @@ fn RecordsHarness(
     records: Vec<HandoffExportRecordWire>,
     total: u64,
     unavailable: bool,
-    refusal: Option<(u64, &'static str)>,
+    refusal: Option<(u64, MessageCodeWire)>,
 ) -> Element {
     let state = crate::handoff_forms::use_idle_handoff(topic().to_string());
     use_hook(|| {
@@ -889,7 +887,7 @@ fn render_records_read(
     records: Vec<HandoffExportRecordWire>,
     total: u64,
     unavailable: bool,
-    refusal: Option<(u64, &'static str)>,
+    refusal: Option<(u64, MessageCodeWire)>,
 ) -> String {
     let mut dom = VirtualDom::new_with_props(
         RecordsHarness,
@@ -907,7 +905,7 @@ fn render_records_read(
 fn render_records(
     records: Vec<HandoffExportRecordWire>,
     total: u64,
-    refusal: Option<(u64, &'static str)>,
+    refusal: Option<(u64, MessageCodeWire)>,
 ) -> String {
     render_records_read(records, total, false, refusal)
 }
@@ -1002,7 +1000,7 @@ fn a_definite_delivery_refusal_shows_on_its_own_row_outside_the_form() {
     let html = render_records(
         vec![record(2, Some(delivered(1))), record(1, None)],
         2,
-        Some((2, HANDOFF_ALREADY_DELIVERED)),
+        Some((2, MessageCodeWire::AlreadyDelivered)),
     );
     let row = html
         .split("id=\"handoff-record-1\"")
@@ -1010,11 +1008,17 @@ fn a_definite_delivery_refusal_shows_on_its_own_row_outside_the_form() {
         .expect("row 2 first");
     assert!(
         row.contains(&format!(
-            "<p id=\"handoff-record-2-delivery-error\" role=\"alert\">{HANDOFF_ALREADY_DELIVERED}</p>"
+            "<p id=\"handoff-record-2-delivery-error\" role=\"alert\">{}</p>",
+            en(said(MessageCodeWire::AlreadyDelivered))
         )),
         "{html}"
     );
-    assert_eq!(html.matches(HANDOFF_ALREADY_DELIVERED).count(), 1, "{html}");
+    assert_eq!(
+        html.matches(&en(said(MessageCodeWire::AlreadyDelivered)))
+            .count(),
+        1,
+        "{html}"
+    );
 }
 
 // ── Export views ───────────────────────────────────────────────────────────
@@ -1155,7 +1159,9 @@ fn a_replay_without_bytes_offers_nothing_to_download_or_copy() {
         assert!(!html.contains(absent), "{absent} in {html}");
     }
     // A refusal draws no result: the execution area's status line says it.
-    let refused = render_outcome(ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED)));
+    let refused = render_outcome(ExportOutcome::Refused(said(
+        MessageCodeWire::HandoffBundleChanged,
+    )));
     for absent in [
         EXPORTED,
         DOWNLOAD,
@@ -1168,12 +1174,18 @@ fn a_replay_without_bytes_offers_nothing_to_download_or_copy() {
     let area = render_area(
         None,
         false,
-        Some(FormStatus::Rejected(HANDOFF_BUNDLE_CHANGED.into())),
+        Some(FormStatus::Rejected(crate::test_support::refusal(
+            MessageCodeWire::HandoffBundleChanged,
+        ))),
     );
     let status = between(&area, "id=\"handoff-export-status\"", "</p>");
     assert!(status.contains("role=\"alert\""), "{area}");
     assert!(
-        status.contains(&*Text::english().get(Msg::FormRejected(HANDOFF_BUNDLE_CHANGED.into()))),
+        status.contains(
+            &*Text::english().get(Msg::FormRejected(crate::test_support::refusal(
+                MessageCodeWire::HandoffBundleChanged
+            )))
+        ),
         "{area}"
     );
 }
@@ -1213,13 +1225,17 @@ fn a_topic_change_replaces_the_exported_bytes_with_the_record_number() {
     }
     // A refusal stays as it is.
     let mut refused = ExportState {
-        outcome: Some(ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED))),
+        outcome: Some(ExportOutcome::Refused(said(
+            MessageCodeWire::HandoffBundleChanged,
+        ))),
         ..ExportState::default()
     };
     refused.topic_changed();
     assert_eq!(
         refused.outcome,
-        Some(ExportOutcome::Refused(said(HANDOFF_BUNDLE_CHANGED)))
+        Some(ExportOutcome::Refused(said(
+            MessageCodeWire::HandoffBundleChanged
+        )))
     );
     // The retained unknown request is untouched by a topic change.
     let (mut unknown, request) = unknown_export();
@@ -1355,7 +1371,6 @@ fn a_request_on_its_way_when_the_screen_went_is_restored_as_unknown() {
     let mut statement_screen = DeliveryState {
         attempt: back.delivery.clone(),
         refusal: None,
-        told: None,
     };
     assert_eq!(
         statement_screen.recover().map(|(sent, _)| sent),
@@ -1367,7 +1382,10 @@ fn a_request_on_its_way_when_the_screen_went_is_restored_as_unknown() {
     assert!(twice.export.unknown);
     // Lost access ("not found") on the restored screen drops it everywhere.
     assert_eq!(
-        screen.settle(generation, Err(ServerFnError::new("not found"))),
+        screen.settle(
+            generation,
+            Err(crate::test_support::coded(MessageCodeWire::NotFound))
+        ),
         Settled::Lost
     );
     kept(

@@ -9,7 +9,7 @@ import {
   executionItem, executionRequest, executions, executionsRead, expectTopicVersionOf, form, formOpener, formOutcome, formRegion, formStatus, formUnknown, goToArea,
   haltedClosed, haltedOpen, haltedState, holds, impactChange, impactSubmit, live, missing, officialContent, officialize, officialTopic, openDecision, openHeading,
   openImpactReview, openOfficialView, openPreview, openTopicAttention, probe, readAgainReflected, reconsiderationPanel, recordProgress,
-  registerExecution, replay, settledTopicText, stateDecision, stateJudgment, statusLine, topicLine, understanding, uuid, workbench, consensusOn,
+  registerExecution, replay, settledTopicText, stateDecision, stateJudgment, statusLine, topicLine, understanding, uuid, workbench, consensusOn, refusalCode,
 } from "./support";
 import { pin } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
@@ -166,7 +166,7 @@ test("a reconsideration halts irreversible and unclassified executions and asks 
     expect(numbered(ownerRead.value, 1).allowed_judgments).toEqual(["stop", "resume"]);
 
     // The progress request retained before the reconsideration is refused at the latest version under a new command.
-    await refuse(observer, contract, 1, haltedRefusal);
+    await refuse(observer, contract, 1, "ExecutionHalted");
     // The reversible execution continues.
     await recordProgress<ProgressRequest>(observer, 3, `First team onboarded ${unique}`, false);
 
@@ -266,7 +266,7 @@ test("a halted execution resumes only on every required judge's Resume after the
     // The retained Maintain under a new command conflicts with the request; the halted form offers no Maintain.
     const stale = await replay(owner, maintained.request, { request: { ...maintained.payload.request, command_id: randomUUID() } });
     expect(stale.ok).toBe(false);
-    expect(stale.text).toContain(conflict);
+    expect(refusalCode(stale.text)).toEqual("ContextChanged");
     const options = await form(executionItem(owner, 1), "State judgment");
     await expect(options.getByRole("radio", { name: "Resume", exact: true })).toHaveCount(1);
     await expect(options.getByRole("radio", { name: "Maintain", exact: true })).toHaveCount(0);
@@ -278,7 +278,7 @@ test("a halted execution resumes only on every required judge's Resume after the
       await expect(executionItem(page, 1).locator("#execution-1-judgment")).toHaveText(missing(1, 2), live);
       await expect(executionItem(page, 1)).toHaveAttribute("data-execution-state", "halted");
     }
-    await refuse(observer, contract, 1, haltedRefusal);
+    await refuse(observer, contract, 1, "ExecutionHalted");
 
     // Every related member confirms on the decision area, in a second tab of the same session, that no change is needed: the
     // reconsideration closes, and the impact area each member kept open before the confirmations shows the execution still halted
@@ -296,7 +296,7 @@ test("a halted execution resumes only on every required judge's Resume after the
     }
     for (const decider of deciders) await decider.close();
     expect(numbered(await read(observer), 1).judgment_request).toMatchObject({ reconsideration: 1, reconsideration_open: false });
-    await refuse(observer, contract, 1, haltedRefusal);
+    await refuse(observer, contract, 1, "ExecutionHalted");
 
     // The observer still has the request item; the owner, who stated in this round, has none (after the positive item).
     const observerItems = await openTopicAttention<AttentionList>(observer, topic);
@@ -521,16 +521,16 @@ test("an execution registered while a reconsideration is open starts halted, a n
       await expect(item.locator("#execution-2-state")).toHaveText(stoppedState);
       await expect(executionRequest(page, 2)).toHaveCount(0);
     }
-    await refuse(observer, rollout, 2, stoppedRefusal);
+    await refuse(observer, rollout, 2, "ExecutionStopped");
   } finally { await fixture.close(); }
 });
 
-/** Replays `progress` on execution `number` at its latest version under a new command and requires `text` and no write. */
-async function refuse(page: Page, progress: ExecutionCommand<ProgressRequest>, number: number, text: string) {
+/** Replays `progress` on execution `number` at its latest version under a new command and requires the refusal `code` and no write. */
+async function refuse(page: Page, progress: ExecutionCommand<ProgressRequest>, number: number, code: unknown) {
   const latest = numbered(await read(page), number);
   const refused = await replay(page, progress.request, { request: { ...progress.payload.request, number, version: latest.version, command_id: randomUUID() } });
   expect(refused.ok).toBe(false);
-  expect(refused.text).toContain(text);
+  expect(refusalCode(refused.text)).toEqual(code);
   expect(numbered(await read(page), number).version).toBe(latest.version);
 }
 

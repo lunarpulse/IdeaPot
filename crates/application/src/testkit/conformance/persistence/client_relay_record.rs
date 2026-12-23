@@ -802,7 +802,7 @@ pub(super) async fn client_relay_record(
             .await
             .map(|receipt| no_response_numbers(&receipt)),
         Err(WorkbenchError::Invalid(
-            ClientRelayError::NotRelayed.to_string()
+            crate::services::refusal::Refuse::code(&ClientRelayError::NotRelayed)
         ))
     );
     assert_eq!(
@@ -811,7 +811,7 @@ pub(super) async fn client_relay_record(
             .await
             .map(|receipt| no_response_numbers(&receipt)),
         Err(WorkbenchError::Invalid(
-            ClientRelayError::NoResponseAlreadyRecorded.to_string()
+            crate::services::refusal::Refuse::code(&ClientRelayError::NoResponseAlreadyRecorded)
         ))
     );
     assert_eq!(
@@ -975,7 +975,7 @@ pub(super) async fn client_relay_record(
             .await
             .map(|receipt| no_response_numbers(&receipt)),
         Err(WorkbenchError::Invalid(
-            ClientRelayError::AlreadyAnswered.to_string()
+            crate::services::refusal::Refuse::code(&ClientRelayError::AlreadyAnswered)
         ))
     );
     nothing_written(

@@ -3,6 +3,7 @@
 //! label every screen and message uses, and the words of its fixed template.
 //! Nothing here reads a topic: the same kind always gives the same words.
 use crate::GeneratedArtifactKind;
+use ideapot_wire::DraftKindWire;
 
 /// The request text of `kind` (`prd`, `ux`, `architecture`, `epic`, `story`).
 pub(super) fn request_text(kind: GeneratedArtifactKind) -> &'static str {
@@ -33,25 +34,14 @@ pub(super) fn label(kind: GeneratedArtifactKind) -> &'static str {
     }
 }
 
-/// The label with its indefinite article, in lower case (`a PRD`, `an Epic`).
-pub(super) fn with_article(kind: GeneratedArtifactKind) -> &'static str {
+/// The kind as a refusal names it.
+pub(super) fn draft_kind(kind: GeneratedArtifactKind) -> DraftKindWire {
     match kind {
-        GeneratedArtifactKind::Prd => "a PRD",
-        GeneratedArtifactKind::Ux => "a UX",
-        GeneratedArtifactKind::Architecture => "an Architecture",
-        GeneratedArtifactKind::Epic => "an Epic",
-        GeneratedArtifactKind::Story => "a Story",
-    }
-}
-
-/// The label with its indefinite article opening a sentence.
-pub(super) fn with_article_capitalized(kind: GeneratedArtifactKind) -> &'static str {
-    match kind {
-        GeneratedArtifactKind::Prd => "A PRD",
-        GeneratedArtifactKind::Ux => "A UX",
-        GeneratedArtifactKind::Architecture => "An Architecture",
-        GeneratedArtifactKind::Epic => "An Epic",
-        GeneratedArtifactKind::Story => "A Story",
+        GeneratedArtifactKind::Prd => DraftKindWire::Prd,
+        GeneratedArtifactKind::Ux => DraftKindWire::Ux,
+        GeneratedArtifactKind::Architecture => DraftKindWire::Architecture,
+        GeneratedArtifactKind::Epic => DraftKindWire::Epic,
+        GeneratedArtifactKind::Story => DraftKindWire::Story,
     }
 }
 
@@ -97,10 +87,6 @@ mod tests {
         assert_eq!(ours, ARTIFACT_KINDS.to_vec());
         for kind in crate::GENERATED_ARTIFACT_KINDS {
             assert_eq!(parse(request_text(kind)), Some(kind));
-            assert!(with_article(kind).ends_with(label(kind)));
-            assert!(with_article_capitalized(kind)
-                .to_lowercase()
-                .ends_with(&with_article(kind).to_lowercase()));
         }
         assert_eq!(parse("PRD"), None, "the request text is exact");
         assert_eq!(parse(" prd"), None);

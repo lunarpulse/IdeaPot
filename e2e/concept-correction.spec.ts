@@ -6,7 +6,7 @@ import {
   endKey, events, executionItem, executionRequest, fillConcept, formOpener, formRegion, formStatus, formUnknown, generatePrd, haltedOpen, impactAt, impactChange, impactReview, linkItem, live,
   loseNextResponse, meaningItem, noLeaks, goToArea, officializedWithPremise, onlyIds, openArtifacts, openChange, openClientRelay, openConcepts, openHeading, openImpactReview, opened,
   openRecordedChange, openTopicAttention, poseClientQuestion, probe, reconsiderationPanel, recordAnchor, recordClientAnswer, recordLink, recordProgress, registerExecution, reloadConcepts, replayText, retractLink,
-  run, seedTopic, seedTopicAccounts, targetCandidate, routes, utcDay, uuid, workbench, dissentPart, reachedResult,
+  run, seedTopic, seedTopicAccounts, targetCandidate, routes, utcDay, uuid, workbench, dissentPart, reachedResult, expectUnknownTarget,
 } from "./support";
 import type { ArtifactImpactRead, CorrectionImpactRead } from "./support";
 
@@ -475,7 +475,7 @@ test("an Only-me link source stays its owner's while every member reads the same
       const denied = await replayText(observer, request, bodyFor(request, other));
       const unknown = await replayText(observer, request, bodyFor(request, randomUUID()));
       expect(denied.ok).toBe(false);
-      expect(denied.text).toContain("not found");
+      expectUnknownTarget(denied.text);
       expect(denied).toEqual(unknown);
       expect(denied.text).not.toContain(outsideText);
     }
@@ -618,14 +618,14 @@ test("an Only-me link source stays its owner's while every member reads the same
       const denied = await replayText(consultant, request, bodyFor(request, topic));
       const unknown = await replayText(consultant, request, bodyFor(request, randomUUID()));
       expect(denied.ok).toBe(false);
-      expect(denied.text).toContain("not found");
+      expectUnknownTarget(denied.text);
       expect(denied).toEqual(unknown);
       expect(denied.text).not.toContain(correctedText);
     }
     const command = await replayText(consultant, lostResponse.request, reissue(lostResponse.body));
     const unknownCommand = await replayText(consultant, lostResponse.request, reissue(lostResponse.body, { topic_id: randomUUID() }));
     expect(command.ok).toBe(false);
-    expect(command.text).toContain("not found");
+    expectUnknownTarget(command.text);
     expect(command).toEqual(unknownCommand);
     // Nothing more was recorded: the removal alone moved the topic version.
     const final = await reloadConcepts(owner);

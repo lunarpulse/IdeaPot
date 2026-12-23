@@ -17,6 +17,7 @@ use ideapot_application::{
     },
     *,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire},
     understanding::{
@@ -442,8 +443,12 @@ async fn accepted_correction_stales_prior_outputs_and_regeneration_uses_latest_r
         })
         .is_empty());
     let calls = model.0.lock().len();
-    assert!(matches!(f.summary(&model, session, first).await,
-        Err(AiSessionCommandError::Invalid(message)) if message.contains("regenerate")));
+    assert!(matches!(
+        f.summary(&model, session, first).await,
+        Err(AiSessionCommandError::Invalid(
+            MessageCodeWire::EvidenceChanged
+        ))
+    ));
     assert_eq!(
         model.0.lock().len(),
         calls,
@@ -1896,8 +1901,12 @@ async fn invariant_revision_stales_actual_lineage_and_regeneration_tracks_multip
         [first, summary].into_iter().collect()
     );
     let calls = model.0.lock().len();
-    assert!(matches!(f.summary(&model, session, first).await,
-        Err(AiSessionCommandError::Invalid(message)) if message.contains("regenerate")));
+    assert!(matches!(
+        f.summary(&model, session, first).await,
+        Err(AiSessionCommandError::Invalid(
+            MessageCodeWire::EvidenceChanged
+        ))
+    ));
     assert_eq!(model.0.lock().len(), calls);
 
     let regenerated = f

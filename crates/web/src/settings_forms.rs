@@ -33,16 +33,10 @@ use crate::form::{
     OnDemand, SharingScopeKey,
 };
 use crate::i18n::{use_text, Msg, Text};
+use crate::refusal::Rejection;
 use crate::sharing_policy::set_sharing_default;
 use crate::topic_frame::{PanelRead, SharingPolicySnapshot, TopicFrameState};
 use crate::workbench::server_field_name;
-
-// ── The server's words ─────────────────────────────────────────────────────
-
-/// What the sharing policy service answers a member who is no designated
-/// sharing administrator, and a save whose policy changed meanwhile.
-const POLICY_DENIED: &str = "denied";
-const POLICY_CONFLICT: &str = "conflict";
 
 /// The id bases of the three forms.
 pub(crate) const WORKSPACE_BASE: &str = "settings-workspace-default";
@@ -87,7 +81,9 @@ fn scope_of(token: &str) -> SharingScopeKey {
 /// The status line a form draws: a denial is said in the catalog's words.
 pub(crate) fn shown_status(status: Option<FormStatus>) -> Option<FormStatus> {
     match status {
-        Some(FormStatus::Rejected(text)) if text == POLICY_DENIED => {
+        Some(FormStatus::Rejected(refusal))
+            if refusal.is(ideapot_wire::MessageCodeWire::Denied) =>
+        {
             Some(FormStatus::Refused(Msg::SharingDenied))
         }
         other => other,
@@ -98,11 +94,10 @@ pub(crate) fn shown_status(status: Option<FormStatus>) -> Option<FormStatus> {
 /// service's conflict is the shared conflict (an explicit read again
 /// discards the draft); every other failure is as the server sent it.
 pub(crate) fn policy_failure(error: ServerFnError) -> ServerFnError {
-    match &error {
-        ServerFnError::ServerError { message, .. } if message == POLICY_CONFLICT => {
-            ServerFnError::new(crate::machine_text::CONFLICT)
-        }
-        _ => error,
+    if crate::refusal::rejection_of(&error).is(ideapot_wire::MessageCodeWire::RequestConflict) {
+        crate::refusal::refused(ideapot_wire::MessageCodeWire::ContextChanged)
+    } else {
+        error
     }
 }
 
@@ -228,16 +223,16 @@ impl FormSpec for SharingDefaultSpec {
         field.id(base)
     }
 
-    fn server_field(message: &str) -> Option<SettingsField> {
-        server_field_name(message, |field| {
+    fn server_field(refusal: Rejection) -> Option<SettingsField> {
+        server_field_name(refusal, |field| {
             field == crate::machine_text::SHARING_POLICY_WORKSPACE_AUDIENCE_FIELD
                 || field == crate::machine_text::SHARING_POLICY_TOPIC_AUDIENCE_FIELD
         })
         .map(|_| SettingsField::Audience)
     }
 
-    fn server_field_in(draft: &SharingDefaultDraft, message: &str) -> Option<SettingsField> {
-        server_field_name(message, |field| field == audience_field(draft.scope))
+    fn server_field_in(draft: &SharingDefaultDraft, refusal: Rejection) -> Option<SettingsField> {
+        server_field_name(refusal, |field| field == audience_field(draft.scope))
             .map(|_| SettingsField::Audience)
     }
 
@@ -324,7 +319,7 @@ impl FormSpec for NotificationSpec {
         field.id(base)
     }
 
-    fn server_field(_: &str) -> Option<SettingsField> {
+    fn server_field(_: Rejection) -> Option<SettingsField> {
         None
     }
 

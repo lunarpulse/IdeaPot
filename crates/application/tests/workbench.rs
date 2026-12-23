@@ -8,6 +8,9 @@ use ideapot_application::testkit::{
 };
 use ideapot_application::*;
 use ideapot_wire::workbench::*;
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::OriginalKindWire;
+use ideapot_wire::RefusalFieldWire;
 use parking_lot::Mutex;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
@@ -2523,12 +2526,12 @@ impl Fixture {
         self.blobs.put(key, bytes.to_vec()).await.unwrap()
     }
     /// Registering `action` fails with `Invalid(message)` and commits nothing.
-    async fn rejected(&self, action: WorkbenchActionWire, message: &str) {
+    async fn rejected(&self, action: WorkbenchActionWire, message: MessageCodeWire) {
         let before = self.store.event_count();
         let materials = self.material_count().await;
         assert_eq!(
             self.execute(self.owner, action).await,
-            Err(WorkbenchError::Invalid(message.into()))
+            Err(WorkbenchError::Invalid(message))
         );
         assert_eq!(self.store.event_count(), before);
         assert_eq!(self.material_count().await, materials);
@@ -2685,7 +2688,7 @@ async fn pdf_registration_rejects_unverified_originals_before_commit() {
             "Missing",
             BlobRef::of(BlobKey(Uuid::from_u128(910)), PILOT_PDF),
         ),
-        "The uploaded original is missing; upload the file again",
+        MessageCodeWire::OriginalMissing,
     )
     .await;
     // Stored bytes do not match the reference digest.
@@ -2699,7 +2702,7 @@ async fn pdf_registration_rejects_unverified_originals_before_commit() {
                 ..stored
             },
         ),
-        "The uploaded original does not match its digest; upload the file again",
+        MessageCodeWire::OriginalDigestMismatch,
     )
     .await;
     // Declared size over the versioned input budget.
@@ -2715,14 +2718,18 @@ async fn pdf_registration_rejects_unverified_originals_before_commit() {
                 ..stored
             },
         ),
-        "The PDF exceeds the input size limit",
+        MessageCodeWire::OriginalTooLarge {
+            kind: OriginalKindWire::Pdf,
+        },
     )
     .await;
     // Stored bytes without the PDF signature.
     let text = f.upload(912, b"plain text, not a PDF").await;
     f.rejected(
         pdf_action("Topic members", "Not a PDF", text),
-        "The file is not a PDF",
+        MessageCodeWire::NotOriginalOf {
+            kind: OriginalKindWire::Pdf,
+        },
     )
     .await;
     // A non-PDF media type.
@@ -2743,7 +2750,9 @@ async fn pdf_registration_rejects_unverified_originals_before_commit() {
             position: None,
             offline: None,
         },
-        "The file is not a PDF",
+        MessageCodeWire::NotOriginalOf {
+            kind: OriginalKindWire::Pdf,
+        },
     )
     .await;
 }
@@ -2773,34 +2782,40 @@ async fn register_material_requires_matching_filename_and_attachment() {
     };
     f.rejected(
         register("pilot.pdf", None),
-        "Upload the PDF original before registering",
+        MessageCodeWire::UploadOriginalFirst {
+            kind: OriginalKindWire::Pdf,
+        },
     )
     .await;
     f.rejected(
         register("memo.md", Some(attachment.clone())),
-        "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original",
+        MessageCodeWire::ChooseUploadedOriginal,
     )
     .await;
     f.rejected(
         register("memo.docx", None),
-        "Upload the DOCX original before registering",
+        MessageCodeWire::UploadOriginalFirst {
+            kind: OriginalKindWire::Docx,
+        },
     )
     .await;
     f.rejected(
         register("memo.png", None),
-        "Upload the image original before registering",
+        MessageCodeWire::UploadOriginalFirst {
+            kind: OriginalKindWire::Image,
+        },
     )
     .await;
     for filename in ["memo.txt", "sketch.gif", "logo.svg", "photo.heic"] {
         f.rejected(
             register(filename, None),
-            "Choose a .md, .pdf, .docx, .png, .jpg or .webp file",
+            MessageCodeWire::ChooseMaterialFile,
         )
         .await;
     }
     f.rejected(
         register("memo.txt", Some(attachment.clone())),
-        "Choose a .md, .pdf, .docx, .png, .jpg or .webp file",
+        MessageCodeWire::ChooseMaterialFile,
     )
     .await;
     // Only an image takes an interpretation and position.
@@ -2809,7 +2824,7 @@ async fn register_material_requires_matching_filename_and_attachment() {
         if let WorkbenchActionWire::RegisterMaterial { interpretation, .. } = &mut action {
             *interpretation = Some("A reading".into());
         }
-        f.rejected(action, "Only an image takes an interpretation and position")
+        f.rejected(action, MessageCodeWire::ImageOnlyInterpretation)
             .await;
     }
 }
@@ -2851,7 +2866,7 @@ async fn unconfirmed_pdf_material_cannot_be_cited_as_claim_evidence() {
         )
         .await,
         Err(WorkbenchError::Invalid(
-            "Material with unconfirmed extraction cannot be cited as evidence".into()
+            MessageCodeWire::EvidenceUnconfirmed
         ))
     );
     assert_eq!(f.store.event_count(), before);
@@ -2914,7 +2929,7 @@ async fn pdf_registration_retry_with_a_new_upload_key_replays_the_original_blob(
 
 #[tokio::test]
 async fn pdf_registration_with_a_stale_upload_asks_for_a_new_upload() {
-    const EXPIRED: &str = "The uploaded original expired; upload the file again";
+    const EXPIRED: MessageCodeWire = MessageCodeWire::OriginalExpired;
     let f = Fixture::new().await;
     let now = Clock.now_micros();
     let expired = f.upload_reserved(960, PILOT_PDF, f.owner, now).await;
@@ -3138,12 +3153,19 @@ async fn docx_registration_rejects_unverified_originals_before_commit() {
                 ..stored
             },
         ),
-        "The DOCX exceeds the input size limit",
+        MessageCodeWire::OriginalTooLarge {
+            kind: OriginalKindWire::Docx,
+        },
     )
     .await;
     let not_zip = f.upload(1121, b"plain text named .docx").await;
-    f.rejected(docx_action("Not a DOCX", not_zip), "The file is not a DOCX")
-        .await;
+    f.rejected(
+        docx_action("Not a DOCX", not_zip),
+        MessageCodeWire::NotOriginalOf {
+            kind: OriginalKindWire::Docx,
+        },
+    )
+    .await;
     f.rejected(
         WorkbenchActionWire::RegisterMaterial {
             filename: "pilot.docx".into(),
@@ -3158,7 +3180,9 @@ async fn docx_registration_rejects_unverified_originals_before_commit() {
             position: None,
             offline: None,
         },
-        "The file is not a DOCX",
+        MessageCodeWire::NotOriginalOf {
+            kind: OriginalKindWire::Docx,
+        },
     )
     .await;
     assert!(f.extraction.calls().is_empty());
@@ -3308,7 +3332,7 @@ async fn pdf_revision_re_extracts_and_keeps_the_previous_version_evidence_and_or
         )
         .await,
         Err(WorkbenchError::Invalid(
-            "Material with unconfirmed extraction cannot be cited as evidence".into()
+            MessageCodeWire::EvidenceUnconfirmed
         ))
     );
     assert_eq!(f.store.event_count(), before);
@@ -3325,34 +3349,42 @@ async fn non_markdown_revision_keeps_its_channel() {
     });
     f.rejected(
         revise_action(pdf, 1, "pilot.docx", docx_upload.clone()),
-        "Choose a .pdf file",
+        MessageCodeWire::ChooseOriginalOf {
+            kind: OriginalKindWire::Pdf,
+        },
     )
     .await;
     f.rejected(
         revise_action(pdf, 1, "pilot.md", None),
-        "Choose a .pdf file",
+        MessageCodeWire::ChooseOriginalOf {
+            kind: OriginalKindWire::Pdf,
+        },
     )
     .await;
     f.rejected(
         revise_action(pdf, 1, "pilot.pdf", None),
-        "Upload the PDF original before registering",
+        MessageCodeWire::UploadOriginalFirst {
+            kind: OriginalKindWire::Pdf,
+        },
     )
     .await;
     f.rejected(
         revise_action(pdf, 1, "pilot.pdf", docx_upload),
-        "The file is not a PDF",
+        MessageCodeWire::NotOriginalOf {
+            kind: OriginalKindWire::Pdf,
+        },
     )
     .await;
     let markdown = f.material("Topic members", "Markdown memo").await;
     let pdf_blob = f.upload(1142, PILOT_PDF).await;
     f.rejected(
         revise_action(markdown, 1, "memo.pdf", pdf_upload(pdf_blob)),
-        "Choose a .md file",
+        MessageCodeWire::ChooseMarkdownFile,
     )
     .await;
     f.rejected(
         revise_action(markdown, 1, "memo.md", pdf_upload(pdf_blob)),
-        "Choose a .md file",
+        MessageCodeWire::ChooseMarkdownFile,
     )
     .await;
     assert_eq!(
@@ -3525,7 +3557,7 @@ async fn image_material_records_the_contributor_interpretation_as_unconfirmed() 
         )
         .await,
         Err(WorkbenchError::Invalid(
-            "Material with unconfirmed extraction cannot be cited as evidence".into()
+            MessageCodeWire::EvidenceUnconfirmed
         ))
     );
     assert_eq!(f.store.event_count(), before);
@@ -3574,7 +3606,7 @@ async fn image_registration_rejects_missing_oversized_or_unverified_input_before
     let f = Fixture::new().await;
     let blob = f.upload(1220, PILOT_PNG).await;
     let budget = &ideapot_application::input_budget::input_budget().image;
-    let missing = "Enter the interpretation and its position in the image";
+    let missing = MessageCodeWire::InterpretationRequired;
     for (interpretation, position) in [
         (None, Some(REGION)),
         (Some(READING), None),
@@ -3597,10 +3629,10 @@ async fn image_registration_rejects_missing_oversized_or_unverified_input_before
             Some(&long_reading),
             Some(REGION),
         ),
-        &format!(
-            "The interpretation exceeds {} characters",
-            budget.max_interpretation_chars
-        ),
+        MessageCodeWire::TooLong {
+            field: RefusalFieldWire::Interpretation,
+            limit: u64::from(budget.max_interpretation_chars),
+        },
     )
     .await;
     let long_region = "x".repeat(budget.max_position_chars as usize + 1);
@@ -3612,10 +3644,10 @@ async fn image_registration_rejects_missing_oversized_or_unverified_input_before
             Some(READING),
             Some(&long_region),
         ),
-        &format!(
-            "The position exceeds {} characters",
-            budget.max_position_chars
-        ),
+        MessageCodeWire::TooLong {
+            field: RefusalFieldWire::Position,
+            limit: u64::from(budget.max_position_chars),
+        },
     )
     .await;
     f.rejected(
@@ -3626,11 +3658,15 @@ async fn image_registration_rejects_missing_oversized_or_unverified_input_before
             Some(READING),
             Some("top\nleft"),
         ),
-        "Enter the position on one line",
+        MessageCodeWire::OneLine {
+            field: RefusalFieldWire::Position,
+        },
     )
     .await;
     // Exactly at the limits is accepted below; first the unverified originals.
-    let not_image = "The file is not a PNG, JPEG or WebP image";
+    let not_image = MessageCodeWire::NotOriginalOf {
+        kind: OriginalKindWire::Image,
+    };
     let jpeg = f.upload(1221, PILOT_JPEG).await;
     // The `.png` name needs PNG bytes and the PNG media type.
     f.rejected(
@@ -3678,7 +3714,9 @@ async fn image_registration_rejects_missing_oversized_or_unverified_input_before
             Some(READING),
             Some(REGION),
         ),
-        "The image exceeds the input size limit",
+        MessageCodeWire::OriginalTooLarge {
+            kind: OriginalKindWire::Image,
+        },
     )
     .await;
     assert_eq!(
@@ -3722,12 +3760,16 @@ async fn image_revision_takes_a_new_image_and_interpretation_and_keeps_the_first
             Some(READING),
             Some(REGION),
         ),
-        "Choose a .png, .jpg or .webp file",
+        MessageCodeWire::ChooseOriginalOf {
+            kind: OriginalKindWire::Image,
+        },
     )
     .await;
     f.rejected(
         image_revision(image, "sign-v2.jpg", None, Some(READING), Some(REGION)),
-        "Upload the image original before registering",
+        MessageCodeWire::UploadOriginalFirst {
+            kind: OriginalKindWire::Image,
+        },
     )
     .await;
     f.rejected(
@@ -3738,7 +3780,7 @@ async fn image_revision_takes_a_new_image_and_interpretation_and_keeps_the_first
             None,
             Some(REGION),
         ),
-        "Enter the interpretation and its position in the image",
+        MessageCodeWire::InterpretationRequired,
     )
     .await;
     let markdown = f.material("Topic members", "Markdown memo").await;
@@ -3753,7 +3795,7 @@ async fn image_revision_takes_a_new_image_and_interpretation_and_keeps_the_first
             interpretation: Some(READING.into()),
             position: Some(REGION.into()),
         },
-        "Only an image takes an interpretation and position",
+        MessageCodeWire::ImageOnlyInterpretation,
     )
     .await;
     let topic_version = f
@@ -4016,7 +4058,7 @@ async fn recorder_explanations_and_missing_records_are_never_evidence() {
             )
             .await,
             Err(WorkbenchError::Invalid(
-                "Material with unconfirmed extraction cannot be cited as evidence".into()
+                MessageCodeWire::EvidenceUnconfirmed
             ))
         );
         assert_eq!(f.store.event_count(), before);
@@ -4029,43 +4071,53 @@ async fn offline_records_require_their_fields_and_refuse_forbidden_ones() {
     for (action, message) in [
         (
             offline_action("Record", "  ", Some(QUOTE), None, None),
-            "Enter who took part and in which role",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::ParticipationContext,
+            },
         ),
         (
             offline_action("Record", PRESENT, Some(" "), Some(READ_AS), None),
-            "Enter the direct quote of the record",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::DirectQuote,
+            },
         ),
         (
             offline_action("Explanation", PRESENT, None, None, None),
-            "Enter the recorder's interpretation",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::RecorderInterpretation,
+            },
         ),
         (
             offline_action("Missing", PRESENT, None, None, Some("")),
-            "Enter why no record exists",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::MissingReason,
+            },
         ),
         (
             offline_action("Minutes", PRESENT, Some(QUOTE), None, None),
-            "Choose the kind of offline record",
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::OfflineKind,
+            },
         ),
         (
             offline_action("Explanation", PRESENT, Some(QUOTE), Some(READ_AS), None),
-            "A recorder explanation has no direct quote; choose a direct record",
+            MessageCodeWire::ExplanationHasNoQuote,
         ),
         (
             offline_action("Missing", PRESENT, Some(QUOTE), None, Some("Lost")),
-            "A missing record has no quote or interpretation",
+            MessageCodeWire::MissingHasNoQuote,
         ),
         (
             offline_action("Missing", PRESENT, None, Some(READ_AS), Some("Lost")),
-            "A missing record has no quote or interpretation",
+            MessageCodeWire::MissingHasNoQuote,
         ),
         (
             offline_action("Record", PRESENT, Some(QUOTE), None, Some("Lost")),
-            "Only a missing record takes a reason",
+            MessageCodeWire::OnlyMissingTakesReason,
         ),
         (
             offline_action("Explanation", PRESENT, None, Some(READ_AS), Some("Lost")),
-            "Only a missing record takes a reason",
+            MessageCodeWire::OnlyMissingTakesReason,
         ),
         (
             offline_action(
@@ -4075,14 +4127,18 @@ async fn offline_records_require_their_fields_and_refuse_forbidden_ones() {
                 None,
                 None,
             ),
-            "The quote must not contain a [quote], [interpretation] or [missing record] line",
+            MessageCodeWire::MarkerLine {
+                field: RefusalFieldWire::DirectQuote,
+            },
         ),
         (
             amended!(
                 offline_action("Record", PRESENT, Some(QUOTE), None, None),
                 title = " ".into()
             ),
-            "Material title is required",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::MaterialTitle,
+            },
         ),
     ] {
         f.rejected(action, message).await;
@@ -4110,11 +4166,8 @@ async fn offline_records_require_their_fields_and_refuse_forbidden_ones() {
             position = Some("page 2".into())
         ),
     ] {
-        f.rejected(
-            action,
-            "An offline record takes no file; register the original separately",
-        )
-        .await;
+        f.rejected(action, MessageCodeWire::OfflineTakesNoFile)
+            .await;
     }
 }
 
@@ -4131,28 +4184,34 @@ async fn offline_record_fields_follow_the_input_budget() {
     for (action, message) in [
         (
             offline_action("Record", PRESENT, Some(&quote), None, None),
-            format!("The quote exceeds {} characters", budget.max_quote_chars),
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::DirectQuote,
+                limit: u64::from(budget.max_quote_chars),
+            },
         ),
         (
             offline_action("Explanation", PRESENT, None, Some(&interpretation), None),
-            format!(
-                "The interpretation exceeds {} characters",
-                budget.max_interpretation_chars
-            ),
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::RecorderInterpretation,
+                limit: u64::from(budget.max_interpretation_chars),
+            },
         ),
         (
             offline_action("Record", &context, Some(QUOTE), None, None),
-            format!(
-                "The participation context exceeds {} characters",
-                budget.max_context_chars
-            ),
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::ParticipationContext,
+                limit: u64::from(budget.max_context_chars),
+            },
         ),
         (
             offline_action("Missing", PRESENT, None, None, Some(&reason)),
-            format!("The reason exceeds {} characters", budget.max_reason_chars),
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::MissingReason,
+                limit: u64::from(budget.max_reason_chars),
+            },
         ),
     ] {
-        f.rejected(action, &message).await;
+        f.rejected(action, message).await;
     }
     // Exactly at every limit is accepted.
     f.offline(offline_action(
@@ -4229,7 +4288,7 @@ async fn missing_records_are_never_revised_and_retries_replay() {
         assert_eq!(
             f.execute(f.owner, action).await,
             Err(WorkbenchError::Invalid(
-                "A missing record cannot be revised; register a new record".into()
+                MessageCodeWire::MissingRecordNoRevision
             ))
         );
     }
@@ -4378,7 +4437,7 @@ async fn a_correction_of_an_offline_record_follows_authorization_and_validation(
         )
         .await,
         Err(WorkbenchError::Invalid(
-            "Only the registrant can register a new version of material".into()
+            MessageCodeWire::RevisionNotRegistrant
         ))
     );
     assert_eq!(
@@ -4389,37 +4448,45 @@ async fn a_correction_of_an_offline_record_follows_authorization_and_validation(
         .await,
         Err(WorkbenchError::NotFound)
     );
-    let invalid = |message: &str| Err(WorkbenchError::Invalid(message.into()));
+    let invalid = |code: MessageCodeWire| Err(WorkbenchError::Invalid(code));
     for (action, expected) in [
         (
             correction(shared, 1, "", "  ", None, None),
-            "Enter the direct quote of the record",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::DirectQuote,
+            },
         ),
         (
             correction(explanation, 1, "", "A quote", Some(READ_AS), None),
-            "A recorder explanation has no direct quote; choose a direct record",
+            MessageCodeWire::ExplanationHasNoQuote,
         ),
         (
             correction(explanation, 1, "", "", None, None),
-            "Enter the recorder's interpretation",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::RecorderInterpretation,
+            },
         ),
         (
             correction(shared, 1, "minutes.pdf", QUOTE, None, None),
-            "Upload the PDF original before registering",
+            MessageCodeWire::UploadOriginalFirst {
+                kind: OriginalKindWire::Pdf,
+            },
         ),
         (
             correction(shared, 1, "minutes.txt", QUOTE, None, pdf_upload(scan)),
-            "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original",
+            MessageCodeWire::ChooseUploadedOriginal,
         ),
         (
             correction(shared, 1, "minutes.docx", QUOTE, None, pdf_upload(scan)),
-            "The file is not a DOCX",
+            MessageCodeWire::NotOriginalOf {
+                kind: OriginalKindWire::Docx,
+            },
         ),
     ] {
         assert_eq!(
             f.execute(f.owner, action).await,
             invalid(expected),
-            "{expected}"
+            "{expected:?}"
         );
     }
     assert_eq!(
@@ -5347,9 +5414,12 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
             },
         )
         .await;
-        assert!(
-            matches!(rejected, Err(AiSessionCommandError::Invalid(message)) if message.contains("regenerate"))
-        );
+        assert!(matches!(
+            rejected,
+            Err(AiSessionCommandError::Invalid(
+                MessageCodeWire::EvidenceChanged
+            ))
+        ));
         assert_eq!(model.0.lock().len(), calls);
         assert_eq!(f.store.event_count(), events);
         let fresh_command = f.ids.next_uuid();
@@ -6124,9 +6194,7 @@ async fn only_the_current_owner_reassigns_the_product_owner_to_a_current_member(
             .await;
         assert_eq!(
             refused,
-            Err(WorkbenchError::Invalid(
-                "The product owner must be a current topic member".into()
-            )),
+            Err(WorkbenchError::Invalid(MessageCodeWire::OwnerNotMember)),
             "{target}"
         );
     }

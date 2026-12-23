@@ -18,10 +18,12 @@ fn policy_error(
     error: ideapot_application::services::automation_policy::AutomationPolicyError,
 ) -> ServerFnError {
     use ideapot_application::services::automation_policy::AutomationPolicyError;
-    ServerFnError::new(match error {
-        AutomationPolicyError::Unauthenticated | AutomationPolicyError::NotFound => "not found",
-        AutomationPolicyError::Denied => "denied",
-        AutomationPolicyError::Storage => "unavailable",
+    crate::refusal::refused(match error {
+        AutomationPolicyError::Unauthenticated | AutomationPolicyError::NotFound => {
+            ideapot_wire::MessageCodeWire::NotFound
+        }
+        AutomationPolicyError::Denied => ideapot_wire::MessageCodeWire::Denied,
+        AutomationPolicyError::Storage => ideapot_wire::MessageCodeWire::Unavailable,
     })
 }
 
@@ -30,13 +32,13 @@ pub async fn read_automation_limit_policy(
     topic_id: String,
 ) -> Result<AutomationLimitPolicyWire, ServerFnError> {
     let principal = crate::workbench::principal().await?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let state = crate::app_state::app_state();
     ideapot_application::services::automation_policy::read_automation_limit_policy(
         state
             .topic_access
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         &principal,
         topic_id,
         state.ai_question_limit,
@@ -166,8 +168,8 @@ mod tests {
     fn unauthenticated_and_inaccessible_reads_have_identical_errors() {
         use ideapot_application::services::automation_policy::AutomationPolicyError;
         assert_eq!(
-            policy_error(AutomationPolicyError::Unauthenticated).to_string(),
-            policy_error(AutomationPolicyError::NotFound).to_string()
+            policy_error(AutomationPolicyError::Unauthenticated),
+            policy_error(AutomationPolicyError::NotFound)
         );
     }
 }

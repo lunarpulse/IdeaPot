@@ -5,6 +5,7 @@
 //! live on the viewer's own stream and change nothing else, the list never
 //! carries bodies or ids beyond its own screen anchors, and a topic that cannot
 //! be read consistently fails the whole read.
+use ideapot_wire::MessageCodeWire;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -82,7 +83,9 @@ const UNAVAILABLE: &str = "Evidence you cited was withdrawn or became unavailabl
 const PRIVATE_REVISED: &str = "Your Only-me material cited here was revised.";
 const STATEMENT_CHANGED: &str =
     "A client statement your claim interprets was corrected or superseded.";
-const INVALID_KEYS: &str = "Choose an item to mark as read";
+const INVALID_KEYS: MessageCodeWire = MessageCodeWire::Choose {
+    field: ideapot_wire::RefusalFieldWire::AttentionItem,
+};
 const MEANING_CORRECTED: &str = "A concept meaning your claim is linked to was corrected.";
 const IMPACT_LINK: &str = "Review the impact";
 
@@ -2536,7 +2539,7 @@ async fn marking_read_keeps_the_item_and_only_the_viewers_current_keys_can_be_ma
     ] {
         assert_eq!(
             w.mark(R, None, malformed.clone(), w.command()).await,
-            Err(AttentionError::Invalid(INVALID_KEYS.into())),
+            Err(AttentionError::Invalid(INVALID_KEYS)),
             "{malformed:?}"
         );
     }

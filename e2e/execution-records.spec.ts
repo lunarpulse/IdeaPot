@@ -7,7 +7,7 @@ import type { Browser, Page, Request } from "@playwright/test";
 import {
   cliLive, commandId, conflict, decisionPanel, differ, disclosure, escape, events, executionCommit, executionItem, executions, executionsRead, fillRegistration, form,
   formOpener, formOutcome, formRegion, formStatus, formUnknown, holds, impactSubmit, live, missing, noLeaks, notificationKeys, officialContent, officialTopic,
-  openOfficialView, probe, readAgainReflected, recordProgress, registerExecution, replay, run, goToArea, stateJudgment, summaryOf, uuid,
+  openOfficialView, probe, readAgainReflected, recordProgress, registerExecution, replay, run, goToArea, stateJudgment, summaryOf, uuid, refusalCode,
 } from "./support";
 import type { ExecutionCommand, ExecutionResult, OfficialTopic, StateJudgmentInput } from "./support";
 
@@ -257,7 +257,7 @@ test("related members register executions every member reads live, the assignee 
     expect(third.version).toBe(2);
     const refused = await replay(consultant, migrated.request, { request: { ...migrated.payload.request, version: third.version, command_id: randomUUID() } });
     expect(refused.ok).toBe(false);
-    expect(refused.text).toContain(notRecorder);
+    expect(refusalCode(refused.text)).toEqual("ExecutionNotRecorder");
     const after = await read(consultant);
     expect(after.executions.find(execution => execution.number === 3)!.version).toBe(2);
 
@@ -378,7 +378,7 @@ test("a judgment holds only when every required judge states the same one, a sto
       expect(latest.state).toBe("stopped");
       const refused = await replay(observer, progress.request, { request: { ...progress.payload.request, version: latest.version, command_id: randomUUID() } });
       expect(refused.ok).toBe(false);
-      expect(refused.text).toContain(stopped);
+      expect(refusalCode(refused.text)).toEqual("ExecutionStopped");
       expect((await read(observer)).executions[0].version).toBe(latest.version);
     };
     await refuseProgress();
@@ -421,10 +421,10 @@ test("a judgment holds only when every required judge states the same one, a sto
     const beforeRetries = (await read(owner)).executions[0].version;
     const notAllowed = await replay(consultant, stopCommand.request, { request: { ...stopCommand.payload.request, command_id: randomUUID() } });
     expect(notAllowed.ok).toBe(false);
-    expect(notAllowed.text).toContain(notJudge);
+    expect(refusalCode(notAllowed.text)).toEqual("ExecutionNotJudge");
     const outdated = await replay(owner, stopCommand.request, { request: { ...stopCommand.payload.request, command_id: randomUUID() } });
     expect(outdated.ok).toBe(false);
-    expect(outdated.text).toContain(conflict);
+    expect(refusalCode(outdated.text)).toEqual("ContextChanged");
     const again = await replay(owner, stopCommand.request, stopCommand.payload);
     expect(again.ok, again.text).toBe(true);
     const receipt = JSON.parse(again.text);

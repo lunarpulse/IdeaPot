@@ -7,6 +7,9 @@
 //! same S-02 statement candidates.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -31,6 +34,7 @@ use ideapot_web::{
     },
     workbench::{read_topic_workbench, submit_workbench},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     workbench::{WorkbenchActionWire, WorkbenchCommandWire, WorkbenchResultWire},
     ClientChannelWire, ClientInterpretationWire, ClientOpinionResultWire, ClientRelayWire,
@@ -38,6 +42,7 @@ use ideapot_wire::{
     PoseClientQuestionWire, RecordClientAnswerWire, RecordClientOpinionWire,
 };
 use std::{collections::BTreeSet, sync::Arc};
+use support::refusal::refusal;
 
 const NOW: i64 = 1_762_214_400_000_000;
 const DAY: i64 = 86_400_000_000;
@@ -47,9 +52,9 @@ const OPINION: &str = "We would rather see weekly summaries than a dashboard.";
 const SPEAKER: &str = "Ms. Han, client PM";
 const CLAIM_P: &str = "The pilot boundary is the north region";
 const CLAIM_Q: &str = "The client prefers written weekly summaries";
-const NO_SUCH_STATEMENT: &str = "Choose client statements recorded in this topic's client relay.";
-const NO_EVIDENCE: &str = "verified facts require at least one readable evidence item";
-const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+const NO_SUCH_STATEMENT: MessageCodeWire = MessageCodeWire::UnknownClientStatement;
+const NO_EVIDENCE: MessageCodeWire = MessageCodeWire::ReadableEvidenceRequired;
+const CONFLICT: MessageCodeWire = MessageCodeWire::ContextChanged;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -58,23 +63,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
-}
-
-/// The coded refusal of a topic the caller cannot reach, as the workbench
-/// command answers it: the same message and a `TopicUnavailable` code.
-fn topic_unavailable(message: &str) -> String {
-    dioxus::prelude::ServerFnError::ServerError {
-        message: message.into(),
-        code: 500,
-        details: Some(ideapot_wire::refusal_details(
-            ideapot_wire::MessageCodeWire::TopicUnavailable,
-        )),
-    }
-    .to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -298,7 +286,7 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let t = with_request_principal(Some(actor(owner)), read_client_relay(topic.to_string()))
         .await
         .expect("client relay read")
@@ -420,13 +408,13 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
         submit(Some(owner), topic, claim("Many", cite(&nine)))
             .await
             .map(|result| result.target_id),
-        Err(refusal("Cite at most 8 client statements."))
+        Err(refusal(MessageCodeWire::TooManyClientStatements))
     );
     assert_eq!(
         submit(Some(owner), topic, claim("Twice", cite(&[(1, 1), (1, 1)])))
             .await
             .map(|result| result.target_id),
-        Err(refusal("Cite each client statement only once."))
+        Err(refusal(MessageCodeWire::DuplicateClientStatement))
     );
     assert_eq!(
         submit(
@@ -463,8 +451,11 @@ async fn client_opinions_and_interpretations_are_member_recorded_refused_alike_a
     }
     assert_eq!(outsider_claims[0], outsider_claims[1]);
     // `submit_workbench` refuses a missing or inaccessible topic with the same
-    // coded `TopicUnavailable` refusal the reads give (the message is unchanged).
-    assert_eq!(outsider_claims[0], Err(topic_unavailable("not found")));
+    // coded `TopicUnavailable` refusal the reads give.
+    assert_eq!(
+        outsider_claims[0],
+        Err(refusal(MessageCodeWire::TopicUnavailable))
+    );
     assert_eq!(store.event_count(), before, "every refusal writes nothing");
 
     // Every member reads the same S-11: the opinion apart from the answers,

@@ -11,7 +11,7 @@ use ideapot_domain::ai_session::{
     AdoptKeyQuestions, AdoptedKeyQuestion, AiSessionError, MAX_ADOPTED_KEY_QUESTIONS,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
-use ideapot_wire::AiStaleReasonWire;
+use ideapot_wire::{AiStaleReasonWire, MessageCodeWire, RefusalFieldWire};
 use serde::{Deserialize, Serialize};
 
 use super::ai_impact::AiImpact;
@@ -263,13 +263,13 @@ fn validate_selections(
     selections: Vec<KeyQuestionSelection>,
 ) -> Result<Vec<KeyQuestionSelection>, AiSessionCommandError> {
     if selections.is_empty() {
-        return Err(AiSessionCommandError::Invalid(
-            "Include at least one question".into(),
-        ));
+        return Err(AiSessionCommandError::Invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::KeyQuestion,
+        }));
     }
     if selections.len() > MAX_ADOPTED_KEY_QUESTIONS {
         return Err(AiSessionCommandError::Invalid(
-            "Include at most 5 questions".into(),
+            MessageCodeWire::TooManyKeyQuestions,
         ));
     }
     let mut proposals = BTreeSet::new();
@@ -279,23 +279,25 @@ fn validate_selections(
             Ok(question) => question,
             Err(LineProblem::Empty) => {
                 return Err(AiSessionCommandError::Invalid(
-                    "Write each question you include".into(),
+                    MessageCodeWire::KeyQuestionBlank,
                 ))
             }
             Err(LineProblem::Control) => {
                 return Err(AiSessionCommandError::Invalid(
-                    "Keep each question on one line".into(),
+                    MessageCodeWire::KeyQuestionMultiline,
                 ))
             }
             Err(LineProblem::TooLong) => {
                 return Err(AiSessionCommandError::Invalid(
-                    "Keep each question to 300 characters or fewer".into(),
+                    MessageCodeWire::KeyQuestionTooLong {
+                        limit: MAX_QUESTION_CHARS as u64,
+                    },
                 ))
             }
         };
         if selection.proposal == 0 || !proposals.insert(selection.proposal) {
             return Err(AiSessionCommandError::Invalid(
-                "Invalid proposal selection".into(),
+                MessageCodeWire::InvalidProposalSelection,
             ));
         }
         validated.push(KeyQuestionSelection {
@@ -346,7 +348,7 @@ fn map_decision(error: AiSessionError) -> AiSessionCommandError {
             AiSessionCommandError::NotFound
         }
         AiSessionError::InvalidKeyQuestions => {
-            AiSessionCommandError::Invalid("Invalid proposal selection".into())
+            AiSessionCommandError::Invalid(MessageCodeWire::InvalidProposalSelection)
         }
         _ => AiSessionCommandError::Denied,
     }
@@ -441,12 +443,12 @@ pub async fn adopt_key_questions(
     match source_state(&lost, &impact, check) {
         ProposalSource::Stale => {
             return Err(AiSessionCommandError::Invalid(
-                "These proposals are out of date".into(),
+                MessageCodeWire::ProposalsOutOfDate,
             ))
         }
         ProposalSource::Revoked => {
             return Err(AiSessionCommandError::Invalid(
-                "These proposals are no longer available".into(),
+                MessageCodeWire::ProposalsGone,
             ))
         }
         ProposalSource::Current => {}
@@ -463,7 +465,9 @@ pub async fn adopt_key_questions(
             .ok()
             .and_then(|number| number.checked_sub(1))
             .and_then(|index| proposals.get(index))
-            .ok_or_else(|| AiSessionCommandError::Invalid("Invalid proposal selection".into()))?;
+            .ok_or(AiSessionCommandError::Invalid(
+                MessageCodeWire::InvalidProposalSelection,
+            ))?;
         let edited = selection.question != proposal.question;
         let question = new_ref(ids, selection.question, &mut writes);
         let misunderstandings = proposal

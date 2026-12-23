@@ -537,6 +537,23 @@ impl AiImpact {
                     }
                 }
             }
+            // An automatic question's prompt offers readable materials as
+            // existing evidence, named or not: the question and its reason
+            // depend on every material version whose body it carried, so a
+            // later revision, withdrawal or stopped share reaches it like a
+            // cited one.
+            if provenance.purpose == ideapot_domain::ai_session::AUTOMATIC_QUESTION_PURPOSE {
+                for (material_id, material) in &fold.materials {
+                    for entry in &material.history {
+                        if provenance.used_content.contains(&entry.body) {
+                            dependencies.materials.push(MaterialCitation {
+                                material_id: *material_id,
+                                version: entry.version,
+                            });
+                        }
+                    }
+                }
+            }
             derived |= lineage.cites(&dependencies.materials);
             if derived {
                 result.connector_derived.insert(output.content_id);

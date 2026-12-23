@@ -18,7 +18,7 @@ use super::topic_command::{
     TopicCommandPorts,
 };
 use super::workbench::WorkbenchError;
-use super::{member_name, one_line, recheck_topic_access, text_block};
+use super::{member_name, one_line, recheck_topic_access, text_block, LineProblem};
 use crate::{
     AccessReadPort, AccessService, ClockPort, CommitBatch, CommitPort, ContentRef,
     ContentStorePort, ContentWrite, DomainEvent, ExpectedStreamVersion, IdPort, IdempotencyKey,
@@ -42,6 +42,7 @@ use ideapot_wire::execution::{
     ExecutionWire, ExecutionsWire, HeldJudgmentWire, JudgeStatementWire, JudgmentRequestEffectWire,
     PendingReasonWire, RequiredJudgeWire, ReversibilityWire, RoundStatusWire,
 };
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -51,50 +52,12 @@ const RECORD_PROGRESS: &str = "RecordExecutionProgress";
 const COMPLETE: &str = "CompleteExecution";
 const STATE_JUDGMENT: &str = "StateExecutionJudgment";
 
-const NOT_HUMAN: &str = "Only a person can record executions.";
-
 const NAME_MAX: usize = 120;
 const DESCRIPTION_MAX: usize = 2000;
 const NOTE_MAX: usize = 1000;
 const REASON_MAX: usize = 1000;
 const CONDITIONS_MAX: usize = 1000;
 const REVIEW_MAX: usize = 500;
-
-const NAME_MESSAGES: [&str; 3] = [
-    "Name the execution.",
-    "Keep the execution name on one line.",
-    "Keep the execution name to 120 characters or fewer.",
-];
-const DESCRIPTION_MESSAGES: [&str; 3] = [
-    "Describe the execution.",
-    "Remove control characters from the description.",
-    "Keep the description to 2000 characters or fewer.",
-];
-const PROGRESS_MESSAGES: [&str; 3] = [
-    "Write a progress note.",
-    "Remove control characters from the note.",
-    "Keep the note to 1000 characters or fewer.",
-];
-const COMPLETION_MESSAGES: [&str; 3] = [
-    "Write a completion note.",
-    "Remove control characters from the note.",
-    "Keep the note to 1000 characters or fewer.",
-];
-const REASON_MESSAGES: [&str; 3] = [
-    "Give a reason for your judgment.",
-    "Remove control characters from the reason.",
-    "Keep the reason to 1000 characters or fewer.",
-];
-const CONDITIONS_MESSAGES: [&str; 3] = [
-    "State the risk and conditions for this judgment.",
-    "Remove control characters from the risk and conditions.",
-    "Keep the risk and conditions to 1000 characters or fewer.",
-];
-const REVIEW_MESSAGES: [&str; 3] = [
-    "State when this judgment should be reviewed.",
-    "Remove control characters from the review condition.",
-    "Keep the review condition to 500 characters or fewer.",
-];
 
 /// Registers an execution linked to the official version the member saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,12 +118,8 @@ struct StoredReceipt {
     held: Option<ExecutionJudgment>,
 }
 
-fn block<'t>(
-    text: &'t str,
-    max_chars: usize,
-    messages: [&str; 3],
-) -> Result<&'t str, WorkbenchError> {
-    text_block(text, max_chars).map_err(|found| line_problem_error(found, messages))
+fn block(text: &str, max_chars: usize, field: RefusalFieldWire) -> Result<&str, WorkbenchError> {
+    text_block(text, max_chars).map_err(|found| line_problem_error(found, field, max_chars))
 }
 
 /// Domain refusals keep their own sentence; stale views are `Conflict`, and a
@@ -171,7 +130,7 @@ fn execution_error(error: ExecutionError) -> WorkbenchError {
         ExecutionError::InvalidContentReference | ExecutionError::OutOfOrder => {
             WorkbenchError::Unavailable
         }
-        other => WorkbenchError::Invalid(other.to_string()),
+        other => WorkbenchError::Invalid(super::refusal::Refuse::code(&other)),
     }
 }
 
@@ -429,10 +388,18 @@ async fn register_inner(
     principal: &Principal,
     request: RegisterExecutionRequest,
 ) -> Result<(ExecutionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let name = one_line(&request.name, NAME_MAX)
-        .map_err(|found| line_problem_error(found, NAME_MESSAGES))?;
-    let description = block(&request.description, DESCRIPTION_MAX, DESCRIPTION_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let name = one_line(&request.name, NAME_MAX).map_err(|found| match found {
+        LineProblem::Control => WorkbenchError::Invalid(MessageCodeWire::OneLine {
+            field: RefusalFieldWire::ExecutionName,
+        }),
+        other => line_problem_error(other, RefusalFieldWire::ExecutionName, NAME_MAX),
+    })?;
+    let description = block(
+        &request.description,
+        DESCRIPTION_MAX,
+        RefusalFieldWire::ExecutionDescription,
+    )?;
     let assignee = request.assignee.trim();
     if assignee.is_empty() {
         return Err(execution_error(ExecutionError::InvalidAssignee));
@@ -579,11 +546,11 @@ async fn progress_inner(
     request: RecordExecutionProgressRequest,
     command_type: &str,
 ) -> Result<(ExecutionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let messages = if request.completes {
-        COMPLETION_MESSAGES
+        RefusalFieldWire::ExecutionCompletionNote
     } else {
-        PROGRESS_MESSAGES
+        RefusalFieldWire::ExecutionProgressNote
     };
     let note = block(&request.note, NOTE_MAX, messages)?;
     let topic_id = request.topic_id;
@@ -693,21 +660,33 @@ async fn judgment_inner(
     principal: &Principal,
     request: StateExecutionJudgmentRequest,
 ) -> Result<(ExecutionReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
-    let reason = block(&request.reason, REASON_MAX, REASON_MESSAGES)?;
+    let principal_id = person(principal)?;
+    let reason = block(
+        &request.reason,
+        REASON_MAX,
+        RefusalFieldWire::ExecutionReason,
+    )?;
     let conditions = match request
         .conditions
         .as_deref()
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        Some(text) => Some(block(text, CONDITIONS_MAX, CONDITIONS_MESSAGES)?),
+        Some(text) => Some(block(
+            text,
+            CONDITIONS_MAX,
+            RefusalFieldWire::ExecutionConditions,
+        )?),
         None if needs_conditions(request.judgment) => {
             return Err(execution_error(ExecutionError::ConditionsRequired));
         }
         None => None,
     };
-    let review_condition = block(&request.review_condition, REVIEW_MAX, REVIEW_MESSAGES)?;
+    let review_condition = block(
+        &request.review_condition,
+        REVIEW_MAX,
+        RefusalFieldWire::ExecutionReviewCondition,
+    )?;
     let topic_id = request.topic_id;
     let identity = Identity {
         key: topic_command_key(principal_id, STATE_JUDGMENT, topic_id, request.command_id),

@@ -3529,7 +3529,7 @@ async fn an_objection_reads_its_parties_and_status_until_every_party_accepts() {
     assert_eq!(
         f.judge_scope(A, version + 2, Reject, "Too late").await,
         Err(WorkbenchError::Invalid(
-            ideapot_application::ScopeObjectionError::Resolved.to_string()
+            ideapot_wire::MessageCodeWire::ScopeObjectionDecided
         ))
     );
 }
@@ -3567,7 +3567,7 @@ async fn a_relation_through_another_path_supersedes_and_a_removed_objector_is_a_
     assert_eq!(
         f.judge_scope(A, 2, Accept, "Agreed").await,
         Err(WorkbenchError::Invalid(
-            ideapot_application::ScopeObjectionError::Superseded.to_string()
+            ideapot_wire::MessageCodeWire::ScopeObjectionSuperseded
         ))
     );
 

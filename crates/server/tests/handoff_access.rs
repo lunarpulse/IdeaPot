@@ -20,6 +20,9 @@
 //! test over one store, each in its own named step.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     delivery_stream_id, handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -52,6 +55,8 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
     understanding::{
@@ -71,6 +76,7 @@ use ideapot_wire::{
     HANDOFF_SCOPE_NOTICE, HANDOFF_STATES_NOTICE,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const TOPIC_TITLE: &str = "Handoff topic";
 const TOPIC_PURPOSE: &str = "Hand the pilot to an agent";
@@ -97,22 +103,21 @@ const CHANGED: &str = "Not included: it changed after you chose it. Check it and
 const NEED_OFFICIAL: &str =
     "Not included: also select and confirm the official record it is based on.";
 const NEED_CONCEPTS: &str = "Not included: also select and confirm both related concepts.";
-const SELECTION_CHANGED: &str = "The selection changed. Reload the handoff and choose again.";
+const SELECTION_CHANGED: MessageCodeWire = MessageCodeWire::HandoffSelectionChanged;
 
-const PREVIEW_AGAIN: &str = "Preview the bundle again before exporting.";
-const CONFIRM_EVERY_ITEM: &str = "Confirm external sharing of every chosen item before exporting.";
-const NOT_ALL_INCLUDED: &str =
-    "Not exported: some chosen items can no longer be included. Preview again to see why.";
-const BUNDLE_CHANGED: &str =
-    "Not exported: the bundle changed since your preview. Preview again before exporting.";
-const ENTER_DELIVERY_DATE: &str = "Enter the delivery date.";
-const DELIVERED_IN_FUTURE: &str = "The delivery date cannot be later than today.";
-const DELIVERED_BEFORE_EXPORT: &str =
-    "The delivery date cannot be earlier than the day of the export.";
-const CONFIRM_FILE: &str = "Confirm that you gave exactly this file to the recipient.";
-const ALREADY_DELIVERED: &str = "This export is already recorded as delivered.";
-const EXPORT_CHANGED: &str = "The export changed. Reload the handoff.";
-const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
+const PREVIEW_AGAIN: MessageCodeWire = MessageCodeWire::HandoffPreviewAgain;
+const CONFIRM_EVERY_ITEM: MessageCodeWire = MessageCodeWire::HandoffConfirmItems;
+const NOT_ALL_INCLUDED: MessageCodeWire = MessageCodeWire::HandoffNotAllIncluded;
+const BUNDLE_CHANGED: MessageCodeWire = MessageCodeWire::HandoffBundleChanged;
+const ENTER_DELIVERY_DATE: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::DeliveryDate,
+};
+const DELIVERED_IN_FUTURE: MessageCodeWire = MessageCodeWire::DeliveryInFuture;
+const DELIVERED_BEFORE_EXPORT: MessageCodeWire = MessageCodeWire::DeliveryBeforeExport;
+const CONFIRM_FILE: MessageCodeWire = MessageCodeWire::ConfirmDelivery;
+const ALREADY_DELIVERED: MessageCodeWire = MessageCodeWire::AlreadyDelivered;
+const EXPORT_CHANGED: MessageCodeWire = MessageCodeWire::HandoffExportChanged;
+const CONFLICT: MessageCodeWire = MessageCodeWire::ContextChanged;
 
 /// One UTC day in microseconds.
 const DAY: i64 = 86_400_000_000;
@@ -133,10 +138,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -678,7 +679,7 @@ async fn strangers_unknown_and_unparseable_topics_get_the_same_not_found(
     w: &World,
     reference: &HandoffCandidatesWire,
 ) {
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let before = w.store.event_count();
     let all = chosen(reference);
     let mut errors = Vec::new();
@@ -1271,78 +1272,98 @@ async fn invalid_input_reaches_the_browser_in_its_fixed_wording(
     let all = chosen(reference);
     let official = reference.items[0].item.clone();
     let before = w.store.event_count();
-    let mut cases: Vec<(String, String, Vec<HandoffSelectionWire>, &str)> = vec![
+    let mut cases: Vec<(String, String, Vec<HandoffSelectionWire>, MessageCodeWire)> = vec![
         (
             String::new(),
             PURPOSE.into(),
             all.clone(),
-            "Enter the external target.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
         (
             "  ".into(),
             PURPOSE.into(),
             all.clone(),
-            "Enter the external target.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
         (
             "a\nb".into(),
             PURPOSE.into(),
             all.clone(),
-            "The external target must be one line without control characters.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
         (
             "a\u{7}b".into(),
             PURPOSE.into(),
             all.clone(),
-            "The external target must be one line without control characters.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
         (
             "x".repeat(201),
             PURPOSE.into(),
             all.clone(),
-            "The external target is too long (200 characters at most).",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::HandoffTarget,
+                limit: 200,
+            },
         ),
         (
             TARGET.into(),
             String::new(),
             all.clone(),
-            "Enter the purpose.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffPurpose,
+            },
         ),
         (
             TARGET.into(),
             "a\u{b}b".into(),
             all.clone(),
-            "The purpose can't contain control characters.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffPurpose,
+            },
         ),
         (
             TARGET.into(),
             "x".repeat(2001),
             all.clone(),
-            "The purpose is too long (2000 characters at most).",
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::HandoffPurpose,
+                limit: 2000,
+            },
         ),
         (
             TARGET.into(),
             PURPOSE.into(),
             Vec::new(),
-            "Choose at least one item.",
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::HandoffItems,
+            },
         ),
         (
             TARGET.into(),
             PURPOSE.into(),
             (1..=33).map(|n| yes(concept_item(n, &[(n, 1)]))).collect(),
-            "Choose at most 32 items.",
+            MessageCodeWire::TooManyHandoffItems,
         ),
         (
             TARGET.into(),
             PURPOSE.into(),
             vec![yes(official.clone()), no(official.clone())],
-            "Each item can be chosen once.",
+            MessageCodeWire::DuplicateHandoffItem,
         ),
         (
             TARGET.into(),
             PURPOSE.into(),
             vec![yes(concept_item(1, &[(1, 1), (1, 1)]))],
-            "Each item can be chosen once.",
+            MessageCodeWire::DuplicateHandoffItem,
         ),
     ];
     for item in [
@@ -1608,7 +1629,7 @@ async fn a_draft_whose_sources_changed_needs_review(w: &World, reference: &Hando
 
 /// A removed member reads and previews `not found`, like a stranger.
 async fn a_removed_member_gets_the_same_not_found(w: &World, reference: &HandoffCandidatesWire) {
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let before = w.store.event_count();
     assert_eq!(
         candidates(Some(w.c), w.topic.to_string()).await,
@@ -1876,13 +1897,25 @@ async fn export_refusals_are_fixed_sentences_and_write_nothing(w: &World, export
         change(&mut asked);
         asked
     };
-    let cases: Vec<(HandoffExportRequestWire, &str)> = vec![
+    let cases: Vec<(HandoffExportRequestWire, MessageCodeWire)> = vec![
         (
             with(&|r| r.target = String::new()),
-            "Enter the external target.",
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffTarget,
+            },
         ),
-        (with(&|r| r.purpose = String::new()), "Enter the purpose."),
-        (with(&|r| r.items.clear()), "Choose at least one item."),
+        (
+            with(&|r| r.purpose = String::new()),
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffPurpose,
+            },
+        ),
+        (
+            with(&|r| r.items.clear()),
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::HandoffItems,
+            },
+        ),
         (with(&|r| r.bundle_sha256 = String::new()), PREVIEW_AGAIN),
         (with(&|r| r.bundle_sha256.truncate(63)), PREVIEW_AGAIN),
         (with(&|r| r.bundle_sha256.push('0')), PREVIEW_AGAIN),
@@ -1941,7 +1974,7 @@ async fn export_refusals_are_fixed_sentences_and_write_nothing(w: &World, export
 /// found` for both commands, even when they send `b`'s exact command; unknown
 /// request fields never reach a server function.
 async fn strangers_cannot_export_confirm_or_replay(w: &World, exported: &Exported) {
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let before = w.store.event_count();
     let unknown = Uuid::now_v7();
     let mut results = Vec::new();
@@ -2231,7 +2264,7 @@ async fn a_redelivery_links_two_exports_and_every_member_reads_the_same_chain(
         asked.redelivers = Some(previous);
         asked
     };
-    let missing = "The selection changed. Reload the handoff and choose again.";
+    let missing = MessageCodeWire::HandoffSelectionChanged;
     let before = w.store.event_count();
     // Export 0 and exports that do not exist (3 is not recorded yet).
     for previous in [0, 3, 99] {
@@ -2245,17 +2278,22 @@ async fn a_redelivery_links_two_exports_and_every_member_reads_the_same_chain(
     other_target.target = "Another agent".into();
     assert_eq!(
         preview(Some(w.c), other_target).await,
-        Err(refusal("A re-delivery goes to the same external target as Export 2. Start a new handoff for a different target."))
+        Err(refusal(MessageCodeWire::RedeliveryTargetDiffers {
+            export: 2
+        }))
     );
     assert_eq!(
         preview(Some(w.outsider), redelivering.clone()).await,
-        Err(refusal("not found"))
+        Err(refusal(MessageCodeWire::NotFound))
     );
     assert_eq!(
         export(Some(w.outsider), asked(2)).await,
-        Err(refusal("not found"))
+        Err(refusal(MessageCodeWire::NotFound))
     );
-    assert_eq!(export(None, asked(2)).await, Err(refusal("not found")));
+    assert_eq!(
+        export(None, asked(2)).await,
+        Err(refusal(MessageCodeWire::NotFound))
+    );
     assert_eq!(w.store.event_count(), before);
 
     // The export: one batch of the export and its link.
@@ -2304,9 +2342,9 @@ async fn a_redelivery_links_two_exports_and_every_member_reads_the_same_chain(
     third_preview.redelivers = Some(3);
     assert_eq!(
         preview(Some(w.c), third_preview).await,
-        Err(refusal(
-            "Export 3 can't be re-delivered because its delivery was never recorded."
-        ))
+        Err(refusal(MessageCodeWire::RedeliveryNotDelivered {
+            export: 3
+        }))
     );
     // A lost response: the same request returns the same receipt and adds
     // nothing; the same command naming no earlier export is a conflict.
@@ -2399,7 +2437,7 @@ async fn a_removed_member_cannot_replay_or_record(
     c_delivery: HandoffDeliveryRequestWire,
     c_redelivery: HandoffExportRequestWire,
 ) {
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let before = w.store.event_count();
     assert_eq!(export(Some(w.c), c_export).await, Err(not_found.clone()));
     assert_eq!(

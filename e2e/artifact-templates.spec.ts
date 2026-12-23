@@ -6,7 +6,7 @@ import {
   artifactStatus, artifactSubmit, artifactUpdateForm, artifactUpdateOpen, artifactsRead, commandId, containsJsonString, countPosts, decisionText, draftDetail, draftDetailClosed, draftSectionHeadings, fillGenerate,
   form, formOpener, formOutcome, formUnknown, freshCommand, generateKind, generatePrd, live, loseNextResponse, markBoundary, markConfirm, markedDraft, markFact, noLeaks, noOfficialReason,
   officializedWithPremise, onlyIds, openArtifacts, openOfficialView, partsOf, refusedTopicRead, reloadArtifacts, replay, routes, seedTopic, topicLine, updatedDraft,
-  withoutParagraphs, workbench, dissentPart, notRelated, unavailable,
+  withoutParagraphs, workbench, dissentPart, notRelated, unavailable, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { ArtifactKind, GenerateRequest, MarkRequest, UpdateRequest } from "./support";
 
@@ -366,15 +366,15 @@ async function markOnly(context: Context, kind: Exclude<ArtifactKind, "prd">, up
   expect((await openOfficialView<OfficialContentRead>(owner)).value.current).toEqual(officialBefore);
 
   // An unrelated member, a second mark and the PRD that still needs review are refused in their own words and write nothing.
-  const refused = async (page: Page, change: Partial<MarkRequest>, message: string) => {
+  const refused = async (page: Page, change: Partial<MarkRequest>, code: unknown) => {
     const attempt = await replay(page, marked.request, freshCommand(marked.payload, change));
     expect(attempt.ok, attempt.text).toBe(false);
-    expect(attempt.text).toContain(message);
+    expect(refusalCode(attempt.text)).toEqual(code);
   };
   const versions = versionsOf((await openArtifacts<ArtifactsRead>(observer, topic)).value);
-  await refused(consultant, versions, notRelated);
-  await refused(observer, versions, alreadyMarked);
-  await refused(observer, { ...versions, kind: "prd", version: 1 }, reviewNeeded);
+  await refused(consultant, versions, "ArtifactNotRelated");
+  await refused(observer, versions, "ArtifactAlreadyMarked");
+  await refused(observer, { ...versions, kind: "prd", version: 1 }, "ReviewNeededBeforeMark");
   const settled = await reloadArtifacts<ArtifactsRead>(observer);
   expect(settled.generated_version).toBe(read.generated_version);
   expect(settled.drafts.map(draft => [draft.kind, draft.version, draft.status])).toEqual([[label, 2, "official_marked"], [label, 1, "draft"], ["PRD", 1, "draft"]]);
@@ -407,7 +407,7 @@ test("a UX draft is generated only when selected, beside the PRD of the same num
     const generated = await generateBeside(context, "ux");
     const refusal = await replay(owner, generated.http, freshCommand(generated.sent, { topic_id: empty, topic_version: emptyRead.value.topic_version, official_version: 0, generated_version: 0 }));
     expect(refusal.ok).toBe(false);
-    expect(refusal.text).toContain("Official content is required before generating a UX draft.");
+    expect(refusalCode(refusal.text)).toEqual({ DraftNeedsOfficial: {"kind": "Ux"} });
     expect((await reloadArtifacts<ArtifactsRead>(owner)).drafts.map(draft => [draft.kind, draft.version])).toEqual([["UX", 1], ["PRD", 1]]);
     expect((await openArtifacts<ArtifactsRead>(owner, empty)).value.drafts).toEqual([]);
     await openArtifacts<ArtifactsRead>(owner, topic);
@@ -450,8 +450,8 @@ test("an Architecture draft keeps the Only-me input and a non-member out, shares
       const missing = await replay(observer, from, body(randomUUID()));
       expect(outsider.ok).toBe(false);
       expect([outsider.status, outsider.text]).toEqual([missing.status, missing.text]);
-      expect(outsider.text).toContain("not found");
-      expect(outsider.text).not.toContain("Official content is required");
+      expectUnknownTarget(outsider.text);
+      expect(JSON.stringify(refusalCode(outsider.text))).not.toContain("DraftNeedsOfficial");
       expect(outsider.text).not.toContain(otherTitle);
     };
     await refusals(generated.http, topicId => freshCommand(generated.sent, forged(topicId)));
@@ -511,10 +511,10 @@ test("an Epic draft is hidden from every member, with no text and no count, when
     const versions = versionsOf(await reloadArtifacts<ArtifactsRead>(owner));
     const update = await replay(owner, updated.http, freshCommand(updated.sent, { base_version: 2, ...versions }));
     expect(update.ok).toBe(false);
-    expect(update.text).toContain(unavailable);
+    expect(refusalCode(update.text)).toEqual("DraftSourceUnavailable");
     const mark = await replay(observer, marked.http, freshCommand(marked.sent, { version: 2, ...versions }));
     expect(mark.ok).toBe(false);
-    expect(mark.text).toContain(unavailable);
+    expect(refusalCode(mark.text)).toEqual("DraftSourceUnavailable");
     expect((await reloadArtifacts<ArtifactsRead>(owner)).generated_version).toBe(versions.generated_version);
   } finally {
     await context.fixture.close();

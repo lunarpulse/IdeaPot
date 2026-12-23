@@ -6,7 +6,7 @@ import { getPolicy } from "./sharing-policy";
 import {
   approvalAfter, approvalBefore, approvalButton, approvalConflict, approvalDirect, approvalField, approvalForms, approvalNoCriteria, approvalNone, approvalOnlyAdmins, approvalOutcome,
   approvalPreview, approvalPreviewSection, approvalRow, approvalWhoCanEdit, approvalsPanel, ask, askDenied, confirmApproval, countPosts, expectFieldProblems, fillApprovalForm,
-  openApprovalForm, openApprovals, openEvidence, openMembersFixture, openSession, permissionRow, seedMembersTopic, seedTopicAccounts, setSharingAdmin, signIn, signInMembers,
+  openApprovalForm, openApprovals, openEvidence, openMembersFixture, openSession, permissionRow, seedMembersTopic, seedTopicAccounts, setSharingAdmin, signIn, signInMembers, refusalCode,
 } from "./support";
 import type { ApprovalDraft } from "./support";
 
@@ -229,7 +229,7 @@ test("a member without authority sees the approvals and no control, the server r
     // The same version again is a stale request: refused, nothing recorded.
     const stale = await approvalDirect(observer, "apply_data_processing_change", { request: { ...request, command_id: randomUUID() } }, observer);
     expect(stale.ok).toBe(false);
-    expect(stale.text).toContain("conflict");
+    expect(refusalCode(stale.text)).toEqual("DataApprovalConflict");
     expect((await openApprovals(observer, a)).keys[0].version).toBe(2);
 
     // A topic nobody approved: the panel says so, the owner's private question is refused, and the administrator approves it from the panel.

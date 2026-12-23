@@ -1232,11 +1232,7 @@ fn a_read_again_while_a_request_is_pending_is_seen_by_the_frame_not_the_screen()
         // form: the frame sees it.
         reviews.observe_reload(2);
         let generation = model.peek().generation;
-        let conflict = ServerFnError::ServerError {
-            message: crate::machine_text::CONFLICT.into(),
-            code: 500,
-            details: None,
-        };
+        let conflict = crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged);
         model.write().settle(generation, Err(conflict));
         assert!(model.peek().retry.conflicted);
         // The screen comes back and meets the same reload generation: it is
@@ -2108,11 +2104,11 @@ fn workbench_not_found_is_the_coded_topic_refusal() {
         topic_read_refusal(&refusal),
         Some(Refusal::TopicUnavailable)
     );
-    // Every other failure is transient, whatever its text says.
+    // Every other failure is transient, whatever its code says.
     for other in [
         WorkbenchError::Conflict,
         WorkbenchError::Unavailable,
-        WorkbenchError::Invalid("not found".into()),
+        WorkbenchError::Invalid(ideapot_wire::MessageCodeWire::NotFound),
     ] {
         let error = crate::workbench::workbench_failure(other);
         assert_eq!(topic_read_refusal(&error), None, "{error:?}");
@@ -2132,7 +2128,7 @@ fn a_confirmed_refusal_drops_the_retained_read_and_no_transient_failure_brings_i
         reload: 0,
     });
     let ok: WorkbenchResult = Ok(snapshot);
-    let refused: WorkbenchResult = Err(crate::routes::topic_refused("not found"));
+    let refused: WorkbenchResult = Err(crate::routes::topic_refused());
     let transient: WorkbenchResult = Err(ServerFnError::new("down"));
 
     // Positive control: a transient failure keeps the last applied read.

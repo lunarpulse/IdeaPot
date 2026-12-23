@@ -62,14 +62,10 @@ use ideapot_domain::delivery::{
 };
 use ideapot_kernel::Uuid;
 use ideapot_wire::{
-    BundleArtifactKindV1, HandoffItemWire, HandoffSelectionWire, HANDOFF_DUPLICATE_ITEM,
-    HANDOFF_NO_ITEMS, HANDOFF_PURPOSE_MESSAGES, HANDOFF_SELECTION_CHANGED, HANDOFF_TARGET_MESSAGES,
-    HANDOFF_TOO_MANY_ITEMS,
+    BundleArtifactKindV1, HandoffItemWire, HandoffSelectionWire, MessageCodeWire, RefusalFieldWire,
 };
 
 const SERVICE: &str = "delivery";
-const NOT_HUMAN_EXPORT: &str = "Only a person can export a handoff bundle.";
-const NOT_HUMAN_DELIVERY: &str = "Only a person can record a delivery.";
 /// The ports an export or a delivery statement commits and reads through.
 /// `access` is the one light access recheck a retried export takes before it
 /// hands back the bundle bytes.
@@ -151,13 +147,13 @@ pub(crate) fn fold_delivery(snapshot: &WorkbenchSnapshot) -> Result<DeliveryStat
     Ok(state)
 }
 
-fn invalid(message: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(message.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// The raw refusal of a selection the caps already rule out.
 pub(crate) fn selection_changed() -> WorkbenchError {
-    invalid(HANDOFF_SELECTION_CHANGED)
+    invalid(MessageCodeWire::HandoffSelectionChanged)
 }
 
 /// Why the one judgement did not judge a request: the selection no longer
@@ -196,13 +192,23 @@ impl Refusal {
 /// The external target: one line, checked raw before trimming, then 1 to 200
 /// characters.
 fn target(text: &str) -> Result<String, WorkbenchError> {
-    raw_line(text, delivery::MAX_TARGET_CHARS, HANDOFF_TARGET_MESSAGES).map(str::to_owned)
+    raw_line(
+        text,
+        delivery::MAX_TARGET_CHARS,
+        RefusalFieldWire::HandoffTarget,
+    )
+    .map(str::to_owned)
 }
 
 /// The purpose: several lines, checked raw before trimming, then 1 to 2000
 /// characters.
 fn purpose(text: &str) -> Result<String, WorkbenchError> {
-    raw_block(text, delivery::MAX_PURPOSE_CHARS, HANDOFF_PURPOSE_MESSAGES).map(str::to_owned)
+    raw_block(
+        text,
+        delivery::MAX_PURPOSE_CHARS,
+        RefusalFieldWire::HandoffPurpose,
+    )
+    .map(str::to_owned)
 }
 
 /// One chosen item with its confirmation.
@@ -251,10 +257,12 @@ fn item_ref(item: &HandoffItemWire) -> Result<HandoffItemRef, WorkbenchError> {
 fn selections(items: &[HandoffSelectionWire]) -> Result<Vec<Selection>, WorkbenchError> {
     // Caps first: nothing is allocated for a request that is over them.
     if items.is_empty() {
-        return Err(invalid(HANDOFF_NO_ITEMS));
+        return Err(invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::HandoffItems,
+        }));
     }
     if items.len() > delivery::MAX_HANDOFF_ITEMS {
-        return Err(invalid(HANDOFF_TOO_MANY_ITEMS));
+        return Err(invalid(MessageCodeWire::TooManyHandoffItems));
     }
     if items.iter().any(|selection| {
         matches!(&selection.item, HandoffItemWire::Concept { meanings, .. }
@@ -277,9 +285,11 @@ fn selections(items: &[HandoffSelectionWire]) -> Result<Vec<Selection>, Workbenc
         .collect();
     delivery::check_selection(&refs).map_err(|problem| {
         invalid(match problem {
-            SelectionError::Empty => HANDOFF_NO_ITEMS,
-            SelectionError::TooMany => HANDOFF_TOO_MANY_ITEMS,
-            SelectionError::Duplicate => HANDOFF_DUPLICATE_ITEM,
+            SelectionError::Empty => MessageCodeWire::Choose {
+                field: RefusalFieldWire::HandoffItems,
+            },
+            SelectionError::TooMany => MessageCodeWire::TooManyHandoffItems,
+            SelectionError::Duplicate => MessageCodeWire::DuplicateHandoffItem,
         })
     })?;
     Ok(selections)
@@ -305,14 +315,11 @@ mod tests {
             delivery::MAX_BUNDLE_BYTES,
             ideapot_wire::HANDOFF_MAX_BUNDLE_BYTES
         );
-        assert!(HANDOFF_TARGET_MESSAGES[2].contains(&delivery::MAX_TARGET_CHARS.to_string()));
-        assert!(HANDOFF_PURPOSE_MESSAGES[2].contains(&delivery::MAX_PURPOSE_CHARS.to_string()));
-        assert!(HANDOFF_TOO_MANY_ITEMS.contains(&delivery::MAX_HANDOFF_ITEMS.to_string()));
     }
 
-    fn message(error: WorkbenchError) -> String {
+    fn message(error: WorkbenchError) -> MessageCodeWire {
         match error {
-            WorkbenchError::Invalid(message) => message,
+            WorkbenchError::Invalid(code) => code,
             other => panic!("expected Invalid, got {other:?}"),
         }
     }
@@ -325,25 +332,36 @@ mod tests {
         );
         assert_eq!(
             message(target("   ").unwrap_err()),
-            HANDOFF_TARGET_MESSAGES[0]
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffTarget
+            }
         );
         assert_eq!(
             message(target("a\nb").unwrap_err()),
-            HANDOFF_TARGET_MESSAGES[1]
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget
+            }
         );
         assert_eq!(
             message(target("a\tb").unwrap_err()),
-            HANDOFF_TARGET_MESSAGES[1]
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget
+            }
         );
         assert_eq!(
             message(target("\u{85}agent").unwrap_err()),
-            HANDOFF_TARGET_MESSAGES[1],
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffTarget
+            },
             "a control character is refused before trimming"
         );
         assert_eq!(target(&"x".repeat(200)).unwrap().chars().count(), 200);
         assert_eq!(
             message(target(&"x".repeat(201)).unwrap_err()),
-            HANDOFF_TARGET_MESSAGES[2]
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::HandoffTarget,
+                limit: 200
+            }
         );
         assert_eq!(
             target(&format!(" {} ", "é".repeat(200)))
@@ -360,20 +378,29 @@ mod tests {
         assert_eq!(purpose("  a\nb \n").unwrap(), "a\nb");
         assert_eq!(
             message(purpose(" \n ").unwrap_err()),
-            HANDOFF_PURPOSE_MESSAGES[0]
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::HandoffPurpose
+            }
         );
         assert_eq!(
             message(purpose("a\u{b}b").unwrap_err()),
-            HANDOFF_PURPOSE_MESSAGES[1]
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffPurpose
+            }
         );
         assert_eq!(
             message(purpose("a\rb").unwrap_err()),
-            HANDOFF_PURPOSE_MESSAGES[1]
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::HandoffPurpose
+            }
         );
         assert_eq!(purpose(&"x".repeat(2000)).unwrap().chars().count(), 2000);
         assert_eq!(
             message(purpose(&"x".repeat(2001)).unwrap_err()),
-            HANDOFF_PURPOSE_MESSAGES[2]
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::HandoffPurpose,
+                limit: 2000
+            }
         );
     }
 
@@ -386,7 +413,12 @@ mod tests {
             },
             confirmed: true,
         };
-        assert_eq!(message(selections(&[]).unwrap_err()), HANDOFF_NO_ITEMS);
+        assert_eq!(
+            message(selections(&[]).unwrap_err()),
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::HandoffItems
+            }
+        );
         assert_eq!(
             message(
                 selections(&[
@@ -395,7 +427,7 @@ mod tests {
                 ])
                 .unwrap_err()
             ),
-            HANDOFF_DUPLICATE_ITEM
+            MessageCodeWire::DuplicateHandoffItem
         );
         assert_eq!(
             selections(&[
@@ -419,7 +451,7 @@ mod tests {
         let many: Vec<_> = (1..=33).map(concept).collect();
         assert_eq!(
             message(selections(&many).unwrap_err()),
-            HANDOFF_TOO_MANY_ITEMS
+            MessageCodeWire::TooManyHandoffItems
         );
         assert_eq!(selections(&many[..32]).unwrap().len(), 32);
         assert!(!selections(&many[..1]).unwrap()[0].confirmed);
@@ -438,7 +470,7 @@ mod tests {
         };
         assert_eq!(
             message(selections(&[wide]).unwrap_err()),
-            HANDOFF_SELECTION_CHANGED
+            MessageCodeWire::HandoffSelectionChanged
         );
     }
 }

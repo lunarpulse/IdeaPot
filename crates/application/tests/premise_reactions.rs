@@ -9,6 +9,7 @@
 //! or not it triggers, and the recorded change reads back with its exact,
 //! viewer-scoped sentence.
 
+use ideapot_wire::MessageCodeWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -1123,9 +1124,7 @@ async fn only_me_withdrawals_and_access_losses_never_react_even_when_shared() {
                     .await;
                 assert_eq!(
                     result,
-                    Err(WorkbenchError::Invalid(
-                        "Stop sharing this material before revising it".into()
-                    )),
+                    Err(WorkbenchError::Invalid(MessageCodeWire::StopSharingFirst)),
                     "{change:?}"
                 );
                 assert!(refused.is_none(), "{change:?}: nothing committed");

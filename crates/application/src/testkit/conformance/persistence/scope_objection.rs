@@ -503,7 +503,9 @@ pub(super) async fn participation_scope_objection(
     parties.sort();
     let invalid =
         |error: ScopeObjectionError| -> Result<(u64, u64, Option<ScopeOutcome>), WorkbenchError> {
-            Err(WorkbenchError::Invalid(error.to_string()))
+            Err(WorkbenchError::Invalid(
+                crate::services::refusal::Refuse::code(&error),
+            ))
         };
 
     // Official version 1 at topic version 3 with one irreversible execution;

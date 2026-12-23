@@ -99,37 +99,47 @@ pub(crate) fn ai_session_failure(
     error: ideapot_application::AiSessionCommandError,
 ) -> ServerFnError {
     use ideapot_application::AiSessionCommandError as E;
-    match error {
-        E::Unauthenticated => ServerFnError::new("unauthenticated"),
-        E::NotFound => ServerFnError::new("not found"),
-        E::BudgetExhausted => ServerFnError::new("question budget exhausted"),
-        E::Denied => ServerFnError::new("request denied"),
-        E::Conflict => ServerFnError::new("request conflicts with current state"),
-        E::Invalid(reason) => ServerFnError::new(reason),
-        E::ModelUnavailable | E::InvalidModelResponse => {
-            ServerFnError::new("AI response unavailable")
-        }
-        E::CallInterrupted => ServerFnError::new(crate::machine_text::MODEL_CALL_INTERRUPTED),
-        E::CallConflict => ServerFnError::new(crate::machine_text::MODEL_CALL_CONFLICT),
-        E::CallDenied => ServerFnError::new(crate::machine_text::MODEL_CALL_DENIED),
-        E::CallUnavailable => ServerFnError::new(crate::machine_text::MODEL_CALL_UNAVAILABLE),
-        E::Storage => ServerFnError::new("session unavailable"),
-    }
+    use ideapot_wire::MessageCodeWire as C;
+    crate::refusal::refused(match error {
+        E::Unauthenticated => C::Unauthenticated,
+        E::NotFound => C::NotFound,
+        E::BudgetExhausted => C::BudgetExhausted,
+        E::Denied => C::Denied,
+        E::Conflict => C::RequestConflict,
+        E::Invalid(code) => code,
+        E::ModelUnavailable | E::InvalidModelResponse => C::AiUnavailable,
+        E::CallInterrupted => C::CallInterrupted,
+        E::CallConflict => C::CallConflict,
+        E::CallDenied => C::CallDenied,
+        E::CallUnavailable => C::CallUnavailable,
+        E::Storage => C::SessionUnavailable,
+    })
 }
 
+/// The refusal of a failed persistence call: a missing or inaccessible target
+/// is `NotFound` or `Denied`, a conflict is `RequestConflict`, and an
+/// unreachable store is `Unavailable` (the outcome is unknown).
 #[cfg(feature = "server")]
-pub(crate) fn persistence_failure(
-    error: ideapot_application::PortError,
-    operation: &str,
-) -> ServerFnError {
+pub(crate) fn persistence_failure(error: ideapot_application::PortError) -> ServerFnError {
     use ideapot_application::PortError;
+    use ideapot_wire::MessageCodeWire as C;
+    crate::refusal::refused(match error {
+        PortError::Conflict => C::RequestConflict,
+        PortError::NotFound => C::NotFound,
+        PortError::Unavailable(_) => C::Unavailable,
+        PortError::Denied => C::Denied,
+    })
+}
+
+/// `persistence_failure` for a read of the private session: an unreachable
+/// store is a definite refusal of the request, not an unknown outcome.
+#[cfg(feature = "server")]
+fn session_read_failure(error: ideapot_application::PortError) -> ServerFnError {
     match error {
-        PortError::Conflict => {
-            ServerFnError::new(format!("{operation} conflicts with current state"))
+        ideapot_application::PortError::Unavailable(_) => {
+            crate::refusal::refused(ideapot_wire::MessageCodeWire::SessionUnavailable)
         }
-        PortError::NotFound => ServerFnError::new("not found"),
-        PortError::Unavailable(_) => ServerFnError::new(format!("{operation} unavailable")),
-        PortError::Denied => ServerFnError::new("request denied"),
+        other => persistence_failure(other),
     }
 }
 
@@ -146,45 +156,45 @@ pub(crate) async fn owned_ai_session(
     let state = app_state().clone();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let owner =
-        Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
-    let session_id = Uuid::parse_str(session_id).map_err(|_| ServerFnError::new("not found"))?;
+        Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::unauthenticated())?;
+    let session_id = Uuid::parse_str(session_id).map_err(|_| crate::refusal::not_found())?;
     let reader = state
         .ai_session_read
         .as_deref()
-        .ok_or_else(|| ServerFnError::new("session unavailable"))?;
+        .ok_or_else(crate::refusal::unavailable)?;
     let (session_state, _) = reader
         .session_facts(session_id)
         .await
-        .map_err(|error| persistence_failure(error, "session"))?
-        .ok_or_else(|| ServerFnError::new("not found"))?;
+        .map_err(session_read_failure)?
+        .ok_or_else(crate::refusal::not_found)?;
     let access = ideapot_application::AccessService::new(
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("not found"))?,
+            .ok_or_else(crate::refusal::not_found)?,
     );
     if access
         .session_access(owner, session_state.topic_id, session_state.owner_id)
         .await
-        .map_err(|error| persistence_failure(error, "session access"))?
+        .map_err(session_read_failure)?
         .is_none_or(|decision| !decision.allowed)
     {
-        return Err(ServerFnError::new("not found"));
+        return Err(crate::refusal::not_found());
     }
     let view = reader
         .session_content(session_id)
         .await
-        .map_err(|error| persistence_failure(error, "session"))?
-        .ok_or_else(|| ServerFnError::new("not found"))?;
+        .map_err(session_read_failure)?
+        .ok_or_else(crate::refusal::not_found)?;
     if access
         .session_access(owner, view.state.topic_id, view.state.owner_id)
         .await
-        .map_err(|error| persistence_failure(error, "session access"))?
+        .map_err(session_read_failure)?
         .is_none_or(|decision| !decision.allowed)
     {
-        return Err(ServerFnError::new("not found"));
+        return Err(crate::refusal::not_found());
     }
     Ok((state, view))
 }
@@ -264,18 +274,18 @@ pub(crate) async fn session_payload(
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let viewer =
-        Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
+        Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::unauthenticated())?;
     let reads = state
         .workbench_read
         .as_ref()
-        .ok_or_else(|| ServerFnError::new("session unavailable"))?;
+        .ok_or_else(crate::refusal::unavailable)?;
     let snapshot = reads
         .workbench_snapshot(view.state.topic_id)
         .await
-        .map_err(|_| ServerFnError::new("session unavailable"))?
-        .ok_or_else(|| ServerFnError::new("not found"))?;
+        .map_err(|_| crate::refusal::unavailable())?
+        .ok_or_else(crate::refusal::not_found)?;
     if !ideapot_application::AccessService::<dyn ideapot_application::AccessReadPort>::session_decision(
         viewer,
         &snapshot.access,
@@ -283,7 +293,7 @@ pub(crate) async fn session_payload(
     )
     .allowed
     {
-        return Err(ServerFnError::new("not found"));
+        return Err(crate::refusal::not_found());
     }
     let impact = ideapot_application::services::ai_impact::AiImpact::evaluate_for_reader(
         viewer,
@@ -292,7 +302,7 @@ pub(crate) async fn session_payload(
         reads.as_ref(),
     )
     .await
-    .map_err(|_| ServerFnError::new("session unavailable"))?;
+    .map_err(|_| crate::refusal::unavailable())?;
     let mut summaries = summaries;
     for summary in &mut summaries {
         if let Some(source) = view
@@ -317,7 +327,7 @@ pub(crate) async fn session_payload(
     }
     let breadth_depth_checks =
         ideapot_application::present_breadth_depth_checks(viewer, &snapshot, &view, &impact)
-            .map_err(|_| ServerFnError::new("session unavailable"))?
+            .map_err(|_| crate::refusal::unavailable())?
             .into_iter()
             .map(|check| {
                 use ideapot_application::{AreaImportance, CoverageLevel};
@@ -386,10 +396,10 @@ pub(crate) async fn session_payload(
             .collect();
     let wording_clarifications = crate::wording_clarification::clarification_wires(
         ideapot_application::present_wording_clarifications(viewer, &snapshot, &view, &impact)
-            .map_err(|_| ServerFnError::new("session unavailable"))?,
+            .map_err(|_| crate::refusal::unavailable())?,
     );
     let claim_drafts = ideapot_application::present_claim_drafts(viewer, &snapshot, &view, &impact)
-        .map_err(|_| ServerFnError::new("session unavailable"))?;
+        .map_err(|_| crate::refusal::unavailable())?;
     let automatic_runs = ideapot_application::services::automatic_questions::present_automatic_runs(
         viewer, &snapshot, &view, &impact,
     );
@@ -398,7 +408,7 @@ pub(crate) async fn session_payload(
         .into_iter()
         .map(|turn| {
             let mut answer = serde_json::from_str::<ideapot_application::ModelAnswer>(&turn.answer)
-                .map_err(|_| ServerFnError::new("session unavailable"))?;
+                .map_err(|_| crate::refusal::unavailable())?;
             impact.present(turn.answer_ref.content_id, &mut answer);
             Ok(AiSessionTurnWire {
                 turn_id: turn.answer_ref.content_id.to_string(),
@@ -445,22 +455,18 @@ pub async fn load_topic_ai(
 /// with this code, so a missing, an inaccessible and an unresolvable topic
 /// cannot be told apart.
 #[cfg(feature = "server")]
-pub(crate) fn topic_refused(message: &'static str) -> ServerFnError {
-    refused(message, ideapot_wire::MessageCodeWire::TopicUnavailable)
+pub(crate) fn topic_refused() -> ServerFnError {
+    refused(ideapot_wire::MessageCodeWire::TopicUnavailable)
 }
 
 /// `persistence_failure` for the topic read: `NotFound` and `Denied` are
 /// refusals; every other failure stays a transient error.
 #[cfg(feature = "server")]
-pub(crate) fn topic_read_failure(
-    error: ideapot_application::PortError,
-    operation: &str,
-) -> ServerFnError {
+pub(crate) fn topic_read_failure(error: ideapot_application::PortError) -> ServerFnError {
     use ideapot_application::PortError;
     match error {
-        PortError::NotFound => topic_refused("not found"),
-        PortError::Denied => topic_refused("request denied"),
-        other => persistence_failure(other, operation),
+        PortError::NotFound | PortError::Denied => topic_refused(),
+        other => persistence_failure(other),
     }
 }
 
@@ -477,50 +483,46 @@ async fn load_topic_ai_snapshot(
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| topic_refused("unauthenticated"))?;
-    let owner =
-        Uuid::parse_str(&principal.actor.id).map_err(|_| topic_refused("unauthenticated"))?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| topic_refused("not found"))?;
+        .ok_or_else(topic_refused)?;
+    let owner = Uuid::parse_str(&principal.actor.id).map_err(|_| topic_refused())?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| topic_refused())?;
     let access = ideapot_application::AccessService::new(
-        state
-            .topic_access
-            .clone()
-            .ok_or_else(|| topic_refused("not found"))?,
+        state.topic_access.clone().ok_or_else(topic_refused)?,
     );
     if access
         .topic_access(owner, topic_id)
         .await
-        .map_err(|error| topic_read_failure(error, "topic access"))?
+        .map_err(topic_read_failure)?
         .is_none_or(|decision| !decision.allowed)
     {
-        return Err(topic_refused("not found"));
+        return Err(topic_refused());
     }
     let reader = state
         .ai_session_read
         .as_deref()
-        .ok_or_else(|| ServerFnError::new("topic unavailable"))?;
+        .ok_or_else(crate::refusal::unavailable)?;
     let topic = reader
         .topic_content(topic_id)
         .await
-        .map_err(|error| topic_read_failure(error, "topic"))?
-        .ok_or_else(|| topic_refused("not found"))?;
+        .map_err(topic_read_failure)?
+        .ok_or_else(topic_refused)?;
     let mut position = topic.reflected_position;
     let mut session = None;
     for (session_id, session_owner) in reader
         .session_facts_for_topic(topic_id)
         .await
-        .map_err(|error| topic_read_failure(error, "topic sessions"))?
+        .map_err(topic_read_failure)?
     {
         if access
             .session_access(owner, topic_id, session_owner)
             .await
-            .map_err(|error| topic_read_failure(error, "session access"))?
+            .map_err(topic_read_failure)?
             .is_some_and(|decision| decision.allowed)
         {
             if let Some(view) = reader
                 .session_content(session_id)
                 .await
-                .map_err(|error| topic_read_failure(error, "session"))?
+                .map_err(topic_read_failure)?
             {
                 position = position.min(view.authorization_position);
                 session = match session_payload(view).await {
@@ -536,11 +538,7 @@ async fn load_topic_ai_snapshot(
                             ) => true,
                             Err(_) => false,
                         };
-                        return Err(if lost {
-                            topic_refused("not found")
-                        } else {
-                            error
-                        });
+                        return Err(if lost { topic_refused() } else { error });
                     }
                 };
             }
@@ -550,10 +548,10 @@ async fn load_topic_ai_snapshot(
     if access
         .topic_access(owner, topic_id)
         .await
-        .map_err(|error| topic_read_failure(error, "topic access"))?
+        .map_err(topic_read_failure)?
         .is_none_or(|decision| !decision.allowed)
     {
-        return Err(topic_refused("not found"));
+        return Err(topic_refused());
     }
     Ok((
         (
@@ -586,11 +584,11 @@ pub(crate) fn reuse_service() -> Result<ideapot_application::ReuseCandidates<'st
         state
             .ai_session_read
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("earlier answers unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .workbench_read
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("earlier answers unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.ledger_reader.as_ref(),
     ))
 }
@@ -600,8 +598,8 @@ pub(crate) async fn reuse_asker() -> Result<Uuid, ServerFnError> {
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
-    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))
+        .ok_or_else(crate::refusal::unauthenticated)?;
+    Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::unauthenticated())
 }
 
 #[server]
@@ -611,7 +609,7 @@ pub async fn find_reuse_candidates(
     facilitation_mode: Option<String>,
 ) -> Result<Vec<ideapot_wire::ReuseCandidateWire>, ServerFnError> {
     let asker = reuse_asker().await?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     reuse_service()?
         .find(
             asker,
@@ -621,7 +619,7 @@ pub async fn find_reuse_candidates(
             facilitation_mode.as_deref(),
         )
         .await
-        .map_err(|error| persistence_failure(error, "earlier answers"))
+        .map_err(persistence_failure)
 }
 
 #[server]
@@ -641,7 +639,7 @@ pub async fn read_reuse_candidate(
     reuse_service()?
         .read(asker, &[asker], topic_id, session_id, turn_id)
         .await
-        .map_err(|error| persistence_failure(error, "earlier answer"))
+        .map_err(persistence_failure)
 }
 
 #[server]
@@ -649,7 +647,7 @@ pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, Se
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     if state.ai_model.is_none()
         || state
             .ai_model_id
@@ -660,18 +658,20 @@ pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, Se
             .ai_context_input_budget
             .is_none_or(|budget| budget == 0)
     {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let result = ideapot_application::open_ai_session(
         state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .ai_session_read
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.id_port.as_ref(),
         state.clock_port.as_ref(),
         &principal,
@@ -711,25 +711,26 @@ async fn question_job(
     let (state, view) = owned_ai_session(&session_id).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let model_id = state
         .ai_model_id
         .as_deref()
         .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .ok_or_else(|| crate::refusal::refused(ideapot_wire::MessageCodeWire::AiUnavailable))?
         .to_owned();
     if state.ai_question_limit.is_none()
         || state
             .ai_context_input_budget
             .is_none_or(|budget| budget == 0)
     {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     let objection_id = objection_id
-        .map(|id| Uuid::parse_str(&id).map_err(|_| ServerFnError::new("not found")))
+        .map(|id| Uuid::parse_str(&id).map_err(|_| crate::refusal::not_found()))
         .transpose()?;
     let probe = if state.ai_stage_hook.is_some() {
         question.clone()
@@ -779,23 +780,24 @@ async fn check_job(
     let (state, view) = owned_ai_session(&session_id).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let model_id = state
         .ai_model_id
         .as_deref()
         .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .ok_or_else(|| crate::refusal::refused(ideapot_wire::MessageCodeWire::AiUnavailable))?
         .to_owned();
     if state.ai_question_limit.is_none()
         || state
             .ai_context_input_budget
             .is_none_or(|budget| budget == 0)
     {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     let probe = if state.ai_stage_hook.is_some() {
         areas
             .iter()
@@ -856,19 +858,21 @@ async fn claim_draft_job(
     let (state, view) = owned_ai_session(&session_id.to_string()).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let model_id = state
         .ai_model_id
         .as_deref()
         .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?
+        .ok_or_else(|| crate::refusal::refused(ideapot_wire::MessageCodeWire::AiUnavailable))?
         .to_owned();
     if state.ai_question_limit.is_none()
         || state
             .ai_context_input_budget
             .is_none_or(|budget| budget == 0)
     {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
     let probe = match (
         state.ai_stage_hook.is_some(),
@@ -962,7 +966,7 @@ async fn automatic_questions_job(
     let (state, view) = owned_ai_session(&session_id.to_string()).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let configured_model = state
         .ai_model_id
         .as_deref()
@@ -970,7 +974,9 @@ async fn automatic_questions_job(
         .map(str::to_owned);
     let starting = !matches!(&work, crate::job_progress::JobWork::AutomaticAnswer { .. });
     if starting && configured_model.is_none() {
-        return Err(ServerFnError::new("AI response unavailable"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::AiUnavailable,
+        ));
     }
     if starting
         && (state.ai_question_limit.is_none()
@@ -978,7 +984,9 @@ async fn automatic_questions_job(
                 .ai_context_input_budget
                 .is_none_or(|budget| budget == 0))
     {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
     let model_id = configured_model.unwrap_or_default();
     let probe = match (&work, state.ai_stage_hook.is_some()) {
@@ -1025,17 +1033,17 @@ pub async fn stop_automatic_questions(
     let (state, _) = owned_ai_session(&session_id.to_string()).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     ideapot_application::services::automatic_questions::stop_automatic_questions(
         &ideapot_application::AiSessionCommandPorts {
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             reader: state
                 .ai_session_read
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -1068,11 +1076,10 @@ pub async fn adopt_key_questions(
     let (state, _) = owned_ai_session(&session_id).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let check_id = Uuid::parse_str(&check_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let check_id = Uuid::parse_str(&check_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     let selections = questions
         .into_iter()
         .map(|question| ideapot_application::KeyQuestionSelection {
@@ -1085,15 +1092,15 @@ pub async fn adopt_key_questions(
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             reader: state
                 .ai_session_read
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             workbench: state
                 .workbench_read
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -1119,7 +1126,7 @@ pub async fn resume_topic_ai_session(
     let (state, _) = owned_ai_session(&session_id).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     if state.ai_model.is_none()
         || state
             .ai_model_id
@@ -1127,20 +1134,21 @@ pub async fn resume_topic_ai_session(
             .is_none_or(|model| model.trim().is_empty())
         || state.ai_question_limit.is_none()
     {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     ideapot_application::resume_ai_session(
         state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .ai_session_read
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.id_port.as_ref(),
         state.clock_port.as_ref(),
         &principal,
@@ -1210,38 +1218,40 @@ pub async fn request_expert_clarification(
     let (state, view) = owned_ai_session(&request.session_id).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     if state.ai_question_limit.is_none() {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
     let session_id =
-        Uuid::parse_str(&request.session_id).map_err(|_| ServerFnError::new("not found"))?;
+        Uuid::parse_str(&request.session_id).map_err(|_| crate::refusal::not_found())?;
     let command_id =
-        Uuid::parse_str(&request.command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+        Uuid::parse_str(&request.command_id).map_err(|_| crate::refusal::invalid_request())?;
     let recipient_id = Uuid::parse_str(&request.recipient_id)
-        .map_err(|_| ServerFnError::new("Choose a related topic member other than yourself"))?;
+        .map_err(|_| crate::refusal::refused(ideapot_wire::MessageCodeWire::RecipientIneligible))?;
     let turn_id =
-        Uuid::parse_str(&request.source_turn_id).map_err(|_| ServerFnError::new("not found"))?;
+        Uuid::parse_str(&request.source_turn_id).map_err(|_| crate::refusal::not_found())?;
     let source_turn_id = view
         .turns
         .iter()
         .find(|turn| turn.answer_ref.content_id == turn_id)
         .map(|turn| turn.event_id)
-        .ok_or_else(|| ServerFnError::new("not found"))?;
+        .ok_or_else(crate::refusal::not_found)?;
     let summary = ideapot_application::request_expert_clarification(
         &ideapot_application::ExpertRequestPorts {
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             reader: state
                 .ai_session_read
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             workbench: state
                 .workbench_read
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -1272,29 +1282,29 @@ pub async fn send_expert_request(
     let (state, _) = owned_ai_session(&session_id).await?;
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     if state.ai_question_limit.is_none() {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
-    let parsed_session =
-        Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let request_id = Uuid::parse_str(&request_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let parsed_session = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let request_id = Uuid::parse_str(&request_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     let summary = ideapot_application::dispatch_expert_request(
         &ideapot_application::ExpertRequestPorts {
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             reader: state
                 .ai_session_read
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             workbench: state
                 .workbench_read
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),
         },
@@ -1334,26 +1344,26 @@ async fn list_topics_snapshot() -> Result<
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let principal_id =
-        Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("unauthenticated"))?;
+        Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::unauthenticated())?;
     let access = ideapot_application::AccessService::new(
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("topic list unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
     );
     let (topics, position) = state
         .topic_list
         .as_ref()
-        .ok_or_else(|| ServerFnError::new("topic list unavailable"))?
+        .ok_or_else(crate::refusal::unavailable)?
         .list_topics(principal_id)
         .await
-        .map_err(|error| persistence_failure(error, "topic list"))?;
+        .map_err(persistence_failure)?;
     let current_ids = access
         .visible_topic_ids(principal_id)
         .await
-        .map_err(|error| persistence_failure(error, "topic list"))?;
+        .map_err(persistence_failure)?;
     let current_ids: std::collections::HashSet<_> = current_ids.into_iter().collect();
     use ideapot_application::{ports::AccessReadPort, AccessService};
     Ok((
@@ -1390,17 +1400,17 @@ pub async fn open_topic(
     request: ideapot_wire::OpenTopicRequestWire,
 ) -> Result<ideapot_wire::TopicOpenResultWire, ServerFnError> {
     if request.schema_version != ideapot_wire::WIRE_SCHEMA_VERSION {
-        return Err(ServerFnError::new("unsupported topic request schema"));
+        return Err(crate::refusal::invalid_request());
     }
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let result = ideapot_application::handle_open_topic(
         state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("topic commit unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.id_port.as_ref(),
         state.clock_port.as_ref(),
         &principal,
@@ -1411,7 +1421,7 @@ pub async fn open_topic(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(ideapot_wire::TopicOpenResultWire {
         topic_id: result.topic_id,
         title: ideapot_wire::TopicContentRefWire {
@@ -1445,15 +1455,14 @@ pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, Serv
     let state = app_state();
     request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
-    let stream_id = Uuid::parse_str(&artifact_id)
-        .map_err(|e| ServerFnError::new(format!("invalid artifact id: {e}")))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
+    let stream_id = Uuid::parse_str(&artifact_id).map_err(|_| crate::refusal::invalid_request())?;
 
     let events = state
         .ledger_reader
         .load_events(stream_id)
         .await
-        .map_err(|error| persistence_failure(error, "artifact"))?;
+        .map_err(persistence_failure)?;
 
     let summary = ArtifactSummary::fold(stream_id, &events);
 
@@ -1469,7 +1478,7 @@ pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, Serv
             }
             _ => None,
         })
-        .ok_or_else(|| ServerFnError::new("artifact not found"))?;
+        .ok_or_else(crate::refusal::not_found)?;
 
     let rendered = state
         .renderer
@@ -1477,7 +1486,7 @@ pub async fn load_artifact(artifact_id: String) -> Result<RenderedArtifact, Serv
             markdown: markdown_body,
             provenance: ContentProvenance::Human,
         })
-        .map_err(|e| ServerFnError::new(e.to_string()))?;
+        .map_err(|_| crate::refusal::unavailable())?;
 
     let anchor_ids: Vec<String> = span_anchors
         .iter()
@@ -1506,7 +1515,7 @@ pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFn
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     let stream_id = state.id_port.next_uuid();
     let artifact_id = stream_id;
     let command_id = state.id_port.next_uuid();
@@ -1531,7 +1540,7 @@ pub async fn import_artifact(file_path: String) -> Result<ImportResult, ServerFn
         },
     )
     .await
-    .map_err(|e| ServerFnError::new(e.to_string()))?;
+    .map_err(|_| crate::refusal::unavailable())?;
 
     // Ring the durable doorbell for every committed global sequence number so
     // connected subscribers reconcile the new artifact from store truth. The
@@ -1554,8 +1563,7 @@ fn ring_committed_cursors(
     sequence_numbers: &[i64],
 ) -> Result<(), ServerFnError> {
     for &sequence_number in sequence_numbers {
-        let cursor = u64::try_from(sequence_number)
-            .map_err(|_| ServerFnError::new("command returned an invalid delivery cursor"))?;
+        let cursor = u64::try_from(sequence_number).map_err(|_| crate::refusal::unavailable())?;
         doorbell(cursor);
     }
     Ok(())
@@ -1588,10 +1596,10 @@ pub async fn post_comment(
     let state = app_state();
     let principal = request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
 
-    let artifact_stream_id = Uuid::parse_str(&artifact_id)
-        .map_err(|e| ServerFnError::new(format!("invalid artifact id: {e}")))?;
+    let artifact_stream_id =
+        Uuid::parse_str(&artifact_id).map_err(|_| crate::refusal::invalid_request())?;
     let comment_stream_id = Uuid::new_v5(&artifact_stream_id, b"comments");
     let command_id = state.id_port.next_uuid();
     let comment_id = state.id_port.next_uuid();
@@ -1602,12 +1610,10 @@ pub async fn post_comment(
         .as_deref()
         .map(Uuid::parse_str)
         .transpose()
-        .map_err(|e| ServerFnError::new(format!("invalid parent id: {e}")))?;
+        .map_err(|_| crate::refusal::invalid_request())?;
 
     if text_position.start > text_position.end {
-        return Err(ServerFnError::new(
-            "invalid text position: start must not exceed end",
-        ));
+        return Err(crate::refusal::invalid_request());
     }
 
     let span = Span {
@@ -1640,14 +1646,11 @@ pub async fn post_comment(
         parent_uuid,
     )
     .await
-    .map_err(|e| ServerFnError::new(e.to_string()))?;
+    .map_err(|_| crate::refusal::unavailable())?;
     let [sequence_number] = result.sequence_numbers.as_slice() else {
-        return Err(ServerFnError::new(
-            "comment command must commit exactly one durable event",
-        ));
+        return Err(crate::refusal::unavailable());
     };
-    let cursor = u64::try_from(*sequence_number)
-        .map_err(|_| ServerFnError::new("comment command returned an invalid delivery cursor"))?;
+    let cursor = u64::try_from(*sequence_number).map_err(|_| crate::refusal::unavailable())?;
     (state.durable_doorbell)(cursor);
 
     Ok(())
@@ -1664,15 +1667,15 @@ pub async fn load_comments(artifact_id: String) -> Result<Vec<CommentPayload>, S
 #[cfg(feature = "server")]
 pub async fn load_comments(artifact_id: String) -> Result<Vec<CommentPayload>, ServerFnError> {
     let state = app_state();
-    let artifact_uuid = Uuid::parse_str(&artifact_id)
-        .map_err(|e| ServerFnError::new(format!("invalid artifact id: {e}")))?;
+    let artifact_uuid =
+        Uuid::parse_str(&artifact_id).map_err(|_| crate::refusal::invalid_request())?;
     let comment_stream_id = Uuid::new_v5(&artifact_uuid, b"comments");
 
     let events = state
         .ledger_reader
         .load_events(comment_stream_id)
         .await
-        .map_err(|error| persistence_failure(error, "comments"))?;
+        .map_err(persistence_failure)?;
 
     let view =
         CommentProjection::fold_with_renderer(comment_stream_id, &events, state.renderer.as_ref());
@@ -1718,7 +1721,7 @@ pub async fn preview_comment(body: String) -> Result<String, ServerFnError> {
             provenance: ContentProvenance::Human,
         })
         .map(|o| o.html)
-        .map_err(|e| ServerFnError::new(e.to_string()))
+        .map_err(|_| crate::refusal::unavailable())
 }
 
 /// Best-effort injection of `data-anchor-id` attributes into rendered block tags.

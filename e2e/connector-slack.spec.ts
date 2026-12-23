@@ -10,7 +10,7 @@ import {
   live, loseNextResponse, materialAction, newerVersion, newerVersionText, noLeaks, notified, onlineResult, openEvidence, openMembersFixture, probe, readAgainButton, ready, readyResponse,
   recordAnchor,
   refreshButton, refreshOnline, refreshSentences, registerMaterial, reloadWorkbench, responseText, retryRegisteringConversation, routes, run, settledTopicText, shownTopicVersion,
-  sharedStancesText, signIn, slackDirect, slackPreview, slackRegister, slackRegistered, slackSecretFile, understanding, withdrawHint,
+  sharedStancesText, signIn, slackDirect, slackPreview, slackRegister, slackRegistered, slackSecretFile, understanding, withdrawHint, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { MembersFixture } from "./support";
 
@@ -316,7 +316,7 @@ test("a member previews an allowed private thread and registers it for themselve
     consultant.off("response", collect);
     const denial = await topicRead;
     expect(denial.response.ok(), denial.text).toBe(false);
-    expect(denial.text).toContain("not found");
+    expectUnknownTarget(denial.text);
     // Every answer the page got was read, and the denial among them is the known one, so the leak check below looks at real answers.
     const denied = await Promise.all(answers);
     expect(denied.length).toBeGreaterThan(0);
@@ -391,7 +391,7 @@ test("channels and members outside the grants, direct messages, a channel the bo
     ]) {
       const refused = await refuse(connection, channel);
       expect(refused.ok, `${connection} ${channel}: ${refused.text}`).toBe(false);
-      expect(refused.text).toContain(conversationNotAllowed);
+      expect(refusalCode(refused.text)).toEqual("ConversationNotAllowed");
       refusals.push(refused.text);
     }
     expect(new Set(refusals).size, "every refusal reads the same").toBe(1);
@@ -422,7 +422,7 @@ test("channels and members outside the grants, direct messages, a channel the bo
     });
     expect(tooLong.response.ok(), tooLong.text).toBe(false);
     const longSentence = `The time window is too long (${conversationBudget.max_window_days} days at most).`;
-    expect(tooLong.text).toContain(longSentence);
+    expect(refusalCode(tooLong.text)).toEqual({ ConversationWindowTooLong: { days: conversationBudget.max_window_days } });
     await expect(alerted(owner, longSentence)).toBeVisible();
     expect(await fakeSlackStats(pub), "the refusal read nothing").toEqual({ info: 1, replies: 0, history: 1 });
 
@@ -441,7 +441,7 @@ test("channels and members outside the grants, direct messages, a channel the bo
       },
     });
     expect(forged.ok, forged.text).toBe(false);
-    expect(forged.text).toContain(conversationDirectRefused);
+    expect(refusalCode(forged.text)).toEqual("ConversationDirectRefused");
 
     // A public channel the bot has not joined is not read: the workspace denies it.
     const denied = await slackPreview(owner, { source, channel: parted, thread: root });

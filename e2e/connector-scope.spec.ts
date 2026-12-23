@@ -7,7 +7,7 @@ import {
   addressNotAllowed, admitScopeAdmin, allowedPrefixes, chooseOnlineSource, cliLive, commitWorkbench, connectorScopeLine, connectorScopeLines, connectorScopes, escape, fakeDocument,
   fakeHits, fakeRemove, form, grantScope, importAgainButton, noConnectorScopes, noLeaks, noOnlineSources, notified, onlinePreview, onlineRegister, onlineRegistered,
   onlineSourceChoice, onlineSourcesDirect, openEvidence, openMembersFixture, openSettings, pin, probe, recordAnchor, register, reloadWorkbench, replay, revokeScope, routes,
-  scopeRevoked, scopeRevokedCitation, scopeRevokedNote, seedMembersTopic, seedTopicAccounts, signInMembers,
+  scopeRevoked, scopeRevokedCitation, scopeRevokedNote, seedMembersTopic, seedTopicAccounts, signInMembers, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { FakeDocument, MembersFixture, WorkbenchPayload } from "./support";
 
@@ -122,7 +122,7 @@ test("a scope the administrator grants with a path prefix shows to the topic's m
     // The same origin outside the prefix is refused with the policy sentence, before any request to the document.
     const refused = await onlinePreview(owner, { source: docsSource, address: `${docsOrigin}${outside}`, title: `Out of scope ${unique}` });
     expect(refused.response.ok(), refused.text).toBe(false);
-    expect(refused.text).toContain(addressNotAllowed);
+    expect(refusalCode(refused.text)).toEqual("OnlineAddressNotAllowed");
     await expect(alerted(owner, addressNotAllowed)).toBeVisible();
     for (const button of ["Register online material", "Register as unconfirmed"]) await expect(owner.getByRole("button", { name: button, exact: true })).toHaveCount(0);
     expect(await fakeHits(outside)).toBe(0);
@@ -135,12 +135,12 @@ test("a scope the administrator grants with a path prefix shows to the topic's m
     const sources = await onlineSourcesDirect(consultant, previewed.request, topic);
     const missingSources = await onlineSourcesDirect(consultant, previewed.request, randomUUID());
     expect(sources.ok).toBe(false);
-    expect(sources.text).toContain("not found");
+    expectUnknownTarget(sources.text);
     expect(sources).toEqual(missingSources);
     const body = (topicId: string) => ({ request: { topic_id: topicId, connection: "fake-docs", address } });
     const outsider = await replay(consultant, previewed.request, body(topic));
     expect(outsider.ok).toBe(false);
-    expect(outsider.text).toContain("not found");
+    expectUnknownTarget(outsider.text);
     expect(outsider).toEqual(await replay(consultant, previewed.request, body(randomUUID())));
     expect(await fakeHits(inside)).toBe(2);
   } finally { await close(online); }
@@ -180,7 +180,7 @@ test("every address outside the grants, however it differs, is refused with the 
       const refused = await onlinePreview(owner, { source: docsSource, address, title: `Refused ${index} ${unique}` });
       template ??= refused.request;
       expect(refused.response.ok(), `${address}: ${refused.text}`).toBe(false);
-      expect(refused.text).toContain(addressNotAllowed);
+      expect(refusalCode(refused.text)).toEqual("OnlineAddressNotAllowed");
       alike({ status: refused.response.status(), text: refused.text });
       await expect(alerted(owner, addressNotAllowed)).toBeVisible();
       for (const button of ["Register online material", "Register as unconfirmed"]) await expect(owner.getByRole("button", { name: button, exact: true })).toHaveCount(0);
@@ -191,7 +191,7 @@ test("every address outside the grants, however it differs, is refused with the 
     const direct = (connection: string, address: string) => replay(owner, template!, { request: { topic_id: topic, connection, address } });
     for (const forged of [await direct(`no-such-connection-${unique}`, `${docsOrigin}${inside}`), await direct("fake-public", `${publicOrigin}${inside}`)]) {
       expect(forged.ok, forged.text).toBe(false);
-      expect(forged.text).toContain(addressNotAllowed);
+      expect(refusalCode(forged.text)).toEqual("OnlineAddressNotAllowed");
       alike(forged);
     }
     expect(await fakeHits(inside)).toBe(0);
@@ -199,7 +199,7 @@ test("every address outside the grants, however it differs, is refused with the 
     // A redirect from a granted document to a path outside the grant is refused after the first hop, the target never requested; one inside the grant is followed.
     const bounced = await onlinePreview(owner, { source: docsSource, address: `${docsOrigin}${hop}`, title: `Redirected out ${unique}` });
     expect(bounced.response.ok(), bounced.text).toBe(false);
-    expect(bounced.text).toContain(addressNotAllowed);
+    expect(refusalCode(bounced.text)).toEqual("OnlineAddressNotAllowed");
     await expect(alerted(owner, addressNotAllowed)).toBeVisible();
     expect(await fakeHits(hop)).toBe(1);
     expect(await fakeHits(away)).toBe(0);
@@ -217,7 +217,7 @@ test("every address outside the grants, however it differs, is refused with the 
     }, { times: 1 });
     const forged = await onlineRegister(owner, "Register online material");
     expect(forged.response.ok(), forged.text).toBe(false);
-    expect(forged.text).toContain(addressNotAllowed);
+    expect(refusalCode(forged.text)).toEqual("OnlineAddressNotAllowed");
     expect(await fakeHits(existing)).toBe(0);
     expect(await fakeHits(forgeBase)).toBe(1);
 
@@ -229,7 +229,7 @@ test("every address outside the grants, however it differs, is refused with the 
     await openEvidence(owner, other.topic);
     const elsewhere = await onlinePreview(owner, { source: docsSource, address: `${docsOrigin}${forgeBase}`, title: `Not carried over ${unique}` });
     expect(elsewhere.response.ok(), elsewhere.text).toBe(false);
-    expect(elsewhere.text).toContain(addressNotAllowed);
+    expect(refusalCode(elsewhere.text)).toEqual("OnlineAddressNotAllowed");
     alike({ status: elsewhere.response.status(), text: elsewhere.text });
     await expect(alerted(owner, addressNotAllowed)).toBeVisible();
     expect(await fakeHits(forgeBase)).toBe(1);
@@ -322,7 +322,7 @@ test("a revoked scope marks the material it allowed without taking back its reco
     await expect((await form(owner, "Record claim")).getByLabel(`${keptTitle} v1`, { exact: true })).toHaveCount(0);
     const refusedCitation = await replay(owner, recorded.request, cite(recorded.payload.request.action, `Third claim on kept notes ${unique}`));
     expect(refusedCitation.ok).toBe(false);
-    expect(refusedCitation.text).toContain(scopeRevokedCitation);
+    expect(refusalCode(refusedCitation.text)).toEqual("EvidenceScopeRevoked");
 
     // A narrower grant never closes the mark, neither for the material outside it nor for the one inside it; only the identical scope does.
     expect(grantScope(topic, ownerId, "fake-docs", docsOrigin, `${prefix}narrow/`)).toBe(granted);

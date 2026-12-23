@@ -8,7 +8,7 @@ import {
   clientAnswerFormName, clientQuestion, clientRelay, clientRelayAt as relayAt, clientRelayRead, cliLive, commandId, decisionPanel, decisionPanelText, escape, events, fillClientAnswer,
   expectFormOutcome, expectFormStatus, form, formOpener, formRegion, formRejected, formUnknown, freshCommand as fresh, live, noLeaks, notificationKeys, notSubmitted, openClientRelay, openDecision,
   openTopic, poseClientQuestion, probe, recordClientAnswer, reflected, refusedTopicRead, relaySubmit, relaySummary, reloadClientRelay, replay, routes, run, seedTopicAccounts, signIn,
-  topicLine, topicRevoked, utcDay, utcMidnight as midnight, uuid, workspaceNav, answerKind,
+  topicLine, topicRevoked, utcDay, utcMidnight as midnight, uuid, workspaceNav, answerKind, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { ClientRelayResult } from "./support";
 
@@ -247,7 +247,7 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     // The server refuses a control character in the question.
     const control = await replay(consultant, posed.request, fresh(posed.payload, { question: "Line\u0007bell" }));
     expect(control.ok).toBe(false);
-    expect(control.text).toContain("Remove control characters from the question.");
+    expect(refusalCode(control.text)).toEqual({ ControlCharacters: {"field": "ClientQuestion"} });
 
     // Boundary controls and an oversized date are refused by the answer form before any command request.
     let answers = 0;
@@ -279,23 +279,23 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
       later.getByRole("button", { name: "Record answer", exact: true }).click(),
     ]);
     expect(refused.ok()).toBe(false);
-    expect(await refused.text()).toContain(saidLater);
+    expect(refusalCode(await refused.text())).toEqual("ClientSaidInFuture");
     await expectFormStatus(owner, "client-answer-1", formRejected(saidLater));
     await expect(later.getByRole("textbox", { name: "Said on (UTC date)", exact: true })).toHaveValue(future);
     const refusedBody = refused.request().postDataJSON() as { request: RecordRequest };
     expect(refusedBody.request).toEqual({
       command_id: commandId, topic_id: topic, question: 1, quote: text.quote, speaker: text.speaker, channel: "meeting", source_time_micros: midnight(future),
     });
-    const refusals: [Partial<RecordRequest>, string][] = [
-      [{ quote: "   ", source_time_micros: midnight(date) }, "Enter the client's words."],
-      [{ speaker: "Ms.\nHan", source_time_micros: midnight(date) }, "Remove control characters and line breaks from who said it."],
-      [{ question: 9, source_time_micros: midnight(date) }, "There is no such client question in this topic."],
-      [{ source_time_micros: 1 }, "Enter the date the client said it as YYYY-MM-DD."],
+    const refusals: [Partial<RecordRequest>, unknown][] = [
+      [{ quote: "   ", source_time_micros: midnight(date) }, { Required: {"field": "ClientQuote"} }],
+      [{ speaker: "Ms.\nHan", source_time_micros: midnight(date) }, { ControlCharacters: {"field": "ClientSpeaker"} }],
+      [{ question: 9, source_time_micros: midnight(date) }, "NoSuchClientQuestion"],
+      [{ source_time_micros: 1 }, { DateFormat: {"field": "ClientSaidOn"} }],
     ];
     for (const [change, message] of refusals) {
       const answered = await replay(owner, refused.request(), fresh(refusedBody, change));
       expect(answered.ok).toBe(false);
-      expect(answered.text).toContain(message);
+      expect(refusalCode(answered.text)).toEqual(message);
     }
     const untouched = await reloadClientRelay<ClientRelayView>(owner);
     expect(untouched.questions.map(question => [question.question, question.answers.length])).toEqual([[1, 0]]);
@@ -361,7 +361,7 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     const unknownAnswer = await replay(consultant, lost!.request, fresh(lostBody, { topic_id: randomUUID() }));
     for (const [foreign, unknown] of [[foreignPose, unknownPose], [foreignAnswer, unknownAnswer]]) {
       expect(foreign.ok).toBe(false);
-      expect(foreign.text).toContain("not found");
+      expectUnknownTarget(foreign.text);
       expect(foreign).toEqual(unknown);
       expect(foreign.text).not.toContain(outside);
     }
@@ -381,7 +381,7 @@ test("refused input writes nothing, a lost answer is confirmed with its exact re
     await expect(workspaceNav(consultant)).not.toContainText(`Client relay ${unique}`);
     const revoked = await replay(consultant, posed.request, posed.payload);
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(unknownPose);
     await relayAt(owner, a + 1, cliLive);
     await expect(clientQuestion(owner, 1).locator("#client-question-1-by")).toHaveText(writtenBy(formerMember, a));

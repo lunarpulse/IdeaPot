@@ -122,7 +122,9 @@ pub(super) async fn client_relay_context(
         )
     }
     fn invalid(error: ClientRelayError) -> Result<Numbers, WorkbenchError> {
-        Err(WorkbenchError::Invalid(error.to_string()))
+        Err(WorkbenchError::Invalid(
+            crate::services::refusal::Refuse::code(&error),
+        ))
     }
     /// Every event of one command: the stream it lands on, its causation
     /// (the command key, else the statement it reacts to) and the AD-7

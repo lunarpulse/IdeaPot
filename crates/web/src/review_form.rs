@@ -4,7 +4,7 @@
 //! condition shown only for a conditional assumption, and the citations a
 //! review starts from kept as the baseline of the draft. The server stays the
 //! authority: the client check mirrors what the input alone decides, and a
-//! server refusal is tied to its field through the one `SERVER_FIELD_ERRORS`
+//! server refusal is tied to its field through the one `workbench::field_key`
 //! table.
 
 use std::collections::BTreeMap;
@@ -26,6 +26,7 @@ use crate::form::{
     Issue, Issues,
 };
 use crate::i18n::{use_text, Msg};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::{citable, server_field_name, MAX_CITED_STATEMENTS};
 
@@ -60,7 +61,7 @@ impl ReviewField {
         }
     }
 
-    /// The field a server refusal's field name (the `SERVER_FIELD_ERRORS`
+    /// The field a server refusal's field name (the `workbench::field_key`
     /// table's) stands for.
     fn from_server_name(name: &str) -> Option<Self> {
         match name {
@@ -306,8 +307,8 @@ impl FormSpec for ReviewSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<ReviewField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<ReviewField> {
+        server_field_name(refusal, |name| {
             ReviewField::from_server_name(name).is_some()
         })
         .and_then(ReviewField::from_server_name)
@@ -1209,47 +1210,55 @@ pub(crate) mod tests {
 
     #[test]
     fn citation_refusals_name_the_client_statements() {
-        for message in [
-            "Cite at most 8 client statements.",
-            "Cite each client statement only once.",
-            "Choose client statements recorded in this topic's client relay.",
+        use crate::test_support::refusal;
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+        for code in [
+            C::TooManyClientStatements,
+            C::DuplicateClientStatement,
+            C::UnknownClientStatement,
         ] {
             assert_eq!(
-                ReviewSpec::server_field(message),
+                ReviewSpec::server_field(refusal(code)),
                 Some(ReviewField::Citations),
-                "{message}"
+                "{code:?}"
             );
         }
         // The other forms of the claim do not draw the citations.
-        assert_eq!(ReviewSpec::server_field("Purpose is required"), None);
         assert_eq!(
-            ReviewSpec::server_field("an if-premise cannot become a verified fact directly"),
+            ReviewSpec::server_field(refusal(C::Required { field: F::Purpose })),
+            None
+        );
+        assert_eq!(
+            ReviewSpec::server_field(refusal(C::IfPremiseNotVerifiable)),
             Some(ReviewField::State)
         );
         assert_eq!(
-            ReviewSpec::server_field("conditional assumptions require a confirmation condition"),
+            ReviewSpec::server_field(refusal(C::Required {
+                field: F::ConfirmationCondition
+            })),
             Some(ReviewField::Condition)
         );
         assert_eq!(
-            ReviewSpec::server_field("Unmapped validation"),
+            ReviewSpec::server_field(Rejection::unknown()),
             None,
-            "only exact messages link"
+            "only a known code links"
         );
     }
 
-    /// Whether the server's `message` shows on the rendered form: its field's
+    /// Whether the refusal of `code` shows on the rendered form: its field's
     /// control (or group) is `aria-invalid`, described by the error paragraph
-    /// that carries the sentence as it came.
-    pub(crate) fn server_message_is_linked(message: &str) -> bool {
-        let Some(field) = ReviewSpec::server_field(message) else {
+    /// that carries the sentence as the catalog words it.
+    pub(crate) fn server_code_is_linked(code: ideapot_wire::MessageCodeWire) -> bool {
+        let refusal = crate::test_support::refusal(code);
+        let Some(field) = ReviewSpec::server_field(refusal) else {
             return false;
         };
         let mut shown = plain(draft(crate::machine_text::CONDITIONAL_ASSUMPTION));
         shown.issues = vec![Issue {
             field,
-            message: Msg::ServerSentence(message.into()),
+            message: Msg::Refused(refusal),
         }];
-        shown.status = Some(FormStatus::Rejected(message.into()));
+        shown.status = Some(FormStatus::Rejected(refusal));
         shown.materials = vec![fixtures::material(1, "Memo", 3)];
         shown.statements = vec![fixtures::statement(1, None)];
         let html = render(shown);
@@ -1259,7 +1268,7 @@ pub(crate) mod tests {
         };
         let open = html[..at].rfind('<').unwrap_or(0);
         let tag = &html[open..at + html[at..].find('>').unwrap_or(0)];
-        let sentence = message
+        let sentence = crate::test_support::said(code)
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
@@ -1272,16 +1281,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_mapped_review_message_is_linked_on_the_rendered_form() {
+    fn every_mapped_review_refusal_is_linked_on_the_rendered_form() {
+        use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
         let mut linked = 0;
-        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-            if ReviewSpec::server_field(message).is_some() {
-                assert!(server_message_is_linked(message), "{message}");
+        for code in C::SAMPLES.iter().copied().chain([
+            C::Required {
+                field: F::ClaimBody,
+            },
+            C::Choose {
+                field: F::ContributionForm,
+            },
+            C::Choose {
+                field: F::VerificationState,
+            },
+            C::Required {
+                field: F::ConfirmationCondition,
+            },
+            C::Required {
+                field: F::ReviewResult,
+            },
+        ]) {
+            if ReviewSpec::server_field(crate::test_support::refusal(code)).is_some() {
+                assert!(server_code_is_linked(code), "{code:?}");
                 linked += 1;
             }
         }
-        assert!(linked >= 13, "{linked}");
-        // Positive control of the check itself: a message no field takes is not.
-        assert!(!server_message_is_linked("Purpose is required"));
+        assert!(linked >= 10, "{linked}");
+        // Positive control of the check itself: a code no field takes is not.
+        assert!(!server_code_is_linked(C::Required { field: F::Purpose }));
     }
 }

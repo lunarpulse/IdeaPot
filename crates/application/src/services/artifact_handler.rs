@@ -515,7 +515,7 @@ pub async fn handle_link_artifact(
     }
     if request.invariant_ids.is_empty() {
         return Err(WorkbenchError::Invalid(
-            "Choose at least one invariant".into(),
+            ideapot_wire::MessageCodeWire::InvalidRequest,
         ));
     }
     for id in &request.invariant_ids {
@@ -548,7 +548,7 @@ pub async fn handle_link_artifact(
             linked_by: owner,
         },
     )
-    .map_err(|error| WorkbenchError::Invalid(error.to_string()))?;
+    .map_err(|_| WorkbenchError::Invalid(ideapot_wire::MessageCodeWire::InvalidRequest))?;
     let mut event_ids = Vec::with_capacity(events.len());
     let events = events
         .into_iter()
@@ -682,7 +682,9 @@ pub(crate) fn artifact_invariant_impacts(
                 cause: cause.clone(),
             },
         )
-        .map_err(|error| super::workbench::WorkbenchError::Invalid(error.to_string()))?;
+        .map_err(|_| {
+            super::workbench::WorkbenchError::Invalid(ideapot_wire::MessageCodeWire::InvalidRequest)
+        })?;
         reactions.extend(events.into_iter().map(|event| (*stream_id, event)));
     }
     Ok(reactions)

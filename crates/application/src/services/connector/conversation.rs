@@ -46,17 +46,12 @@ use crate::{
 use async_trait::async_trait;
 use ideapot_domain::connector::connector_scope_stream_id;
 use ideapot_wire::connector::{
-    conversation_refetch_failed, conversation_window_too_long, ConversationPreviewRequestWire,
-    ConversationPreviewWire, ConversationRegisterWire, ConversationSourceWire,
-    ConversationSourcesWire, ConversationUnitWire, ImportOnlineMaterialAgainWire,
-    OnlineExpectationWire, OnlineMaterialReceiptWire, CONVERSATION_CHANGED,
-    CONVERSATION_CHOOSE_CHANNEL, CONVERSATION_CHOOSE_SOURCE, CONVERSATION_DIRECT_REFUSED,
-    CONVERSATION_LINK_INVALID, CONVERSATION_LINK_IS_REPLY, CONVERSATION_LINK_OTHER_CHANNEL,
-    CONVERSATION_NOT_ALLOWED, CONVERSATION_NOT_HUMAN, CONVERSATION_NOW_FETCHABLE,
-    CONVERSATION_PREVIEW_FIRST, CONVERSATION_WINDOW_FORMAT, CONVERSATION_WINDOW_FUTURE,
-    CONVERSATION_WINDOW_ORDER, ONLINE_IMPORT_AGAIN_REASON, ONLINE_TITLE_CONTROL,
-    ONLINE_TITLE_EMPTY, ONLINE_TITLE_MAX_CHARS, ONLINE_TITLE_TOO_LONG,
+    ConversationPreviewRequestWire, ConversationPreviewWire, ConversationRegisterWire,
+    ConversationSourceWire, ConversationSourcesWire, ConversationUnitWire,
+    ImportOnlineMaterialAgainWire, OnlineExpectationWire, OnlineMaterialReceiptWire,
+    ONLINE_IMPORT_AGAIN_REASON, ONLINE_TITLE_MAX_CHARS,
 };
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 use std::collections::BTreeSet;
 
 const SOURCES: &str = "ConversationSources";
@@ -71,14 +66,14 @@ const DAY_MICROS: i64 = 86_400_000_000;
 /// The longest speaker or channel name shown, in characters.
 const MAX_NAME_CHARS: usize = 80;
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// The one refusal of a connection or channel outside what the operator and
 /// the topic allow, whether or not the channel exists.
 fn not_allowed() -> WorkbenchError {
-    invalid(CONVERSATION_NOT_ALLOWED)
+    invalid(MessageCodeWire::ConversationNotAllowed)
 }
 
 // ---- time ------------------------------------------------------------------
@@ -206,7 +201,7 @@ pub(super) struct ThreadLink {
 /// be the chosen one, and a link that names another thread (`thread_ts`) is a
 /// link to a reply.
 pub(super) fn parse_thread_link(raw: &str, channel: &str) -> Result<ThreadLink, WorkbenchError> {
-    let bad = || invalid(CONVERSATION_LINK_INVALID);
+    let bad = || invalid(MessageCodeWire::ConversationLinkInvalid);
     if ideapot_wire::client_text_has_controls(raw, false) {
         return Err(bad());
     }
@@ -227,7 +222,7 @@ pub(super) fn parse_thread_link(raw: &str, channel: &str) -> Result<ThreadLink, 
         return Err(bad());
     }
     if link_channel != channel {
-        return Err(invalid(CONVERSATION_LINK_OTHER_CHANNEL));
+        return Err(invalid(MessageCodeWire::ConversationLinkOtherChannel));
     }
     let root = format!("{}.{}", &digits[..10], &digits[10..]);
     let query = tail
@@ -238,7 +233,7 @@ pub(super) fn parse_thread_link(raw: &str, channel: &str) -> Result<ThreadLink, 
         .filter_map(|pair| pair.strip_prefix("thread_ts="))
         .any(|thread| thread != root);
     if names_another_thread {
-        return Err(invalid(CONVERSATION_LINK_IS_REPLY));
+        return Err(invalid(MessageCodeWire::ConversationLinkIsReply));
     }
     Ok(ThreadLink {
         origin: Some(origin),
@@ -261,19 +256,21 @@ pub(super) fn parse_window(
         parse_minute(text.trim())
     };
     let (Some(from_micros), Some(to_micros)) = (minute(from), minute(to)) else {
-        return Err(invalid(CONVERSATION_WINDOW_FORMAT));
+        return Err(invalid(MessageCodeWire::ConversationWindowFormat));
     };
     if to_micros <= from_micros {
-        return Err(invalid(CONVERSATION_WINDOW_ORDER));
+        return Err(invalid(MessageCodeWire::ConversationWindowOrder));
     }
     if to_micros > now_micros {
-        return Err(invalid(CONVERSATION_WINDOW_FUTURE));
+        return Err(invalid(MessageCodeWire::ConversationWindowFuture));
     }
     let longest = i64::from(budget.max_window_days).saturating_mul(DAY_MICROS);
     if to_micros - from_micros > longest {
-        return Err(WorkbenchError::Invalid(conversation_window_too_long(
-            budget.max_window_days,
-        )));
+        return Err(WorkbenchError::Invalid(
+            MessageCodeWire::ConversationWindowTooLong {
+                days: u64::from(budget.max_window_days),
+            },
+        ));
     }
     Ok((from_micros, to_micros))
 }
@@ -295,10 +292,14 @@ fn requested(
     unit: &ConversationUnitWire,
 ) -> Result<Requested, WorkbenchError> {
     if connection.is_empty() {
-        return Err(invalid(CONVERSATION_CHOOSE_SOURCE));
+        return Err(invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::ConversationSource,
+        }));
     }
     if channel.is_empty() {
-        return Err(invalid(CONVERSATION_CHOOSE_CHANNEL));
+        return Err(invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::ConversationChannel,
+        }));
     }
     Ok(match unit {
         ConversationUnitWire::Thread { link } => {
@@ -360,7 +361,7 @@ fn resolve<'a>(
 fn in_workspace(requested: &Requested, target: &Target<'_>) -> Result<(), WorkbenchError> {
     match &requested.link_origin {
         Some(origin) if origin != target.connection.workspace_url.as_str() => {
-            Err(invalid(CONVERSATION_LINK_INVALID))
+            Err(invalid(MessageCodeWire::ConversationLinkInvalid))
         }
         _ => Ok(()),
     }
@@ -749,7 +750,7 @@ pub async fn conversation_sources(
     topic_id: Uuid,
 ) -> Result<ConversationSourcesWire, WorkbenchError> {
     observe::command(SERVICE, SOURCES, topic_id, async {
-        let principal_id = person(principal, CONVERSATION_NOT_HUMAN)?;
+        let principal_id = person(principal)?;
         authorize(ports, principal_id, topic_id).await?;
         let loaded = scopes(ports, topic_id).await?;
         // A member removed while the bodies were read gets nothing.
@@ -788,7 +789,7 @@ pub async fn preview_conversation(
 ) -> Result<ConversationPreviewWire, WorkbenchError> {
     let topic_id = request.topic_id;
     observe::command(SERVICE, PREVIEW, topic_id, async {
-        let principal_id = person(principal, CONVERSATION_NOT_HUMAN)?;
+        let principal_id = person(principal)?;
         let asked = requested(ports, &request.connection, &request.channel, &request.unit)?;
         authorize(ports, principal_id, topic_id).await?;
         let loaded = scopes(ports, topic_id).await?;
@@ -835,7 +836,7 @@ pub async fn preview_conversation(
                 collected_at_micros,
                 reason: issue.describe().into(),
             },
-            Attempt::Reply => return Err(invalid(CONVERSATION_LINK_IS_REPLY)),
+            Attempt::Reply => return Err(invalid(MessageCodeWire::ConversationLinkIsReply)),
         };
         Ok((preview, false))
     })
@@ -864,20 +865,17 @@ async fn register_inner(
     principal: &Principal,
     request: ConversationRegisterWire,
 ) -> Result<(OnlineMaterialReceiptWire, bool), WorkbenchError> {
-    let principal_id = person(principal, CONVERSATION_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let asked = requested(ports, &request.connection, &request.channel, &request.unit)?;
     let title = raw_line(
         &request.title,
         ONLINE_TITLE_MAX_CHARS,
-        [
-            ONLINE_TITLE_EMPTY,
-            ONLINE_TITLE_CONTROL,
-            ONLINE_TITLE_TOO_LONG,
-        ],
+        RefusalFieldWire::MaterialTitle,
     )?;
     let expectation = match &request.expectation {
         OnlineExpectationWire::Fetched { sha256 } => Expectation::Fetched(
-            ContentDigest::parse(sha256).map_err(|_| invalid(CONVERSATION_PREVIEW_FIRST))?,
+            ContentDigest::parse(sha256)
+                .map_err(|_| invalid(MessageCodeWire::ConversationPreviewFirst))?,
         ),
         OnlineExpectationWire::Unconfirmed => Expectation::Unconfirmed,
     };
@@ -909,25 +907,27 @@ async fn register_inner(
     let mut writes = Vec::with_capacity(7);
     let title = content(&mut writes, ports.ids, title.to_owned());
     let (body, source_revision, fetched, issue) = match (expectation, attempted) {
-        (_, Attempt::Reply) => return Err(invalid(CONVERSATION_LINK_IS_REPLY)),
+        (_, Attempt::Reply) => return Err(invalid(MessageCodeWire::ConversationLinkIsReply)),
         (Expectation::Fetched(previewed), Attempt::Fetched(found)) => {
             if found.sha256 != previewed {
-                return Err(invalid(CONVERSATION_CHANGED));
+                return Err(invalid(MessageCodeWire::ConversationChanged));
             }
             let revision = content(&mut writes, ports.ids, format!("sha256:{}", found.sha256));
             let body = content(&mut writes, ports.ids, found.rendered.body.clone());
             (body, Some(revision), Some(found), None)
         }
         (Expectation::Fetched(_), Attempt::Failed(issue)) => {
-            return Err(WorkbenchError::Invalid(conversation_refetch_failed(
-                issue.describe(),
-            )));
+            return Err(WorkbenchError::Invalid(
+                MessageCodeWire::ConversationRefetchFailed {
+                    issue: super::issue_wire(issue),
+                },
+            ));
         }
         (Expectation::Unconfirmed, Attempt::Fetched(_)) => {
-            return Err(invalid(CONVERSATION_NOW_FETCHABLE));
+            return Err(invalid(MessageCodeWire::ConversationNowFetchable));
         }
         (Expectation::Unconfirmed, Attempt::Failed(ConnectorIssue::DirectConversation)) => {
-            return Err(invalid(CONVERSATION_DIRECT_REFUSED));
+            return Err(invalid(MessageCodeWire::ConversationDirectRefused));
         }
         (Expectation::Unconfirmed, Attempt::Failed(issue)) => (
             content(&mut writes, ports.ids, String::new()),
@@ -1217,12 +1217,12 @@ mod tests {
         let ok = parse_window("2026-11-10 09:00", " 2026-11-10 11:00 ", now, &budget());
         assert!(ok.is_ok());
         let text = |result: Result<(i64, i64), WorkbenchError>| match result {
-            Err(WorkbenchError::Invalid(sentence)) => sentence,
+            Err(WorkbenchError::Invalid(code)) => code,
             other => panic!("{other:?}"),
         };
         assert_eq!(
             text(parse_window("soon", "2026-11-10 11:00", now, &budget())),
-            CONVERSATION_WINDOW_FORMAT
+            MessageCodeWire::ConversationWindowFormat
         );
         assert_eq!(
             text(parse_window(
@@ -1231,7 +1231,7 @@ mod tests {
                 now,
                 &budget()
             )),
-            CONVERSATION_WINDOW_FORMAT
+            MessageCodeWire::ConversationWindowFormat
         );
         assert_eq!(
             text(parse_window(
@@ -1240,7 +1240,7 @@ mod tests {
                 now,
                 &budget()
             )),
-            CONVERSATION_WINDOW_ORDER
+            MessageCodeWire::ConversationWindowOrder
         );
         assert_eq!(
             text(parse_window(
@@ -1249,7 +1249,7 @@ mod tests {
                 now,
                 &budget()
             )),
-            CONVERSATION_WINDOW_FUTURE
+            MessageCodeWire::ConversationWindowFuture
         );
         assert!(parse_window("2026-11-10 11:00", "2026-11-10 12:00", now, &budget()).is_ok());
         assert_eq!(
@@ -1259,7 +1259,7 @@ mod tests {
                 now,
                 &budget()
             )),
-            conversation_window_too_long(7)
+            MessageCodeWire::ConversationWindowTooLong { days: 7 }
         );
         assert!(parse_window("2026-11-03 12:00", "2026-11-10 12:00", now, &budget()).is_ok());
     }
@@ -1287,18 +1287,18 @@ mod tests {
             Some("https://fake-workspace.slack.test")
         );
         let sentence = |raw: &str| match parse_thread_link(raw, channel) {
-            Err(WorkbenchError::Invalid(sentence)) => sentence,
+            Err(WorkbenchError::Invalid(code)) => code,
             other => panic!("{other:?}"),
         };
         assert_eq!(
             sentence(&link.replace(channel, "C0ZZZZZZZZ")),
-            CONVERSATION_LINK_OTHER_CHANNEL
+            MessageCodeWire::ConversationLinkOtherChannel
         );
         assert_eq!(
             sentence(&format!(
                 "https://fake-workspace.slack.test/archives/{channel}/p1762766040000200?thread_ts={root}&cid={channel}"
             )),
-            CONVERSATION_LINK_IS_REPLY
+            MessageCodeWire::ConversationLinkIsReply
         );
         for bad in [
             "",
@@ -1308,7 +1308,11 @@ mod tests {
             "\u{7}1762765920.000100",
             "https://x.test/archives/C0ABCDEFGH",
         ] {
-            assert_eq!(sentence(bad), CONVERSATION_LINK_INVALID, "{bad:?}");
+            assert_eq!(
+                sentence(bad),
+                MessageCodeWire::ConversationLinkInvalid,
+                "{bad:?}"
+            );
         }
     }
 }

@@ -34,8 +34,9 @@ use crate::form::{
 use crate::i18n::{use_text, Msg};
 use crate::materials::OriginalKind;
 use crate::permission_panel::{PanelRow, PermissionPanel};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
-use crate::workbench::{date_micros, limit_error_field, server_field_name, ACCEPT_MARKDOWN};
+use crate::workbench::{date_micros, server_field_name, ACCEPT_MARKDOWN};
 
 // ── The file a member picked ─────────────────────────────────────────────
 
@@ -395,7 +396,9 @@ impl RegisterField {
         match name {
             crate::machine_text::MATERIAL_INPUT => Some(Self::Input),
             crate::machine_text::MATERIAL_TITLE => Some(Self::Title),
-            crate::machine_text::MATERIAL_FILE => Some(Self::File),
+            crate::machine_text::MATERIAL_FILE | crate::machine_text::MARKDOWN_FILE => {
+                Some(Self::File)
+            }
             crate::machine_text::INTERPRETATION => Some(Self::Interpretation),
             crate::machine_text::POSITION => Some(Self::Position),
             crate::machine_text::OFFLINE_KIND => Some(Self::OfflineKind),
@@ -714,22 +717,26 @@ impl FormSpec for RegisterSpec {
 
     /// Any field the registration may draw: the one a server sentence names
     /// when the branch is not known.
-    fn server_field(message: &str) -> Option<RegisterField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<RegisterField> {
+        // A new version's Markdown file control only; no registration draws it.
+        if refusal.is(ideapot_wire::MessageCodeWire::ChooseMarkdownFile) {
+            return None;
+        }
+        server_field_name(refusal, |name| {
             RegisterField::from_server_name(name).is_some()
-        })
-        .or_else(|| {
-            limit_error_field(message, |name| {
-                RegisterField::from_server_name(name).is_some()
-            })
         })
         .and_then(RegisterField::from_server_name)
     }
 
     /// The field among those the draft draws.
-    fn server_field_in(draft: &RegisterDraft, message: &str) -> Option<RegisterField> {
-        server_field_name(message, |name| Self::renders(draft, name))
-            .or_else(|| limit_error_field(message, |name| Self::renders(draft, name)))
+    fn server_field_in(draft: &RegisterDraft, refusal: Rejection) -> Option<RegisterField> {
+        // The Markdown file's own refusal (a new version's file control) and
+        // the empty Markdown file share the field name; a registration draws
+        // the second one only.
+        if refusal.is(ideapot_wire::MessageCodeWire::ChooseMarkdownFile) {
+            return None;
+        }
+        server_field_name(refusal, |name| Self::renders(draft, name))
             .and_then(RegisterField::from_server_name)
     }
 
@@ -750,8 +757,8 @@ impl FormSpec for RegisterSpec {
 
     /// The stored original is gone or altered: only its reference is dropped,
     /// so the next submit uploads the chosen file again.
-    fn after_refusal(draft: &mut RegisterDraft, message: &str) {
-        if message.ends_with(crate::machine_text::UPLOAD_AGAIN) {
+    fn after_refusal(draft: &mut RegisterDraft, refusal: Rejection) {
+        if original_must_be_uploaded_again(refusal) {
             draft.file.attachment = None;
         }
     }
@@ -771,6 +778,16 @@ impl FormSpec for RegisterSpec {
             ..RegisterDraft::default()
         }
     }
+}
+
+/// Whether the refusal says the stored original is gone or altered: the
+/// chosen file has to be uploaded again.
+fn original_must_be_uploaded_again(refusal: Rejection) -> bool {
+    use ideapot_wire::MessageCodeWire as C;
+    matches!(
+        refusal.code(),
+        Some(C::OriginalMissing | C::OriginalDigestMismatch | C::OriginalExpired)
+    )
 }
 
 // ── Register a new version ────────────────────────────────────────────────
@@ -1058,7 +1075,7 @@ impl FormSpec for VersionSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<VersionField> {
+    fn server_field(refusal: Rejection) -> Option<VersionField> {
         let named = |name: &str| match name {
             crate::machine_text::MATERIAL_FILE | crate::machine_text::MARKDOWN_FILE => {
                 Some(VersionField::File)
@@ -1068,14 +1085,11 @@ impl FormSpec for VersionSpec {
             crate::machine_text::VERSION_REASON => Some(VersionField::Reason),
             _ => None,
         };
-        server_field_name(message, |name| named(name).is_some())
-            .or_else(|| limit_error_field(message, |name| named(name).is_some()))
-            .and_then(named)
+        server_field_name(refusal, |name| named(name).is_some()).and_then(named)
     }
 
-    fn server_field_in(draft: &VersionDraft, message: &str) -> Option<VersionField> {
-        server_field_name(message, |name| Self::renders(draft, name).is_some())
-            .or_else(|| limit_error_field(message, |name| Self::renders(draft, name).is_some()))
+    fn server_field_in(draft: &VersionDraft, refusal: Rejection) -> Option<VersionField> {
+        server_field_name(refusal, |name| Self::renders(draft, name).is_some())
             .and_then(|name| Self::renders(draft, name))
     }
 
@@ -1095,8 +1109,8 @@ impl FormSpec for VersionSpec {
         draft.file.attachment = Some(attachment);
     }
 
-    fn after_refusal(draft: &mut VersionDraft, message: &str) {
-        if message.ends_with(crate::machine_text::UPLOAD_AGAIN) {
+    fn after_refusal(draft: &mut VersionDraft, refusal: Rejection) {
+        if original_must_be_uploaded_again(refusal) {
             draft.file.attachment = None;
         }
     }
@@ -1141,8 +1155,8 @@ fn source_change_validate(draft: &SourceChangeDraft) -> Issues<SourceChangeField
     })
 }
 
-fn source_change_server_field(message: &str) -> Option<SourceChangeField> {
-    server_field_name(message, |name| name == crate::machine_text::REASON)
+fn source_change_server_field(refusal: Rejection) -> Option<SourceChangeField> {
+    server_field_name(refusal, |name| name == crate::machine_text::REASON)
         .map(|_| SourceChangeField::Reason)
 }
 
@@ -1192,8 +1206,8 @@ impl FormSpec for WithdrawSpec {
         format!("{base}-reason")
     }
 
-    fn server_field(message: &str) -> Option<SourceChangeField> {
-        source_change_server_field(message)
+    fn server_field(refusal: Rejection) -> Option<SourceChangeField> {
+        source_change_server_field(refusal)
     }
 }
 
@@ -1243,8 +1257,8 @@ impl FormSpec for ReportSpec {
         format!("{base}-reason")
     }
 
-    fn server_field(message: &str) -> Option<SourceChangeField> {
-        source_change_server_field(message)
+    fn server_field(refusal: Rejection) -> Option<SourceChangeField> {
+        source_change_server_field(refusal)
     }
 }
 
@@ -1298,7 +1312,7 @@ impl FormSpec for DeleteSpec {
         format!("{base}-confirm")
     }
 
-    fn server_field(_: &str) -> Option<SourceChangeField> {
+    fn server_field(_: Rejection) -> Option<SourceChangeField> {
         None
     }
 }
@@ -1546,7 +1560,7 @@ pub(crate) fn audience_label(token: &str) -> Msg {
     match token {
         crate::machine_text::AUDIENCE_TOPIC_MEMBERS => Msg::AudienceTopicMembers,
         crate::machine_text::AUDIENCE_ONLY_ME => Msg::AudienceOnlyMe,
-        other => Msg::ServerSentence(other.to_owned()),
+        other => Msg::Verbatim(other.to_owned()),
     }
 }
 
@@ -1554,7 +1568,7 @@ pub(crate) fn source_label(token: &str) -> Msg {
     match token {
         crate::machine_text::SOURCE_TOPIC_DEFAULT => Msg::SourceTopicDefault,
         crate::machine_text::SOURCE_WORKSPACE_DEFAULT => Msg::SourceWorkspaceDefault,
-        other => Msg::ServerSentence(other.to_owned()),
+        other => Msg::Verbatim(other.to_owned()),
     }
 }
 
@@ -2385,8 +2399,9 @@ pub(crate) fn DeleteRequestForm(
 pub(crate) mod tests {
     use super::*;
     use crate::form::{FormModel, Submission};
+    use crate::test_support::refusal;
 
-    use ideapot_wire::UiLocale;
+    use ideapot_wire::{MessageCodeWire, OriginalKindWire, RefusalFieldWire, UiLocale};
 
     const TOPIC: Uuid = Uuid::from_u128(9);
 
@@ -2792,27 +2807,27 @@ pub(crate) mod tests {
         );
         assert_eq!(
             said(&issues, RegisterField::OfflineKind),
-            crate::machine_text::KIND_REQUIRED
+            "Choose the kind of offline record"
         );
         assert_eq!(
             said(&issues, RegisterField::Context),
-            crate::machine_text::CONTEXT_REQUIRED
+            "Enter who took part and in which role"
         );
         for (kind, field, message) in [
             (
                 OfflineKind::Record,
                 RegisterField::Quote,
-                crate::machine_text::QUOTE_REQUIRED,
+                "Enter the direct quote of the record",
             ),
             (
                 OfflineKind::Explanation,
                 RegisterField::RecorderInterpretation,
-                crate::machine_text::RECORDER_INTERPRETATION_REQUIRED,
+                "Enter the recorder's interpretation",
             ),
             (
                 OfflineKind::Missing,
                 RegisterField::MissingReason,
-                crate::machine_text::MISSING_REASON_REQUIRED,
+                "Enter why no record exists",
             ),
         ] {
             let issues = offline(Some(kind));
@@ -2986,7 +3001,7 @@ pub(crate) mod tests {
         // A server sentence keeps its place until its own field is edited.
         model.issues = Issues::new(vec![Issue {
             field: RegisterField::OfflineKind,
-            message: Msg::ServerSentence("Only a missing record takes a reason".into()),
+            message: Msg::Refused(refusal(MessageCodeWire::OnlyMissingTakesReason)),
         }]);
         model.edit(RegisterEdit::OfflineKind(Some(OfflineKind::Record)));
         assert!(model
@@ -3206,32 +3221,49 @@ pub(crate) mod tests {
             (Uuid::from_u128(5), 2, "A newer scan")
         );
         assert_eq!(attachment, Some(crate::form::tests::sample_attachment()));
-        // The server's file sentences name the control the material takes.
+        // The server's file refusals name the control the material takes.
         let markdown = VersionSpec::initial(&version_ctx(None, 1));
         let pdf_draft = VersionSpec::initial(&version_ctx(Some(OriginalKind::Pdf), 1));
+        let in_version =
+            |draft: &VersionDraft, code| VersionSpec::server_field_in(draft, refusal(code));
         assert_eq!(
-            VersionSpec::server_field_in(&markdown, "The Markdown file must not be empty"),
+            in_version(&markdown, MessageCodeWire::MarkdownEmpty),
             Some(VersionField::File)
         );
         assert_eq!(
-            VersionSpec::server_field_in(&pdf_draft, "The PDF exceeds the input size limit"),
+            in_version(
+                &pdf_draft,
+                MessageCodeWire::OriginalTooLarge {
+                    kind: OriginalKindWire::Pdf
+                }
+            ),
             Some(VersionField::File)
         );
         assert_eq!(
-            VersionSpec::server_field_in(&markdown, "The PDF exceeds the input size limit"),
+            in_version(
+                &markdown,
+                MessageCodeWire::OriginalTooLarge {
+                    kind: OriginalKindWire::Pdf
+                }
+            ),
             None
         );
         assert_eq!(
-            VersionSpec::server_field_in(&pdf_draft, "Reason for new version is required"),
+            in_version(
+                &pdf_draft,
+                MessageCodeWire::Required {
+                    field: RefusalFieldWire::VersionReason
+                }
+            ),
             Some(VersionField::Reason)
         );
-        // Interpretation sentences link only where an image form draws them.
+        // Interpretation refusals link only where an image form draws them.
         assert_eq!(
-            VersionSpec::server_field_in(&pdf_draft, crate::machine_text::INTERPRETATION_REQUIRED),
+            in_version(&pdf_draft, MessageCodeWire::InterpretationRequired),
             None
         );
         assert_eq!(
-            VersionSpec::server_field_in(&image, crate::machine_text::INTERPRETATION_REQUIRED),
+            in_version(&image, MessageCodeWire::InterpretationRequired),
             Some(VersionField::Interpretation)
         );
     }
@@ -3286,12 +3318,19 @@ pub(crate) mod tests {
                 other => panic!("{name}: {other:?}"),
             }
         }
-        // The server's sentence is tied to the one field.
+        // The server's refusal is tied to the one field.
         assert_eq!(
-            WithdrawSpec::server_field("A reason is required"),
+            WithdrawSpec::server_field(refusal(MessageCodeWire::Required {
+                field: RefusalFieldWire::Reason
+            })),
             Some(SourceChangeField::Reason)
         );
-        assert_eq!(WithdrawSpec::server_field("A reason is required."), None);
+        assert_eq!(
+            WithdrawSpec::server_field(refusal(MessageCodeWire::Required {
+                field: RefusalFieldWire::VersionReason
+            })),
+            None
+        );
         // The form starts from the material it is about.
         let id = Uuid::from_u128(5);
         assert_eq!(WithdrawSpec::initial(&id).material_id, id);
@@ -3566,10 +3605,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn issue<F>(field: F, text: &str) -> Issue<F> {
+    /// A refusal of `code` on `field`, as the form holds it.
+    fn issue<F>(field: F, code: MessageCodeWire) -> Issue<F> {
         Issue {
             field,
-            message: Msg::ServerSentence(text.into()),
+            message: Msg::Refused(refusal(code)),
         }
     }
 
@@ -3627,177 +3667,210 @@ pub(crate) mod tests {
         .collect()
     }
 
-    /// Whether the server's `message` shows on the control of its field of
-    /// every rendered material form that maps it (each branch of the
-    /// registration, each kind of new version, the withdrawal and the
-    /// report), and on at least one.
-    pub(crate) fn server_message_is_linked(message: &str) -> bool {
+    /// Whether any material form maps the refusal of `code` to a field.
+    fn a_material_form_maps(code: MessageCodeWire) -> bool {
+        let refused = refusal(code);
+        register_branches()
+            .iter()
+            .any(|draft| RegisterSpec::server_field_in(draft, refused).is_some())
+            || version_branches()
+                .iter()
+                .any(|draft| VersionSpec::server_field_in(draft, refused).is_some())
+            || WithdrawSpec::server_field(refused).is_some()
+    }
+
+    /// Whether the refusal of `code` shows, as the catalog words it, on the
+    /// control of its field of every rendered material form that maps it (each
+    /// branch of the registration, each kind of new version, the withdrawal and
+    /// the report), and on at least one.
+    pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+        let refused = refusal(code);
+        let sentence = crate::test_support::said(code);
         let mut results = Vec::new();
-        let status = Some(FormStatus::Rejected(message.into()));
+        let status = Some(FormStatus::Rejected(refused));
         for draft in register_branches() {
-            if let Some(field) = RegisterSpec::server_field_in(&draft, message) {
-                let html = render_register(draft, vec![issue(field, message)], status.clone());
+            if let Some(field) = RegisterSpec::server_field_in(&draft, refused) {
+                let html = render_register(draft, vec![issue(field, code)], status.clone());
                 results.push(linked(
                     &html,
                     &RegisterSpec::field_id(field, "register-material"),
-                    message,
+                    &sentence,
                 ));
             }
         }
         for draft in version_branches() {
-            if let Some(field) = VersionSpec::server_field_in(&draft, message) {
+            if let Some(field) = VersionSpec::server_field_in(&draft, refused) {
                 let html = render_version_in(
                     draft.original,
-                    vec![issue(field, message)],
+                    vec![issue(field, code)],
                     status.clone(),
                     UiLocale::En,
                 );
                 results.push(linked(
                     &html,
                     &VersionSpec::field_id(field, "revise-material-5"),
-                    message,
+                    &sentence,
                 ));
             }
         }
         for (withdrawal, base) in [(true, "withdraw-material-5"), (false, "report-location-5")] {
-            if let Some(field) = WithdrawSpec::server_field(message) {
+            if let Some(field) = WithdrawSpec::server_field(refused) {
                 let html = render_source_change_in(
                     withdrawal,
-                    vec![issue(field, message)],
+                    vec![issue(field, code)],
                     status.clone(),
                     UiLocale::En,
                 );
-                results.push(linked(&html, &WithdrawSpec::field_id(field, base), message));
+                results.push(linked(
+                    &html,
+                    &WithdrawSpec::field_id(field, base),
+                    &sentence,
+                ));
             }
         }
         results.iter().any(|linked| *linked) && results.iter().all(|linked| *linked)
     }
 
     #[test]
-    fn every_material_server_message_is_linked_on_a_rendered_field() {
+    fn every_material_refusal_code_is_linked_on_a_rendered_field() {
         let mut mapped = 0;
-        for (message, field) in crate::machine_text::SERVER_FIELD_ERRORS {
-            let is_material = RegisterField::from_server_name(field).is_some()
-                || matches!(
-                    *field,
-                    crate::machine_text::MARKDOWN_FILE | crate::machine_text::VERSION_REASON
-                )
-                || (*field == crate::machine_text::REASON);
-            if !is_material {
-                continue;
-            }
-            // The one table is shared with the other authoring forms: a
-            // message of theirs that this form does not draw is not an error.
-            let maps = register_branches()
-                .iter()
-                .any(|draft| RegisterSpec::server_field_in(draft, message).is_some())
-                || version_branches()
-                    .iter()
-                    .any(|draft| VersionSpec::server_field_in(draft, message).is_some())
-                || WithdrawSpec::server_field(message).is_some();
-            if maps {
-                assert!(server_message_is_linked(message), "unlinked: {message}");
+        for code in MessageCodeWire::SAMPLES {
+            // The codes are shared with the other authoring forms: one that no
+            // material form draws is not an error here.
+            if a_material_form_maps(*code) {
+                assert!(server_code_is_linked(*code), "unlinked: {code:?}");
                 mapped += 1;
             }
         }
-        assert!(
-            mapped > 40,
-            "the table's material rows are checked: {mapped}"
-        );
-        // A limit sentence names the control of the branch that draws it,
-        // whatever limit the input budget sets.
+        assert!(mapped >= 15, "the material codes are checked: {mapped}");
+        // Every input rule on every field a material form draws names that
+        // field's control, whatever limit the input budget sets.
+        let mut by_field = 0;
+        for field in [
+            RefusalFieldWire::MaterialTitle,
+            RefusalFieldWire::Audience,
+            RefusalFieldWire::Interpretation,
+            RefusalFieldWire::Position,
+            RefusalFieldWire::OfflineKind,
+            RefusalFieldWire::ParticipationContext,
+            RefusalFieldWire::DirectQuote,
+            RefusalFieldWire::RecorderInterpretation,
+            RefusalFieldWire::MissingReason,
+            RefusalFieldWire::VersionReason,
+            RefusalFieldWire::Reason,
+        ] {
+            for code in [
+                MessageCodeWire::Required { field },
+                MessageCodeWire::Choose { field },
+                MessageCodeWire::ControlCharacters { field },
+                MessageCodeWire::OneLine { field },
+                MessageCodeWire::TooLong { field, limit: 77 },
+                MessageCodeWire::MarkerLine { field },
+                MessageCodeWire::DateFormat { field },
+            ] {
+                assert!(a_material_form_maps(code), "no form maps {code:?}");
+                assert!(server_code_is_linked(code), "unlinked: {code:?}");
+                by_field += 1;
+            }
+        }
+        assert_eq!(by_field, 77);
+        // A limit names the control of the branch that draws it.
         let image = picked_model(png()).draft;
         let record = RegisterDraft {
             input: InputKind::Offline,
             offline_kind: Some(OfflineKind::Record),
             ..RegisterDraft::default()
         };
-        for (draft, message, field) in [
+        for (draft, field_of_code, limit, field) in [
             (
                 &image,
-                "The interpretation exceeds 4000 characters",
+                RefusalFieldWire::Interpretation,
+                4000,
                 RegisterField::Interpretation,
             ),
             (
                 &image,
-                "The position exceeds 200 characters",
+                RefusalFieldWire::Position,
+                200,
                 RegisterField::Position,
             ),
             (
                 &record,
-                "The interpretation exceeds 4000 characters",
+                RefusalFieldWire::RecorderInterpretation,
+                4000,
                 RegisterField::RecorderInterpretation,
             ),
             (
                 &record,
-                "The quote exceeds 20000 characters",
+                RefusalFieldWire::DirectQuote,
+                20000,
                 RegisterField::Quote,
             ),
             (
                 &record,
-                "The participation context exceeds 1000 characters",
+                RefusalFieldWire::ParticipationContext,
+                1000,
                 RegisterField::Context,
             ),
         ] {
+            let code = MessageCodeWire::TooLong {
+                field: field_of_code,
+                limit,
+            };
             assert_eq!(
-                RegisterSpec::server_field_in(draft, message),
+                RegisterSpec::server_field_in(draft, refusal(code)),
                 Some(field),
-                "{message}"
+                "{code:?}"
             );
-            assert!(server_message_is_linked(message), "{message}");
+            assert!(server_code_is_linked(code), "{code:?}");
         }
-        // But never to a control the branch does not draw, nor for a sentence
-        // that only looks like a limit.
+        // But never to a control the branch does not draw.
         let pdf_draft = picked_model(pdf()).draft;
-        for message in [
-            "The interpretation exceeds characters",
-            "The interpretation exceeds many characters",
-            "The position exceeds 200 characters.",
-        ] {
-            assert_eq!(
-                RegisterSpec::server_field_in(&image, message),
-                None,
-                "{message}"
-            );
-        }
+        let too_long = |field, limit| refusal(MessageCodeWire::TooLong { field, limit });
         assert_eq!(
-            RegisterSpec::server_field_in(&pdf_draft, "The position exceeds 200 characters"),
+            RegisterSpec::server_field_in(&pdf_draft, too_long(RefusalFieldWire::Position, 200)),
             None
         );
         assert_eq!(
-            RegisterSpec::server_field_in(&record, "The quote exceeds 20000 characters"),
-            Some(RegisterField::Quote)
-        );
-        assert_eq!(
-            RegisterSpec::server_field_in(&image, "The quote exceeds 20000 characters"),
+            RegisterSpec::server_field_in(&image, too_long(RefusalFieldWire::DirectQuote, 20000)),
             None
         );
-        // Unmapped and transport sentences are tied to nothing.
-        for message in [
-            "not found",
-            "Topic workbench unavailable",
-            "Context changed since you loaded it; reload to compare",
-            "Unmapped validation",
-        ] {
-            assert!(!server_message_is_linked(message), "{message}");
-            assert_eq!(RegisterSpec::server_field(message), None, "{message}");
-        }
-        // An offline record takes no file; the refusal asks for another input.
         assert_eq!(
             RegisterSpec::server_field_in(
-                &record,
-                "An offline record takes no file; register the original separately"
+                &image,
+                too_long(RefusalFieldWire::RecorderInterpretation, 4000)
             ),
+            None
+        );
+        // Unmapped and transport refusals are tied to nothing, and neither is
+        // a code this build does not know.
+        for code in [
+            MessageCodeWire::NotFound,
+            MessageCodeWire::Unavailable,
+            MessageCodeWire::ContextChanged,
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::Purpose,
+            },
+        ] {
+            assert!(!server_code_is_linked(code), "{code:?}");
+            assert_eq!(RegisterSpec::server_field(refusal(code)), None, "{code:?}");
+        }
+        assert_eq!(RegisterSpec::server_field(Rejection::unknown()), None);
+        assert_eq!(VersionSpec::server_field(Rejection::unknown()), None);
+        assert_eq!(WithdrawSpec::server_field(Rejection::unknown()), None);
+        // An offline record takes no file; the refusal asks for another input.
+        assert_eq!(
+            RegisterSpec::server_field_in(&record, refusal(MessageCodeWire::OfflineTakesNoFile)),
             Some(RegisterField::Input)
         );
-        // The file sentences that name the file control.
+        // The refusal of an empty Markdown file names the file control.
         let markdown_draft = picked_model(markdown()).draft;
         assert_eq!(
-            RegisterSpec::server_field_in(&markdown_draft, "The Markdown file must not be empty"),
+            RegisterSpec::server_field_in(&markdown_draft, refusal(MessageCodeWire::MarkdownEmpty)),
             Some(RegisterField::File)
         );
         assert_eq!(
-            RegisterSpec::server_field_in(&record, "The Markdown file must not be empty"),
+            RegisterSpec::server_field_in(&record, refusal(MessageCodeWire::MarkdownEmpty)),
             None
         );
     }
@@ -4365,10 +4438,12 @@ pub(crate) mod tests {
         );
     }
 
-    /// The expected field of each server sentence on each form and branch,
+    /// The expected field of each refusal code on each form and branch,
     /// written out (not derived from the mapping under test).
     #[test]
-    fn server_sentences_map_to_their_expected_field_on_each_form_and_branch() {
+    fn refusal_codes_map_to_their_expected_field_on_each_form_and_branch() {
+        use MessageCodeWire as C;
+        use RefusalFieldWire as F;
         use RegisterField as R;
         let offline = |kind| RegisterDraft {
             input: InputKind::Offline,
@@ -4381,150 +4456,113 @@ pub(crate) mod tests {
         let explanation = offline(Some(OfflineKind::Explanation));
         let missing = offline(Some(OfflineKind::Missing));
         let nothing = offline(None);
-        let at =
-            |draft: &RegisterDraft, message: &str| RegisterSpec::server_field_in(draft, message);
+        let at = |draft: &RegisterDraft, code: MessageCodeWire| {
+            RegisterSpec::server_field_in(draft, refusal(code))
+        };
+        let required = |field| C::Required { field };
+        let choose = |field| C::Choose { field };
+        let too_long = |field, limit| C::TooLong { field, limit };
+        let marker = |field| C::MarkerLine { field };
+        let too_large = |kind| C::OriginalTooLarge { kind };
         // The registration.
         for draft in [&markdown_file, &image, &record, &nothing] {
-            assert_eq!(at(draft, "Material title is required"), Some(R::Title));
-            assert_eq!(
-                at(draft, "Choose who can access this material"),
-                Some(R::Audience)
-            );
+            assert_eq!(at(draft, required(F::MaterialTitle)), Some(R::Title));
+            assert_eq!(at(draft, choose(F::Audience)), Some(R::Audience));
         }
+        assert_eq!(at(&markdown_file, C::MarkdownEmpty), Some(R::File));
         assert_eq!(
-            at(&markdown_file, "The Markdown file must not be empty"),
+            at(&image, too_large(OriginalKindWire::Image)),
             Some(R::File)
         );
+        assert_eq!(at(&image, C::OriginalExpired), Some(R::File));
+        assert_eq!(at(&image, C::ImageOnlyInterpretation), Some(R::File));
+        assert_eq!(at(&record, too_large(OriginalKindWire::Image)), None);
+        assert_eq!(at(&record, C::OriginalExpired), None);
         assert_eq!(
-            at(&image, "The image exceeds the input size limit"),
-            Some(R::File)
-        );
-        assert_eq!(
-            at(
-                &image,
-                "The uploaded original expired; upload the file again"
-            ),
-            Some(R::File)
-        );
-        assert_eq!(
-            at(&image, "Only an image takes an interpretation and position"),
-            Some(R::File)
-        );
-        assert_eq!(at(&record, "The image exceeds the input size limit"), None);
-        assert_eq!(
-            at(
-                &record,
-                "The uploaded original expired; upload the file again"
-            ),
-            None
-        );
-        assert_eq!(
-            at(&image, crate::machine_text::INTERPRETATION_REQUIRED),
+            at(&image, C::InterpretationRequired),
             Some(R::Interpretation)
         );
         assert_eq!(
-            at(&image, "Enter the position on one line"),
+            at(&image, C::OneLine { field: F::Position }),
             Some(R::Position)
         );
+        assert_eq!(at(&markdown_file, C::InterpretationRequired), None);
+        assert_eq!(at(&markdown_file, C::OneLine { field: F::Position }), None);
+        assert_eq!(at(&image, too_long(F::Position, 200)), Some(R::Position));
         assert_eq!(
-            at(&markdown_file, crate::machine_text::INTERPRETATION_REQUIRED),
-            None
-        );
-        assert_eq!(at(&markdown_file, "Enter the position on one line"), None);
-        assert_eq!(
-            at(&image, "The position exceeds 200 characters"),
-            Some(R::Position)
-        );
-        assert_eq!(
-            at(&image, "The interpretation exceeds 4000 characters"),
+            at(&image, too_long(F::Interpretation, 4000)),
             Some(R::Interpretation)
         );
         assert_eq!(
-            at(&record, "The interpretation exceeds 4000 characters"),
+            at(&record, too_long(F::RecorderInterpretation, 4000)),
             Some(R::RecorderInterpretation)
         );
         assert_eq!(
-            at(&missing, "The interpretation exceeds 4000 characters"),
+            at(&missing, too_long(F::RecorderInterpretation, 4000)),
             None
         );
-        assert_eq!(
-            at(&markdown_file, "The interpretation exceeds 4000 characters"),
-            None
-        );
+        assert_eq!(at(&markdown_file, too_long(F::Interpretation, 4000)), None);
         for draft in [&nothing, &record, &explanation, &missing] {
+            assert_eq!(at(draft, choose(F::OfflineKind)), Some(R::OfflineKind));
             assert_eq!(
-                at(draft, crate::machine_text::KIND_REQUIRED),
-                Some(R::OfflineKind)
-            );
-            assert_eq!(
-                at(draft, crate::machine_text::CONTEXT_REQUIRED),
+                at(draft, required(F::ParticipationContext)),
                 Some(R::Context)
             );
             assert_eq!(
-                at(draft, "The participation context exceeds 1000 characters"),
+                at(draft, too_long(F::ParticipationContext, 1000)),
                 Some(R::Context)
             );
-            assert_eq!(
-                at(
-                    draft,
-                    "An offline record takes no file; register the original separately"
-                ),
-                Some(R::Input)
-            );
+            assert_eq!(at(draft, marker(F::ParticipationContext)), Some(R::Context));
+            assert_eq!(at(draft, C::OfflineTakesNoFile), Some(R::Input));
+            for code in [
+                C::OnlyMissingTakesReason,
+                C::ExplanationHasNoQuote,
+                C::MissingHasNoQuote,
+            ] {
+                assert_eq!(at(draft, code), Some(R::OfflineKind), "{code:?}");
+            }
         }
-        assert_eq!(at(&markdown_file, crate::machine_text::KIND_REQUIRED), None);
+        assert_eq!(at(&markdown_file, choose(F::OfflineKind)), None);
+        assert_eq!(at(&markdown_file, required(F::ParticipationContext)), None);
+        assert_eq!(at(&record, required(F::DirectQuote)), Some(R::Quote));
+        assert_eq!(at(&record, marker(F::DirectQuote)), Some(R::Quote));
+        assert_eq!(at(&explanation, required(F::DirectQuote)), None);
+        assert_eq!(at(&nothing, required(F::DirectQuote)), None);
         assert_eq!(
-            at(&markdown_file, crate::machine_text::CONTEXT_REQUIRED),
-            None
-        );
-        assert_eq!(
-            at(&record, crate::machine_text::QUOTE_REQUIRED),
-            Some(R::Quote)
-        );
-        assert_eq!(at(&explanation, crate::machine_text::QUOTE_REQUIRED), None);
-        assert_eq!(at(&nothing, crate::machine_text::QUOTE_REQUIRED), None);
-        assert_eq!(
-            at(
-                &explanation,
-                crate::machine_text::RECORDER_INTERPRETATION_REQUIRED
-            ),
+            at(&explanation, required(F::RecorderInterpretation)),
             Some(R::RecorderInterpretation)
         );
         assert_eq!(
-            at(
-                &record,
-                crate::machine_text::RECORDER_INTERPRETATION_REQUIRED
-            ),
+            at(&record, required(F::RecorderInterpretation)),
             Some(R::RecorderInterpretation)
         );
+        assert_eq!(at(&missing, required(F::RecorderInterpretation)), None);
         assert_eq!(
-            at(
-                &missing,
-                crate::machine_text::RECORDER_INTERPRETATION_REQUIRED
-            ),
-            None
-        );
-        assert_eq!(
-            at(&missing, crate::machine_text::MISSING_REASON_REQUIRED),
+            at(&missing, required(F::MissingReason)),
             Some(R::MissingReason)
         );
+        assert_eq!(at(&record, required(F::MissingReason)), None);
         assert_eq!(
-            at(&record, crate::machine_text::MISSING_REASON_REQUIRED),
-            None
-        );
-        assert_eq!(
-            at(&missing, "The reason exceeds 1000 characters"),
+            at(&missing, too_long(F::MissingReason, 1000)),
             Some(R::MissingReason)
         );
-        assert_eq!(at(&record, "The reason exceeds 1000 characters"), None);
-        // Negative controls: unmapped and nearly-exact sentences.
-        for message in [
-            "Material title is required.",
-            "Unmapped validation",
-            "A reason is required",
+        assert_eq!(at(&record, too_long(F::MissingReason, 1000)), None);
+        // Negative controls: a field no registration draws, the withdrawal's
+        // reason, transport refusals and a code this build does not know.
+        for code in [
+            required(F::Purpose),
+            required(F::Reason),
+            required(F::VersionReason),
+            C::NotFound,
+            C::Unavailable,
+            C::ContextChanged,
         ] {
-            assert_eq!(at(&markdown_file, message), None, "{message}");
+            assert_eq!(at(&markdown_file, code), None, "{code:?}");
         }
+        assert_eq!(
+            RegisterSpec::server_field_in(&markdown_file, Rejection::unknown()),
+            None
+        );
 
         // A new version, by what the material takes.
         use VersionField as V;
@@ -4535,111 +4573,118 @@ pub(crate) mod tests {
             version(Some(OriginalKind::Docx)),
             version(Some(OriginalKind::Image)),
         );
+        let in_version = |draft: &VersionDraft, code: MessageCodeWire| {
+            VersionSpec::server_field_in(draft, refusal(code))
+        };
         for draft in [&md, &pdf_v, &docx, &img] {
             assert_eq!(
-                VersionSpec::server_field_in(draft, "Reason for new version is required"),
+                in_version(draft, required(F::VersionReason)),
                 Some(V::Reason)
             );
-            assert_eq!(
-                VersionSpec::server_field_in(draft, "A reason is required"),
-                None
-            );
+            assert_eq!(in_version(draft, required(F::Reason)), None);
         }
+        assert_eq!(in_version(&md, C::ChooseMarkdownFile), Some(V::File));
+        assert_eq!(in_version(&pdf_v, C::ChooseMarkdownFile), None);
         assert_eq!(
-            VersionSpec::server_field_in(&md, "Choose a .md file"),
-            Some(V::File)
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&pdf_v, "Choose a .md file"),
-            None
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&pdf_v, "Choose a .pdf file"),
-            Some(V::File)
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&md, "Choose a .pdf file"),
-            None
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&docx, "The file is not a DOCX"),
-            Some(V::File)
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&md, "The file is not a DOCX"),
-            None
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&img, "The image exceeds the input size limit"),
-            Some(V::File)
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&img, crate::machine_text::INTERPRETATION_REQUIRED),
-            Some(V::Interpretation)
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&pdf_v, crate::machine_text::INTERPRETATION_REQUIRED),
-            None
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&img, "The position exceeds 200 characters"),
-            Some(V::Position)
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(&md, "The position exceeds 200 characters"),
-            None
-        );
-        assert_eq!(
-            VersionSpec::server_field_in(
+            in_version(
                 &pdf_v,
-                "The uploaded original expired; upload the file again"
+                C::ChooseOriginalOf {
+                    kind: OriginalKindWire::Pdf
+                }
             ),
             Some(V::File)
         );
+        assert_eq!(
+            in_version(
+                &md,
+                C::ChooseOriginalOf {
+                    kind: OriginalKindWire::Pdf
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            in_version(
+                &docx,
+                C::NotOriginalOf {
+                    kind: OriginalKindWire::Docx
+                }
+            ),
+            Some(V::File)
+        );
+        assert_eq!(
+            in_version(
+                &md,
+                C::NotOriginalOf {
+                    kind: OriginalKindWire::Docx
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            in_version(&img, too_large(OriginalKindWire::Image)),
+            Some(V::File)
+        );
+        assert_eq!(
+            in_version(&img, C::InterpretationRequired),
+            Some(V::Interpretation)
+        );
+        assert_eq!(in_version(&pdf_v, C::InterpretationRequired), None);
+        assert_eq!(
+            in_version(&img, too_long(F::Position, 200)),
+            Some(V::Position)
+        );
+        assert_eq!(in_version(&md, too_long(F::Position, 200)), None);
+        assert_eq!(in_version(&pdf_v, C::OriginalExpired), Some(V::File));
+        assert_eq!(
+            VersionSpec::server_field_in(&img, Rejection::unknown()),
+            None
+        );
 
         // Withdraw and report: one reason; nothing of the others.
-        let message = "A reason is required";
+        let reason = refusal(required(F::Reason));
         assert_eq!(
-            WithdrawSpec::server_field(message),
+            WithdrawSpec::server_field(reason),
             Some(SourceChangeField::Reason)
         );
         assert_eq!(
-            ReportSpec::server_field(message),
+            ReportSpec::server_field(reason),
             Some(SourceChangeField::Reason)
         );
-        for message in [
-            "Reason for new version is required",
-            "Material title is required",
-            "A reason is required.",
+        for code in [
+            required(F::VersionReason),
+            required(F::MaterialTitle),
+            C::NotFound,
         ] {
-            assert_eq!(WithdrawSpec::server_field(message), None, "{message}");
-            assert_eq!(ReportSpec::server_field(message), None, "{message}");
+            assert_eq!(WithdrawSpec::server_field(refusal(code)), None, "{code:?}");
+            assert_eq!(ReportSpec::server_field(refusal(code)), None, "{code:?}");
         }
         // The online registration names no field: its refusals are the status line.
-        for message in [
-            ONLINE_TEST_CHANGED,
-            "Material title is required",
-            "Choose an online source.",
+        for code in [
+            C::OnlineChanged,
+            required(F::MaterialTitle),
+            choose(F::OnlineSource),
         ] {
             assert_eq!(
-                crate::online_material::OnlineSpec::server_field(message),
+                crate::online_material::OnlineSpec::server_field(refusal(code)),
                 None,
-                "{message}"
+                "{code:?}"
             );
         }
     }
 
-    /// Every server sentence of the shared table that a material form can
-    /// draw, with the form, branch and field it belongs to, written out one by
-    /// one (the table under test supplies nothing here but its own rows, which
-    /// the last assertion ties to this list).
+    /// Every refusal code a material form can draw, with the form, branch and
+    /// field it belongs to, written out one by one (the wire's codes supply
+    /// nothing here but their own names, which the last assertion ties to this
+    /// list).
     #[test]
-    fn every_material_sentence_of_the_table_has_its_explicit_form_branch_and_field() {
+    fn every_material_refusal_code_has_its_explicit_form_branch_and_field() {
+        use MessageCodeWire as C;
+        use RefusalFieldWire as F;
         use RegisterField as R;
         use VersionField as V;
         struct Row {
-            message: &'static str,
-            name: &'static str,
+            code: MessageCodeWire,
             /// The registration branches that draw it, and the field.
             register: Option<(RegisterField, &'static [&'static str])>,
             /// The new-version channels that draw it, and the field.
@@ -4647,51 +4692,211 @@ pub(crate) mod tests {
             /// The withdrawal and the report draw it as their reason.
             reason: bool,
         }
-        let rows: [Row; 42] = [
-            Row { message: "Choose a .md, .pdf, .docx, .png, .jpg or .webp file", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .pdf, .docx, .png, .jpg or .webp file for an uploaded original", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .pdf file", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .docx file", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .png, .jpg or .webp file", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Upload the PDF original before registering", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Upload the DOCX original before registering", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Upload the image original before registering", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The file is not a PDF", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The file is not a DOCX", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The file is not a PNG, JPEG or WebP image", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The file is not a PDF, DOCX, PNG, JPEG or WebP original", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The PDF exceeds the input size limit", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The DOCX exceeds the input size limit", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The image exceeds the input size limit", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "Only an image takes an interpretation and position", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The uploaded original is missing; upload the file again", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The uploaded original does not match its digest; upload the file again", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            Row { message: "The uploaded original expired; upload the file again", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["pdf", "docx", "image"])), reason: false },
-            // One sentence, two names: whichever name a draft draws, the file control is the field.
-            Row { message: "The Markdown file must not be empty", name: crate::machine_text::MATERIAL_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["markdown", "pdf", "docx", "image"])), reason: false },
-            Row { message: "Choose a .md file", name: crate::machine_text::MARKDOWN_FILE, register: None, version: Some((V::File, &["markdown"])), reason: false },
-            Row { message: "The Markdown file must not be empty", name: crate::machine_text::MARKDOWN_FILE, register: Some((R::File, &["markdown", "image", "pdf"])), version: Some((V::File, &["markdown", "pdf", "docx", "image"])), reason: false },
-            Row { message: crate::machine_text::INTERPRETATION_REQUIRED, name: crate::machine_text::INTERPRETATION, register: Some((R::Interpretation, &["image"])), version: Some((V::Interpretation, &["image"])), reason: false },
-            Row { message: "Enter the position on one line", name: crate::machine_text::POSITION, register: Some((R::Position, &["image"])), version: Some((V::Position, &["image"])), reason: false },
-            Row { message: "Material title is required", name: crate::machine_text::MATERIAL_TITLE, register: Some((R::Title, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "Choose who can access this material", name: crate::machine_text::AUDIENCE, register: Some((R::Audience, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "Reason for new version is required", name: crate::machine_text::VERSION_REASON, register: None, version: Some((V::Reason, &["markdown", "pdf", "docx", "image"])), reason: false },
-            Row { message: crate::machine_text::KIND_REQUIRED, name: crate::machine_text::OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "Only a missing record takes a reason", name: crate::machine_text::OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "A recorder explanation has no direct quote; choose a direct record", name: crate::machine_text::OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "A missing record has no quote or interpretation", name: crate::machine_text::OFFLINE_KIND, register: Some((R::OfflineKind, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: crate::machine_text::CONTEXT_REQUIRED, name: crate::machine_text::PARTICIPATION_CONTEXT, register: Some((R::Context, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "The participation context must not contain a [quote], [interpretation] or [missing record] line", name: crate::machine_text::PARTICIPATION_CONTEXT, register: Some((R::Context, &["offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: crate::machine_text::QUOTE_REQUIRED, name: crate::machine_text::DIRECT_QUOTE, register: Some((R::Quote, &["record"])), version: None, reason: false },
-            Row { message: "The quote must not contain a [quote], [interpretation] or [missing record] line", name: crate::machine_text::DIRECT_QUOTE, register: Some((R::Quote, &["record"])), version: None, reason: false },
-            Row { message: crate::machine_text::RECORDER_INTERPRETATION_REQUIRED, name: crate::machine_text::RECORDER_INTERPRETATION, register: Some((R::RecorderInterpretation, &["record", "explanation"])), version: None, reason: false },
-            Row { message: "The interpretation must not contain a [quote], [interpretation] or [missing record] line", name: crate::machine_text::RECORDER_INTERPRETATION, register: Some((R::RecorderInterpretation, &["record", "explanation"])), version: None, reason: false },
-            Row { message: crate::machine_text::MISSING_REASON_REQUIRED, name: crate::machine_text::MISSING_REASON, register: Some((R::MissingReason, &["missing"])), version: None, reason: false },
-            Row { message: "The reason must not contain a [quote], [interpretation] or [missing record] line", name: crate::machine_text::MISSING_REASON, register: Some((R::MissingReason, &["missing"])), version: None, reason: false },
-            Row { message: "An offline record takes no file; register the original separately", name: crate::machine_text::MATERIAL_INPUT, register: Some((R::Input, &["markdown", "image", "pdf", "offline", "record", "explanation", "missing"])), version: None, reason: false },
-            Row { message: "A reason is required", name: crate::machine_text::REASON, register: None, version: None, reason: true },
-            Row { message: "An objection reason is required", name: crate::machine_text::REASON, register: None, version: None, reason: true },
+        const FILE_REGISTER: &[&str] = &["markdown", "image", "pdf"];
+        const FILE_VERSION: &[&str] = &["pdf", "docx", "image"];
+        const EVERY_REGISTER: &[&str] = &[
+            "markdown",
+            "image",
+            "pdf",
+            "offline",
+            "record",
+            "explanation",
+            "missing",
         ];
+        const EVERY_VERSION: &[&str] = &["markdown", "pdf", "docx", "image"];
+        const OFFLINE: &[&str] = &["offline", "record", "explanation", "missing"];
+        let register_only = |code, field, branches| Row {
+            code,
+            register: Some((field, branches)),
+            version: None,
+            reason: false,
+        };
+        let version_only = |code, field, channels| Row {
+            code,
+            register: None,
+            version: Some((field, channels)),
+            reason: false,
+        };
+        let both = |code, register: (RegisterField, &'static [&'static str]), version| Row {
+            code,
+            register: Some(register),
+            version: Some(version),
+            reason: false,
+        };
+        let mut rows: Vec<Row> = Vec::new();
+        // The file control of a material that takes an original, whichever
+        // original the refusal is about.
+        let file_codes = [
+            C::ChooseMaterialFile,
+            C::ChooseUploadedOriginal,
+            C::UnsupportedOriginal,
+            C::ImageOnlyInterpretation,
+            C::OriginalMissing,
+            C::OriginalDigestMismatch,
+            C::OriginalExpired,
+        ]
+        .into_iter()
+        .chain(
+            [
+                OriginalKindWire::Pdf,
+                OriginalKindWire::Docx,
+                OriginalKindWire::Image,
+            ]
+            .into_iter()
+            .flat_map(|kind| {
+                [
+                    C::ChooseOriginalOf { kind },
+                    C::UploadOriginalFirst { kind },
+                    C::NotOriginalOf { kind },
+                    C::OriginalTooLarge { kind },
+                ]
+            }),
+        );
+        for code in file_codes {
+            rows.push(both(
+                code,
+                (R::File, FILE_REGISTER),
+                (V::File, FILE_VERSION),
+            ));
+        }
+        // The Markdown file's own control: a registration draws one file
+        // control for every file branch, a new version only for a Markdown
+        // material.
+        rows.push(version_only(C::ChooseMarkdownFile, V::File, &["markdown"]));
+        rows.push(both(
+            C::MarkdownEmpty,
+            (R::File, FILE_REGISTER),
+            (V::File, &["markdown"]),
+        ));
+        rows.push(both(
+            C::InterpretationRequired,
+            (R::Interpretation, &["image"]),
+            (V::Interpretation, &["image"]),
+        ));
+        for (field, register, version) in [
+            (
+                F::Interpretation,
+                (R::Interpretation, &["image"][..]),
+                (V::Interpretation, &["image"][..]),
+            ),
+            (
+                F::Position,
+                (R::Position, &["image"][..]),
+                (V::Position, &["image"][..]),
+            ),
+        ] {
+            rows.push(both(C::OneLine { field }, register, version));
+            rows.push(both(C::TooLong { field, limit: 77 }, register, version));
+            rows.push(both(C::ControlCharacters { field }, register, version));
+        }
+        for (field, register) in [(F::MaterialTitle, R::Title), (F::Audience, R::Audience)] {
+            for code in [
+                C::Required { field },
+                C::Choose { field },
+                C::TooLong { field, limit: 77 },
+                C::OneLine { field },
+                C::ControlCharacters { field },
+            ] {
+                rows.push(register_only(code, register, EVERY_REGISTER));
+            }
+        }
+        for code in [
+            C::Required {
+                field: F::VersionReason,
+            },
+            C::TooLong {
+                field: F::VersionReason,
+                limit: 77,
+            },
+            C::ControlCharacters {
+                field: F::VersionReason,
+            },
+        ] {
+            rows.push(version_only(code, V::Reason, EVERY_VERSION));
+        }
+        for code in [
+            C::Choose {
+                field: F::OfflineKind,
+            },
+            C::OnlyMissingTakesReason,
+            C::ExplanationHasNoQuote,
+            C::MissingHasNoQuote,
+        ] {
+            rows.push(register_only(code, R::OfflineKind, OFFLINE));
+        }
+        for code in [
+            C::Required {
+                field: F::ParticipationContext,
+            },
+            C::TooLong {
+                field: F::ParticipationContext,
+                limit: 77,
+            },
+            C::MarkerLine {
+                field: F::ParticipationContext,
+            },
+        ] {
+            rows.push(register_only(code, R::Context, OFFLINE));
+        }
+        for code in [
+            C::Required {
+                field: F::DirectQuote,
+            },
+            C::TooLong {
+                field: F::DirectQuote,
+                limit: 77,
+            },
+            C::MarkerLine {
+                field: F::DirectQuote,
+            },
+        ] {
+            rows.push(register_only(code, R::Quote, &["record"]));
+        }
+        for code in [
+            C::Required {
+                field: F::RecorderInterpretation,
+            },
+            C::TooLong {
+                field: F::RecorderInterpretation,
+                limit: 77,
+            },
+            C::MarkerLine {
+                field: F::RecorderInterpretation,
+            },
+        ] {
+            rows.push(register_only(
+                code,
+                R::RecorderInterpretation,
+                &["record", "explanation"],
+            ));
+        }
+        for code in [
+            C::Required {
+                field: F::MissingReason,
+            },
+            C::TooLong {
+                field: F::MissingReason,
+                limit: 77,
+            },
+            C::MarkerLine {
+                field: F::MissingReason,
+            },
+        ] {
+            rows.push(register_only(code, R::MissingReason, &["missing"]));
+        }
+        rows.push(register_only(
+            C::OfflineTakesNoFile,
+            R::Input,
+            EVERY_REGISTER,
+        ));
+        for field in [F::Reason, F::ObjectionReason] {
+            rows.push(Row {
+                code: C::Required { field },
+                register: None,
+                version: None,
+                reason: true,
+            });
+        }
         let offline = |kind| RegisterDraft {
             input: InputKind::Offline,
             offline_kind: kind,
@@ -4714,32 +4919,30 @@ pub(crate) mod tests {
             ("image", version(Some(OriginalKind::Image))),
         ];
         for row in &rows {
-            let status = Some(FormStatus::Rejected(row.message.into()));
+            let code = row.code;
+            let refused = refusal(code);
+            let sentence = crate::test_support::said(code);
+            let status = Some(FormStatus::Rejected(refused));
             for (branch, draft) in &registrations {
                 let expected = row
                     .register
                     .filter(|(_, branches)| branches.contains(branch))
                     .map(|(field, _)| field);
                 assert_eq!(
-                    RegisterSpec::server_field_in(draft, row.message),
+                    RegisterSpec::server_field_in(draft, refused),
                     expected,
-                    "register / {branch}: {}",
-                    row.message
+                    "register / {branch}: {code:?}"
                 );
                 if let Some(field) = expected {
-                    let html = render_register(
-                        draft.clone(),
-                        vec![issue(field, row.message)],
-                        status.clone(),
-                    );
+                    let html =
+                        render_register(draft.clone(), vec![issue(field, code)], status.clone());
                     assert!(
                         linked(
                             &html,
                             &RegisterSpec::field_id(field, "register-material"),
-                            row.message
+                            &sentence
                         ),
-                        "register / {branch}: {}",
-                        row.message
+                        "register / {branch}: {code:?}"
                     );
                 }
             }
@@ -4749,15 +4952,14 @@ pub(crate) mod tests {
                     .filter(|(_, channels)| channels.contains(channel))
                     .map(|(field, _)| field);
                 assert_eq!(
-                    VersionSpec::server_field_in(draft, row.message),
+                    VersionSpec::server_field_in(draft, refused),
                     expected,
-                    "version / {channel}: {}",
-                    row.message
+                    "version / {channel}: {code:?}"
                 );
                 if let Some(field) = expected {
                     let html = render_version_in(
                         draft.original,
-                        vec![issue(field, row.message)],
+                        vec![issue(field, code)],
                         status.clone(),
                         UiLocale::En,
                     );
@@ -4765,56 +4967,53 @@ pub(crate) mod tests {
                         linked(
                             &html,
                             &VersionSpec::field_id(field, "revise-material-5"),
-                            row.message
+                            &sentence
                         ),
-                        "version / {channel}: {}",
-                        row.message
+                        "version / {channel}: {code:?}"
                     );
                 }
             }
             // Without a branch (the unknown case) a form maps what any of its branches draws.
             assert_eq!(
-                RegisterSpec::server_field(row.message),
+                RegisterSpec::server_field(refused),
                 row.register.map(|(field, _)| field),
-                "register: {}",
-                row.message
+                "register: {code:?}"
             );
             assert_eq!(
-                VersionSpec::server_field(row.message),
+                VersionSpec::server_field(refused),
                 row.version.map(|(field, _)| field),
-                "version: {}",
-                row.message
+                "version: {code:?}"
             );
             let expected = row.reason.then_some(SourceChangeField::Reason);
-            assert_eq!(WithdrawSpec::server_field(row.message), expected);
-            assert_eq!(ReportSpec::server_field(row.message), expected);
+            assert_eq!(WithdrawSpec::server_field(refused), expected, "{code:?}");
+            assert_eq!(ReportSpec::server_field(refused), expected, "{code:?}");
             if let Some(field) = expected {
                 for (withdrawal, base) in
                     [(true, "withdraw-material-5"), (false, "report-location-5")]
                 {
                     let html = render_source_change_in(
                         withdrawal,
-                        vec![issue(field, row.message)],
+                        vec![issue(field, code)],
                         status.clone(),
                         UiLocale::En,
                     );
                     assert!(
-                        linked(&html, &WithdrawSpec::field_id(field, base), row.message),
-                        "{base}: {}",
-                        row.message
+                        linked(&html, &WithdrawSpec::field_id(field, base), &sentence),
+                        "{base}: {code:?}"
                     );
                 }
             }
             // The online branch draws none of them.
             assert_eq!(
-                crate::online_material::OnlineSpec::server_field(row.message),
+                crate::online_material::OnlineSpec::server_field(refused),
                 None,
-                "online: {}",
-                row.message
+                "online: {code:?}"
             );
         }
-        // The list is the table's material rows, no more and no fewer: a
-        // sentence added to or removed from the table has to be written here.
+        // The list holds every code of the wire that names a material field
+        // by its meaning alone: a code added to the wire has to be written
+        // here. (The codes that take a field as an argument are the rules
+        // listed above, by field.)
         let names = [
             crate::machine_text::MATERIAL_INPUT,
             crate::machine_text::MATERIAL_TITLE,
@@ -4831,21 +5030,52 @@ pub(crate) mod tests {
             crate::machine_text::VERSION_REASON,
             crate::machine_text::REASON,
         ];
-        let mut table: Vec<(&str, &str)> = crate::machine_text::SERVER_FIELD_ERRORS
+        let takes_field = |code: &MessageCodeWire| {
+            matches!(
+                code,
+                C::Required { .. }
+                    | C::Choose { .. }
+                    | C::ControlCharacters { .. }
+                    | C::OneLine { .. }
+                    | C::TooLong { .. }
+                    | C::MarkerLine { .. }
+                    | C::DateFormat { .. }
+            )
+        };
+        let variant = |code: &MessageCodeWire| {
+            format!("{code:?}")
+                .split([' ', '{'])
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let mut wire: Vec<String> = MessageCodeWire::SAMPLES
             .iter()
-            .filter(|(_, field)| names.contains(field))
-            .copied()
+            .filter(|code| !takes_field(code))
+            .filter(|code| {
+                code.field()
+                    .and_then(crate::workbench::field_key)
+                    .is_some_and(|key| names.contains(&key))
+            })
+            .map(variant)
             .collect();
-        let mut listed: Vec<(&str, &str)> =
-            rows.iter().map(|row| (row.message, row.name)).collect();
-        table.sort_unstable();
+        let mut listed: Vec<String> = rows
+            .iter()
+            .filter(|row| !takes_field(&row.code))
+            .map(|row| variant(&row.code))
+            .collect();
+        wire.sort_unstable();
+        wire.dedup();
         listed.sort_unstable();
-        assert_eq!(table, listed);
-        assert_eq!(rows.len(), 42);
+        listed.dedup();
+        assert_eq!(wire, listed);
     }
 
     #[test]
     fn a_hinted_field_is_described_by_its_hint_then_its_problem() {
+        let required = MessageCodeWire::Required {
+            field: RefusalFieldWire::ParticipationContext,
+        };
         let draft = RegisterDraft {
             input: InputKind::Offline,
             offline_kind: Some(OfflineKind::Record),
@@ -4854,10 +5084,7 @@ pub(crate) mod tests {
         let id = RegisterSpec::field_id(RegisterField::Context, "register-material");
         let html = render_register(
             draft.clone(),
-            vec![issue(
-                RegisterField::Context,
-                crate::machine_text::CONTEXT_REQUIRED,
-            )],
+            vec![issue(RegisterField::Context, required)],
             None,
         );
         assert!(
@@ -4871,8 +5098,6 @@ pub(crate) mod tests {
             "{html}"
         );
     }
-
-    const ONLINE_TEST_CHANGED: &str = "The document changed since your preview. Preview it again.";
 
     // ── The frame runs reads and previews ──
 

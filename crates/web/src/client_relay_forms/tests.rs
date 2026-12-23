@@ -5,6 +5,7 @@ use crate::form::{FormModel, FormSlot, Submission};
 use crate::i18n::Text;
 use crate::topic_frame::{FrameLatch, PanelSnapshot, ReadTriggers};
 use crate::workbench::utc_date;
+use ideapot_wire::MessageCodeWire;
 
 const DAY: i64 = 86_400_000_000;
 
@@ -21,7 +22,7 @@ fn lost() -> ServerFnError {
 }
 
 fn conflict() -> ServerFnError {
-    ServerFnError::new(crate::machine_text::CONFLICT)
+    crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged)
 }
 
 fn sent<F, R>(submission: Submission<F, R>) -> R {
@@ -1041,10 +1042,7 @@ fn a_correction_draft_keeps_the_wording_it_started_from_and_a_clean_one_follows_
     );
     let generation = model.generation;
     let _ = model.settle(generation, Err(conflict()));
-    assert_eq!(
-        model.status,
-        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
-    );
+    assert_eq!(model.status, Some(FormStatus::Conflict));
     // Until a read again the conflicted draft stays as typed.
     model.observe_reload(1);
     assert_eq!(model.shown(&v3).quote, "Yes, folder 1.");
@@ -1107,10 +1105,7 @@ fn the_first_edit_pins_the_relay_a_no_response_is_drafted_for_until_a_conflict_a
     );
     let generation = model.generation;
     let _ = model.settle(generation, Err(conflict()));
-    assert_eq!(
-        model.status,
-        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
-    );
+    assert_eq!(model.status, Some(FormStatus::Conflict));
     // Until a read again the conflicted draft and request keep relay 1.
     model.observe_reload(1);
     model.pin(&later);
@@ -1171,7 +1166,7 @@ fn the_first_edit_pins_the_relay_a_no_response_is_drafted_for_until_a_conflict_a
     assert_eq!(first_sent.relay, 1);
     let page = html(&mut dom);
     let region = between(&page, &format!("id=\"{base}-form\""), "</form>");
-    let rejected = en(FormStatus::Conflict(crate::machine_text::CONFLICT.into()).message());
+    let rejected = en(FormStatus::Conflict.message());
     assert!(region.contains(&esc(&rejected)), "{region}");
     assert!(page.contains(&note(1)), "until a read again: {page}");
     apply_read(&mut dom, probe, both, true);
@@ -1328,7 +1323,7 @@ fn only_a_definite_refusal_releases_a_kept_request() {
     // An unknown outcome and a network failure keep it.
     for failure in [
         lost(),
-        ServerFnError::new(crate::machine_text::SERVICE_UNAVAILABLE),
+        crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable),
     ] {
         let generation = model.generation;
         let _ = model.settle(generation, Err(failure));
@@ -1340,17 +1335,15 @@ fn only_a_definite_refusal_releases_a_kept_request() {
     let generation = model.generation;
     let _ = model.settle(
         generation,
-        Err(ServerFnError::new(
-            "Only a person can record client questions and answers.",
-        )),
+        Err(crate::test_support::coded(MessageCodeWire::PersonRequired)),
     );
     assert!(!model.unsettled());
     assert_eq!(model.retry.request, None);
     assert_eq!(
         model.status,
-        Some(FormStatus::Rejected(
-            "Only a person can record client questions and answers.".into()
-        ))
+        Some(FormStatus::Rejected(crate::test_support::refusal(
+            MessageCodeWire::PersonRequired
+        )))
     );
     let next = sent(model.submit(topic()));
     assert_ne!(next.command_id, first.command_id);
@@ -1378,10 +1371,7 @@ where
     let generation = model.generation;
     let _ = model.settle(generation, Err(conflict()));
     assert!(model.retry.conflicted);
-    assert_eq!(
-        model.status,
-        Some(FormStatus::Conflict(crate::machine_text::CONFLICT.into()))
-    );
+    assert_eq!(model.status, Some(FormStatus::Conflict));
     // Without a read again the same input keeps its command id.
     assert_eq!(sent(model.submit(topic())), first);
     let generation = model.generation;
@@ -1485,26 +1475,21 @@ fn results_say_what_was_recorded_and_failures_follow_the_shared_rules() {
     );
     // Failures: the shared status line; a server refusal in its own words.
     for (error, expected) in [
+        (conflict(), FormStatus::Conflict),
         (
-            conflict(),
-            FormStatus::Conflict(crate::machine_text::CONFLICT.into()),
-        ),
-        (
-            ServerFnError::new("not found"),
-            FormStatus::Rejected("Topic unavailable".into()),
+            crate::test_support::coded(MessageCodeWire::NotFound),
+            FormStatus::Rejected(crate::test_support::refusal(MessageCodeWire::NotFound)),
         ),
         (lost(), FormStatus::Unknown),
         (
-            ServerFnError::new("Topic workbench unavailable"),
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable),
             FormStatus::Unknown,
         ),
         (
-            ServerFnError::new(crate::machine_text::SERVICE_UNAVAILABLE),
-            FormStatus::Unknown,
-        ),
-        (
-            ServerFnError::new("There is no such client question in this topic."),
-            FormStatus::Rejected("There is no such client question in this topic.".into()),
+            crate::test_support::coded(MessageCodeWire::NoSuchClientQuestion),
+            FormStatus::Rejected(crate::test_support::refusal(
+                MessageCodeWire::NoSuchClientQuestion,
+            )),
         ),
     ] {
         let mut model = drafted::<PoseSpec>(
@@ -1586,15 +1571,16 @@ fn relay_and_no_response_results_say_what_was_recorded_and_failures_follow_the_s
         .outcome()),
         "No response recorded for question 1 after relay 2. It is not an answer, an agreement or an acceptance."
     );
-    // The refusals that name no field are the status line, in the server's
-    // own words.
-    for message in [
-        "No response is already recorded for the latest relay of this question. Record a new relay first.",
-        "A client answer to this question is already recorded; record no response only for an unanswered question.",
-        "Record that this question was relayed to the client before recording no response.",
+    // The refusals that name no field are the status line, worded from
+    // their codes.
+    for code in [
+        MessageCodeWire::NoResponseRecorded,
+        MessageCodeWire::QuestionAnswered,
+        MessageCodeWire::QuestionNotRelayed,
     ] {
-        assert_eq!(NoResponseSpec::server_field(message), None, "{message}");
-        assert_eq!(RelaySpec::server_field(message), None, "{message}");
+        let refusal = crate::test_support::refusal(code);
+        assert_eq!(NoResponseSpec::server_field(refusal), None, "{code:?}");
+        assert_eq!(RelaySpec::server_field(refusal), None, "{code:?}");
     }
 }
 
@@ -2562,7 +2548,7 @@ fn result_and_failure_lines_appear_only_after_an_action() {
         )
     });
     let page = html(&mut dom);
-    let shared = en(FormStatus::Conflict(crate::machine_text::CONFLICT.into()).message());
+    let shared = en(FormStatus::Conflict.message());
     assert!(
         page.contains(&format!(
             "<p id=\"{POSE_BASE}-status\" data-component=\"feedback-message\" role=\"alert\""
@@ -2611,7 +2597,7 @@ fn result_and_failure_lines_appear_only_after_an_action() {
         let mut on_demand = forms.answer.slot(number_key(1)).on_demand;
         on_demand.write().opened();
     });
-    let rejected = "There is no such client question in this topic.";
+    let rejected = crate::test_support::refusal(MessageCodeWire::NoSuchClientQuestion);
     let page = answer_from(
         &mut dom,
         forms.answer,
@@ -2619,7 +2605,9 @@ fn result_and_failure_lines_appear_only_after_an_action() {
         &answer_base(1),
         &1,
         said_edits(),
-        Err(ServerFnError::new(rejected)),
+        Err(crate::test_support::coded(
+            MessageCodeWire::NoSuchClientQuestion,
+        )),
     );
     let item = between(&page, "<li id=\"client-question-1\"", "</li></ol>");
     assert!(
@@ -2632,7 +2620,7 @@ fn result_and_failure_lines_appear_only_after_an_action() {
     assert!(
         between(item, &format!("id=\"{}-status\"", answer_base(1)), "</p>").ends_with(&format!(
             "<span>{}</span></p>",
-            esc(&en(FormStatus::Rejected(rejected.into()).message()))
+            esc(&en(FormStatus::Rejected(rejected).message()))
         )),
         "{page}"
     );
@@ -2688,9 +2676,10 @@ fn opinion_relay_and_no_response_result_and_failure_lines_appear_only_after_an_a
     }
     let forms = forms_of(&dom, probe);
     let key = number_key(1);
-    let rejected = esc(&en(
-        FormStatus::Rejected("Topic unavailable".into()).message()
-    ));
+    let rejected = esc(&en(FormStatus::Rejected(crate::test_support::refusal(
+        MessageCodeWire::NotFound,
+    ))
+    .message()));
     let outcome_of = |page: &str, base: &str| {
         between(page, &format!("id=\"{base}-outcome\""), "</p>").to_owned()
     };
@@ -2722,7 +2711,7 @@ fn opinion_relay_and_no_response_result_and_failure_lines_appear_only_after_an_a
         OPINION_BASE,
         &(),
         said_edits(),
-        Err(ServerFnError::new("not found")),
+        Err(crate::test_support::coded(MessageCodeWire::NotFound)),
     );
     assert!(status_of(&page, OPINION_BASE).contains(&rejected), "{page}");
     // The relay: its sentence, then a refusal of the no response beside it
@@ -2762,7 +2751,7 @@ fn opinion_relay_and_no_response_result_and_failure_lines_appear_only_after_an_a
         &no_response_base(1),
         &ctx,
         no_response_edits(),
-        Err(ServerFnError::new("not found")),
+        Err(crate::test_support::coded(MessageCodeWire::NotFound)),
     );
     assert!(
         status_of(&page, &no_response_base(1)).contains(&rejected),
@@ -2796,12 +2785,14 @@ fn opinion_relay_and_no_response_result_and_failure_lines_appear_only_after_an_a
     );
 }
 
-// ── The server's sentences ─────────────────────────────────────────────────
+// ── The server's refusals ──────────────────────────────────────────────────
 
-/// The S-11 rows of `SERVER_FIELD_ERRORS` the nine forms draw, and the
-/// field each form ties the sentence to (question, answer/opinion/later,
-/// correction, relay, no response, result relay, client response).
-fn s11_expected() -> Vec<(&'static str, [Option<RelayField>; 7])> {
+/// The S-11 refusals the nine forms draw, and the field each form ties the
+/// code to (question, answer/opinion/later, correction, relay, no response,
+/// result relay, client response).
+fn s11_expected() -> Vec<(MessageCodeWire, [Option<RelayField>; 7])> {
+    use ideapot_wire::RefusalFieldWire as W;
+    use MessageCodeWire as C;
     use RelayField as F;
     let only = |at: usize, field| {
         let mut tied = [None; 7];
@@ -2833,124 +2824,133 @@ fn s11_expected() -> Vec<(&'static str, [Option<RelayField>; 7])> {
         tied[6] = Some(F::ReviewChanges);
         tied
     };
-    let reason = [
-        None,
-        None,
-        Some(F::Reason),
-        None,
-        Some(F::NoResponseReason),
-        None,
-        Some(F::ReviewReason),
-    ];
-    vec![
-        ("Enter the question for the client.", only(0, F::Question)),
-        ("Remove control characters from the question.", only(0, F::Question)),
-        ("Keep the question to 1000 characters or fewer.", only(0, F::Question)),
-        ("Enter the client's words.", said(F::Quote)),
-        ("Remove control characters from the client's words.", said(F::Quote)),
-        ("Keep the client's words to 4000 characters or fewer.", said(F::Quote)),
-        ("Enter who said it.", said(F::Speaker)),
-        ("Remove control characters and line breaks from who said it.", said(F::Speaker)),
-        ("Keep who said it to 120 characters or fewer.", said(F::Speaker)),
-        ("Choose the channel.", [None, Some(F::Channel), Some(F::Channel), Some(F::Channel), None, Some(F::Channel), Some(F::Channel)]),
-        ("Enter the date the client said it as YYYY-MM-DD.", said(F::SaidOn)),
-        ("The date the client said it cannot be later than today.", said(F::SaidOn)),
-        ("Mark at most 8 records the client's words change.", marks),
-        ("Choose what the client's words change from this topic's claims, invariants and decision.", marks),
-        ("Mark each claim, invariant or the decision only once.", marks),
-        ("Give the reason for the correction.", only(2, F::Reason)),
-        ("Remove control characters from the reason.", reason),
-        ("Keep the reason to 1000 characters or fewer.", reason),
-        // Every form that draws the client's words is tied to it by name.
-        ("Nothing to correct: change the client's words, who said it, the channel or the date.", said(F::Quote)),
-        ("Enter the date the question was relayed as YYYY-MM-DD.", relayed_on),
-        ("The date the question was relayed cannot be later than today.", relayed_on),
-        ("Enter why you are recording no response.", only(4, F::NoResponseReason)),
-        ("Enter the date you checked for a response as YYYY-MM-DD.", only(4, F::CheckedOn)),
-        ("The date you checked for a response cannot be earlier than the date of the latest relay.", only(4, F::CheckedOn)),
-        ("The date you checked for a response cannot be later than today.", only(4, F::CheckedOn)),
-        ("Enter the date the result was relayed as YYYY-MM-DD.", relayed_on),
-        ("The date the result was relayed cannot be earlier than the day this official version was officialized.", relayed_on),
-        ("The date the result was relayed cannot be later than today.", relayed_on),
-        ("Choose the client's response.", only(6, F::Outcome)),
-        ("Enter the conditions the client stated.", only(6, F::Conditions)),
-        ("Remove control characters from the conditions.", only(6, F::Conditions)),
-        ("Keep the conditions to 2000 characters or fewer.", only(6, F::Conditions)),
-        ("Conditions apply only to an acceptance with conditions.", only(6, F::Conditions)),
-        ("Enter the date the client responded as YYYY-MM-DD.", said(F::SaidOn)),
-        ("The date the client responded cannot be earlier than the day the result was relayed.", said(F::SaidOn)),
-        ("Choose evidence from this topic's materials that every topic member can see.", only(6, F::Evidence)),
-        ("Enter why the record is corrected.", only(6, F::ReviewReason)),
-        ("Mark what the client's response changes only when the client did not accept or requested changes.", only(6, F::ReviewChanges)),
-    ]
+    let mut rows = Vec::new();
+    // The three rules every text input shares.
+    let mut rules = |field, limit, tied| {
+        rows.push((C::Required { field }, tied));
+        rows.push((C::ControlCharacters { field }, tied));
+        rows.push((C::TooLong { field, limit }, tied));
+    };
+    rules(W::ClientQuestion, 1000, only(0, F::Question));
+    rules(W::ClientQuote, 4000, said(F::Quote));
+    rules(W::ClientSpeaker, 120, said(F::Speaker));
+    rules(W::ClientCorrectionReason, 1000, only(2, F::Reason));
+    rules(
+        W::ClientNoResponseReason,
+        1000,
+        only(4, F::NoResponseReason),
+    );
+    rules(W::ClientConditions, 2000, only(6, F::Conditions));
+    rules(W::ClientReviewReason, 1000, only(6, F::ReviewReason));
+    rows.push((
+        C::Choose {
+            field: W::ClientChannel,
+        },
+        [
+            None,
+            Some(F::Channel),
+            Some(F::Channel),
+            Some(F::Channel),
+            None,
+            Some(F::Channel),
+            Some(F::Channel),
+        ],
+    ));
+    rows.push((
+        C::DateFormat {
+            field: W::ClientSaidOn,
+        },
+        said(F::SaidOn),
+    ));
+    rows.push((C::ClientSaidInFuture, said(F::SaidOn)));
+    rows.push((C::ClientReviewBeforeRelay, said(F::SaidOn)));
+    for code in [
+        C::TooManyClientChanges,
+        C::DuplicateClientChange,
+        C::UnknownClientChange,
+        C::ClientMarksNotAllowed,
+    ] {
+        rows.push((code, marks));
+    }
+    rows.push((
+        C::DateFormat {
+            field: W::ClientRelayedOn,
+        },
+        relayed_on,
+    ));
+    rows.push((C::ClientRelayedInFuture, relayed_on));
+    rows.push((C::ResultRelayedInFuture, relayed_on));
+    rows.push((C::ResultRelayedBeforeOfficial, relayed_on));
+    rows.push((
+        C::DateFormat {
+            field: W::ClientCheckedOn,
+        },
+        only(4, F::CheckedOn),
+    ));
+    rows.push((C::ClientCheckedInFuture, only(4, F::CheckedOn)));
+    rows.push((C::ClientCheckedBeforeRelay, only(4, F::CheckedOn)));
+    rows.push((
+        C::Choose {
+            field: W::ClientOutcome,
+        },
+        only(6, F::Outcome),
+    ));
+    rows.push((C::ConditionsOnlyWithAcceptance, only(6, F::Conditions)));
+    rows.push((C::UnknownClientEvidence, only(6, F::Evidence)));
+    rows
 }
 
-/// What each of the seven drawings ties `message` to.
-fn tied(message: &str) -> [Option<RelayField>; 7] {
+/// What each of the seven drawings ties the refusal of `code` to.
+fn tied(code: MessageCodeWire) -> [Option<RelayField>; 7] {
+    let refusal = crate::test_support::refusal(code);
     [
-        PoseSpec::server_field(message),
-        AnswerSpec::server_field(message),
-        CorrectSpec::server_field(message),
-        RelaySpec::server_field(message),
-        NoResponseSpec::server_field(message),
-        ResultRelaySpec::server_field(message),
-        ReviewSpec::server_field(message),
+        PoseSpec::server_field(refusal),
+        AnswerSpec::server_field(refusal),
+        CorrectSpec::server_field(refusal),
+        RelaySpec::server_field(refusal),
+        NoResponseSpec::server_field(refusal),
+        ResultRelaySpec::server_field(refusal),
+        ReviewSpec::server_field(refusal),
     ]
 }
 
 #[test]
-fn every_s11_server_sentence_is_linked_on_each_rendered_form_and_nowhere_else() {
-    for (message, expected) in s11_expected() {
+fn every_s11_refusal_is_linked_on_each_rendered_form_and_nowhere_else() {
+    use ideapot_wire::RefusalFieldWire as W;
+    use MessageCodeWire as C;
+    let listed: Vec<C> = s11_expected().iter().map(|(code, _)| *code).collect();
+    for (code, expected) in s11_expected() {
+        let refusal = crate::test_support::refusal(code);
         // The answer, opinion and later statement draw the same fields.
-        assert_eq!(tied(message), expected, "{message}");
-        assert_eq!(OpinionSpec::server_field(message), expected[1], "{message}");
-        assert_eq!(LaterSpec::server_field(message), expected[1], "{message}");
-        assert!(server_message_is_linked(message), "{message}");
+        assert_eq!(tied(code), expected, "{code:?}");
+        assert_eq!(OpinionSpec::server_field(refusal), expected[1], "{code:?}");
+        assert_eq!(LaterSpec::server_field(refusal), expected[1], "{code:?}");
+        assert!(server_code_is_linked(code), "{code:?}");
     }
-    // The table holds exactly these S-11 rows.
-    let names = [
-        crate::machine_text::CLIENT_RELAY_QUESTION_FIELD,
-        crate::machine_text::CLIENT_RELAY_QUOTE_FIELD,
-        crate::machine_text::CLIENT_RELAY_SPEAKER_FIELD,
-        crate::machine_text::CLIENT_RELAY_CHANNEL_FIELD,
-        crate::machine_text::CLIENT_RELAY_SAID_ON_FIELD,
-        crate::machine_text::CLIENT_RELAY_CHANGES_FIELD,
-        crate::machine_text::CLIENT_RELAY_CORRECTION_REASON_FIELD,
-        crate::machine_text::CLIENT_RELAY_RELAYED_ON_FIELD,
-        crate::machine_text::CLIENT_RELAY_NO_RESPONSE_REASON_FIELD,
-        crate::machine_text::CLIENT_RELAY_CHECKED_ON_FIELD,
-        crate::machine_text::CLIENT_RELAY_OUTCOME_FIELD,
-        crate::machine_text::CLIENT_RELAY_CONDITIONS_FIELD,
-        crate::machine_text::CLIENT_RELAY_EVIDENCE_FIELD,
-        crate::machine_text::CLIENT_RELAY_RELATION_FIELD,
-        crate::machine_text::CLIENT_RELAY_REVIEW_REASON_FIELD,
-        crate::machine_text::CLIENT_RELAY_REVIEW_CHANGES_FIELD,
-    ];
-    let mut rows: Vec<&str> = crate::machine_text::SERVER_FIELD_ERRORS
-        .iter()
-        .filter(|(_, field)| names.contains(field))
-        .map(|(message, _)| *message)
-        .collect();
-    rows.sort_unstable();
-    rows.dedup();
-    let mut listed: Vec<&str> = s11_expected().iter().map(|(message, _)| *message).collect();
-    listed.sort_unstable();
-    assert_eq!(rows, listed);
-    // No S-11 name is an S-02 or S-06 form's (nor any other form's): a
-    // sentence of theirs never reaches an S-11 field, and back.
-    for (message, field) in crate::machine_text::SERVER_FIELD_ERRORS {
-        if !names.contains(field) && !listed.contains(message) {
-            assert_eq!(tied(message), [None; 7], "{message} -> {field}");
+    // No other closed code reaches an S-11 field: the other forms' fields (the
+    // S-02 change reason, the S-06 reason among them) are not these forms'.
+    for code in C::SAMPLES {
+        if !listed.contains(code) && code.field().is_some() {
+            // The statements a claim cites are the claim form's field.
+            assert_eq!(tied(*code), [None; 7], "{code:?}");
         }
     }
     for other in [
-        crate::machine_text::CHANGE_REASON,
-        crate::machine_text::STATEMENT,
-        crate::machine_text::SOURCE,
-        crate::machine_text::CONCEPT_CHANGE_REASON,
-        "Reason",
+        C::Required {
+            field: W::ChangeReason,
+        },
+        C::Required {
+            field: W::InvariantStatement,
+        },
+        C::Required {
+            field: W::InvariantSource,
+        },
+        C::Required {
+            field: W::ConceptChangeReason,
+        },
+        C::Required { field: W::Reason },
     ] {
-        assert!(!names.contains(&other), "{other}");
+        assert_eq!(tied(other), [None; 7], "{other:?}");
     }
     // A response ties a refusal only to a field it draws: the conditions of
     // an acceptance without them, the marks of an acceptance, the reason of
@@ -2961,31 +2961,42 @@ fn every_s11_server_sentence_is_linked_on_each_rendered_form_and_nowhere_else() 
         relation: LATER_RESPONSE.into(),
         ..ReviewDraft::default()
     };
-    for message in [
-        "Conditions apply only to an acceptance with conditions.",
-        "Mark what the client's response changes only when the client did not accept or requested changes.",
-        "Enter why the record is corrected.",
+    for code in [
+        C::ConditionsOnlyWithAcceptance,
+        C::ClientMarksNotAllowed,
+        C::Required {
+            field: W::ClientReviewReason,
+        },
     ] {
-        assert_eq!(ReviewSpec::server_field_in(&accepted, message), None, "{message}");
+        assert_eq!(
+            ReviewSpec::server_field_in(&accepted, crate::test_support::refusal(code)),
+            None,
+            "{code:?}"
+        );
     }
     assert_eq!(
-        ReviewSpec::server_field_in(&accepted, "Enter the client's words."),
+        ReviewSpec::server_field_in(
+            &accepted,
+            crate::test_support::refusal(C::Required {
+                field: W::ClientQuote
+            })
+        ),
         Some(RelayField::Quote)
     );
     // The refusals that name no field are the status line.
-    for message in [
-        "Only the member who recorded this client statement can correct it.",
-        "Only a person can record client questions and answers.",
-        "Only a current topic member can record client questions and answers.",
-        "Conflict: the topic or the client relay has changed.",
-        "There is no such result relay in this topic.",
-        "There is no such client response to this relay.",
-        "Only the member who recorded a client response can correct it. If the client said something new, record it as the client's later response.",
-        "There is no official content to relay yet. A result can be relayed to the client only after the decision is officialized.",
-        "Preview the current official version before recording a relay.",
-        "not found",
+    for code in [
+        C::NotStatementRecorder,
+        C::PersonRequired,
+        C::NotTopicMember,
+        C::RequestConflict,
+        C::NoSuchResultRelay,
+        C::NoSuchClientResponse,
+        C::NotResponseRecorder,
+        C::RelayNeedsOfficial,
+        C::PreviewFirst,
+        C::NotFound,
     ] {
-        assert_eq!(tied(message), [None; 7], "{message}");
+        assert_eq!(tied(code), [None; 7], "{code:?}");
     }
 }
 
@@ -3040,16 +3051,19 @@ fn NoResponseHarness(issues: Issues<RelayField>, status: Option<FormStatus>) -> 
     rsx! { NoResponseView { base: no_response_base(1), draft: NoResponseDraft { question: 1, relay: 1, ..NoResponseDraft::default() }, relay: 1, issues, status, busy: false } }
 }
 
-/// Whether every S-11 form that ties `message` to a field shows it on that
-/// field's control, and at least one does.
-pub(crate) fn server_message_is_linked(message: &str) -> bool {
+/// Whether every S-11 form that ties the refusal of `code` to a field shows
+/// it on that field's control, and at least one does.
+pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
+    let message = message.as_str();
     let issues = |field| {
         Issues::new(vec![Issue {
             field,
-            message: Msg::ServerSentence(message.into()),
+            message: Msg::Refused(refusal),
         }])
     };
-    let status = Some(FormStatus::Rejected(message.into()));
+    let status = Some(FormStatus::Rejected(refusal));
     let mut any = false;
     let mut check = |field: Option<RelayField>, page: &dyn Fn(RelayField) -> String, base: &str| {
         if let Some(field) = field {
@@ -3057,12 +3071,12 @@ pub(crate) fn server_message_is_linked(message: &str) -> bool {
             let html = page(field);
             assert!(
                 linked(&html, &field.id(base), message),
-                "{message} on {base}: {html}"
+                "{code:?} on {base}: {html}"
             );
         }
     };
     check(
-        PoseSpec::server_field(message),
+        PoseSpec::server_field(refusal),
         &|field| {
             render(
                 QuestionHarness,
@@ -3076,7 +3090,7 @@ pub(crate) fn server_message_is_linked(message: &str) -> bool {
     );
     let answer = answer_base(1);
     check(
-        AnswerSpec::server_field(message),
+        AnswerSpec::server_field(refusal),
         &|field| {
             render(
                 StatementHarness,
@@ -3093,7 +3107,7 @@ pub(crate) fn server_message_is_linked(message: &str) -> bool {
         &answer,
     );
     check(
-        CorrectSpec::server_field(message),
+        CorrectSpec::server_field(refusal),
         &|field| {
             render(
                 CorrectHarness,
@@ -3106,7 +3120,7 @@ pub(crate) fn server_message_is_linked(message: &str) -> bool {
         &correct_base(1),
     );
     check(
-        RelaySpec::server_field(message),
+        RelaySpec::server_field(refusal),
         &|field| {
             render(
                 RelayHarness,
@@ -3119,7 +3133,7 @@ pub(crate) fn server_message_is_linked(message: &str) -> bool {
         &relay_base(1),
     );
     check(
-        NoResponseSpec::server_field(message),
+        NoResponseSpec::server_field(refusal),
         &|field| {
             render(
                 NoResponseHarness,
@@ -3132,7 +3146,7 @@ pub(crate) fn server_message_is_linked(message: &str) -> bool {
         &no_response_base(1),
     );
     check(
-        ResultRelaySpec::server_field(message),
+        ResultRelaySpec::server_field(refusal),
         &|field| {
             render(
                 ResultRelayHarness,
@@ -3145,7 +3159,7 @@ pub(crate) fn server_message_is_linked(message: &str) -> bool {
         RESULT_BASE,
     );
     check(
-        ReviewSpec::server_field(message),
+        ReviewSpec::server_field(refusal),
         &|field| {
             render(
                 ReviewHarness,
@@ -4979,10 +4993,7 @@ fn a_result_relay_conflict_says_to_preview_again_and_only_a_reload_after_it_star
     let page = html(&mut dom);
     let status = between(&page, "id=\"client-result-relay-status\"", "</p>");
     assert!(
-        status.contains(&esc(&en(FormStatus::Conflict(
-            crate::machine_text::CONFLICT.into()
-        )
-        .message()))),
+        status.contains(&esc(&en(FormStatus::Conflict.message()))),
         "{status}"
     );
     assert!(!page.contains("role=\"status\" tabindex"), "{page}");
@@ -6168,9 +6179,7 @@ fn released(release: Release) -> Result<ClientReviewResultWire, ServerFnError> {
             context_topic_version: None,
             cursor: "c".into(),
         }),
-        Release::Refused => Err(ServerFnError::new(
-            "Only a person can record client questions and answers.",
-        )),
+        Release::Refused => Err(crate::test_support::coded(MessageCodeWire::PersonRequired)),
         Release::Conflicted => Err(conflict()),
     }
 }

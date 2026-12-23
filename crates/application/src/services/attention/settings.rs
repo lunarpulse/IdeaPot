@@ -154,7 +154,11 @@ pub async fn mark_attention_read(
     command_id: Uuid,
 ) -> Result<(), AttentionError> {
     let person = human_id(principal)?;
-    let invalid = || AttentionError::Invalid("Choose an item to mark as read".into());
+    let invalid = || {
+        AttentionError::Invalid(ideapot_wire::MessageCodeWire::Choose {
+            field: ideapot_wire::RefusalFieldWire::AttentionItem,
+        })
+    };
     let mut requested = BTreeSet::new();
     for text in &keys {
         requested.insert(AttentionItemKey::parse_hex(text).ok_or_else(invalid)?);

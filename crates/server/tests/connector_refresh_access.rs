@@ -35,11 +35,11 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     workbench::{read_topic_workbench, read_workbench_material},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     connector::{
         AdoptOnlineVersionRequestWire, OnlineExpectationWire, OnlineMaterialRegisterWire,
-        RefreshOnlineMaterialRequestWire, RefreshOnlineOutcomeWire, ONLINE_ADOPT_NOT_REGISTRANT,
-        ONLINE_MATERIAL_UNAVAILABLE, ONLINE_REFRESH_NOT_REGISTRANT,
+        RefreshOnlineMaterialRequestWire, RefreshOnlineOutcomeWire,
     },
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
 };
@@ -371,18 +371,18 @@ async fn the_newer_version_and_every_outcome_stay_with_the_registrant() {
     let fetches = stub.calls().len();
     assert_eq!(
         refresh(observer, material).await.unwrap_err().to_string(),
-        ONLINE_REFRESH_NOT_REGISTRANT
+        ideapot_wire::refusal_token(MessageCodeWire::OnlineNotRegistrant)
     );
     assert_eq!(
         refresh(owner, Uuid::from_u128(12345))
             .await
             .unwrap_err()
             .to_string(),
-        ONLINE_MATERIAL_UNAVAILABLE
+        ideapot_wire::refusal_token(MessageCodeWire::OnlineMaterialUnavailable)
     );
     assert_eq!(
         refresh(outsider, material).await.unwrap_err().to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
     let adopt = |who: Uuid| {
         let request = AdoptOnlineVersionRequestWire {
@@ -397,9 +397,12 @@ async fn the_newer_version_and_every_outcome_stay_with_the_registrant() {
     };
     assert_eq!(
         adopt(observer).await.unwrap_err().to_string(),
-        ONLINE_ADOPT_NOT_REGISTRANT
+        ideapot_wire::refusal_token(MessageCodeWire::OnlineNotRegistrant)
     );
-    assert_eq!(adopt(outsider).await.unwrap_err().to_string(), "not found");
+    assert_eq!(
+        adopt(outsider).await.unwrap_err().to_string(),
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
+    );
     assert_eq!(store.event_count(), events);
     assert_eq!(stub.calls().len(), fetches);
 

@@ -6,6 +6,9 @@
 //! refusals map onto server function errors.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -30,16 +33,19 @@ use ideapot_web::{
     },
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
     AddMeaningWire, ConceptResultWire, ConceptSourceChoiceWire, ConceptSourceKindWire,
     ConceptsWire, CorrectMeaningWire, CreateConceptWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const PRIVATE_TITLE: &str = "SECRET_ONLY_ME_TITLE";
-const CONFLICT: &str = "Context changed since you loaded it; reload to compare";
-const SOURCE_UNAVAILABLE: &str = "The selected source is unavailable.";
+const CONFLICT: MessageCodeWire = MessageCodeWire::ContextChanged;
+const SOURCE_UNAVAILABLE: MessageCodeWire = MessageCodeWire::SourceUnavailable;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -48,10 +54,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -281,7 +283,7 @@ async fn concepts_are_member_recorded_shared_identifier_free_and_hidden_from_out
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // A non-member, a missing topic, no principal and a malformed id are all
     // the same `not found`, for the read and for every command, and refusing
@@ -451,13 +453,13 @@ async fn concepts_are_member_recorded_shared_identifier_free_and_hidden_from_out
             create_request(topic, "Account\u{7}", "x", &final_read)
         )
         .await,
-        Err(refusal(
-            "Remove control characters and line breaks from the term."
-        ))
+        Err(refusal(MessageCodeWire::ControlCharacters {
+            field: RefusalFieldWire::Term
+        }))
     );
     assert_eq!(
         add(Some(owner), add_request(topic, 7, "x", &final_read)).await,
-        Err(refusal("That concept or meaning is not in this topic."))
+        Err(refusal(MessageCodeWire::ConceptNotInTopic))
     );
     let mut forged_source = add_request(topic, 1, "x", &final_read);
     forged_source.sources = vec![ConceptSourceChoiceWire {

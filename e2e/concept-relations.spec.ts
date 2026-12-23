@@ -6,7 +6,7 @@ import {
   endKey, events, fillLink, fillRelation, fillRetraction, formOpener, formRegion, formStatus, formUnknown, goToArea, linkItem, live, loseNextResponse, noLeaks, openClientRelay,
   openConcepts, openDecision, openMembersFixture, officialTopic, poseClientQuestion, probe, recordClientAnswer, recordLink, recordRelation, register, relationItem, relationPrevious, relationWarning,
   relationsHeading, relationsNote, relationsNoteLine, relationsPanel, reloadConcepts, replayText, retractLink, retractRelation, retractedRelation, routes, run, seedMembersTopic, selfRelation,
-  signInMembers, targetCandidate, targetGone, utcDay, uuid, workbench, noRelations,
+  signInMembers, targetCandidate, targetGone, utcDay, uuid, workbench, noRelations, refusalCode, expectUnknownTarget,
 } from "./support";
 import type {
   ConceptSourceChoice, ConceptsRead, CorrectLinkRequest, CorrectRelationRequest, LinkResult, MeaningLinkRead, RecordLinkRequest, RecordRelationRequest, RelationRead, RelationResult,
@@ -341,7 +341,7 @@ test("two independent meanings get a conditional directed relation and links to 
     expect(moved.target_snapshot).not.toBe(linked.target_snapshot);
     const stale = await replayText(owner, linkedClaim.request, reissue(linkedClaim.request.postData()!, { meaning: { concept: 2, meaning: 2, version: 1 }, target: choiceOf(targetCandidate(moved, "claim", claimBText)), target_snapshot: linked.target_snapshot }));
     expect(stale.ok, stale.text).toBe(false);
-    expect(stale.text).toContain(conflict);
+    expect(refusalCode(stale.text)).toEqual("ContextChanged");
 
     // The observer corrects relation 1 as a whole with a reason; the first version, its author, condition and source stay.
     const beforeCorrection = await reloadConcepts(observer);
@@ -370,7 +370,7 @@ test("two independent meanings get a conditional directed relation and links to 
     // A stale version is a definite conflict and writes nothing.
     const staleCorrection = await replayText(observer, corrected.request, reissue(corrected.request.postData()!, { version: 1 }));
     expect(staleCorrection.ok, staleCorrection.text).toBe(false);
-    expect(staleCorrection.text).toContain(conflict);
+    expect(refusalCode(staleCorrection.text)).toEqual("ContextChanged");
 
     // The owner retracts relation 2 with a reason; it stays as history, takes no further change, and its key is free again.
     const retracted = await retractRelation(owner, 2, `Not a real dependency ${tag}`);
@@ -390,7 +390,7 @@ test("two independent meanings get a conditional directed relation and links to 
     }
     const again = await replayText(owner, corrected.request, reissue(corrected.request.postData()!, { relation: 2, version: 1 }));
     expect(again.ok, again.text).toBe(false);
-    expect(again.text).toContain(retractedRelation);
+    expect(refusalCode(again.text)).toEqual("RecordRetracted");
     const recreated = await recordRelation(observer, { from: ends.to, relationType: "depends_on", to: ends.from, condition: "" });
     expect(recreated.result).toMatchObject({ relation: 3, version: 1 });
     await expect(relationItem(owner, 3)).toBeVisible(live);
@@ -428,7 +428,7 @@ test("two independent meanings get a conditional directed relation and links to 
     }
     const retractedLinkAgain = await replayText(owner, closedLink.request, reissue(closedLink.request.postData()!, { link_snapshot: (await reloadConcepts(owner)).link_snapshot }));
     expect(retractedLinkAgain.ok, retractedLinkAgain.text).toBe(false);
-    expect(retractedLinkAgain.text).toContain(retractedRelation);
+    expect(refusalCode(retractedLinkAgain.text)).toEqual("RecordRetracted");
 
     // Every recorded command was one content-free `concept` notification of this topic on the observer's stream: two concepts, three relations, four links, one relation
     // correction, one relation retraction, one link correction and one link retraction (the refused duplicate wrote nothing).
@@ -517,7 +517,7 @@ test("a private source or an access change shows nothing to anyone else: no sour
     const guessed = await replayText(observer, relation.request, reissue(relation.request.postData()!, { from: { concept: 2, meaning: 2, version: 1 }, to: { concept: 1, meaning: 1, version: 1 }, relation_type: "related_to", candidate_snapshot: (await reloadConcepts(observer)).candidate_snapshot, sources: [{ kind: "material", handle: 3, version: 1 }] }));
     const nothing = await replayText(observer, relation.request, reissue(relation.request.postData()!, { from: { concept: 2, meaning: 2, version: 1 }, to: { concept: 1, meaning: 1, version: 1 }, relation_type: "related_to", candidate_snapshot: (await reloadConcepts(observer)).candidate_snapshot, sources: [{ kind: "material", handle: 99, version: 1 }] }));
     expect(guessed.ok).toBe(false);
-    expect(guessed.text).toContain("The selected source is unavailable.");
+    expect(refusalCode(guessed.text)).toEqual("SourceUnavailable");
     expect(guessed).toEqual(nothing);
 
     // The owner's private material is withdrawn: nobody sees it on the owner's rows either, and the shared rows stay.
@@ -543,13 +543,13 @@ test("a private source or an access change shows nothing to anyone else: no sour
       const denied = await replayText(consultant, request, reissue(raw));
       const unknown = await replayText(consultant, request, reissue(raw, { topic_id: randomUUID() }));
       expect(denied.ok).toBe(false);
-      expect(denied.text).toContain("not found");
+      expectUnknownTarget(denied.text);
       expect(denied).toEqual(unknown);
       expect(denied.text).not.toContain(condition);
     }
     // A member's really captured read request, replayed with the consultant's session, answers `not found` and names nothing.
     const readDenied = await replayText(consultant, memberReadRequest, conceptsReadBody(topic));
-    expect(readDenied.text).toContain("not found");
+    expectUnknownTarget(readDenied.text);
     expect(readDenied.text).not.toContain(publicTitle);
     expect(readDenied.text).not.toContain(condition);
 
@@ -566,7 +566,7 @@ test("a private source or an access change shows nothing to anyone else: no sour
     const revoked = await replayText(observer, observerLink.request, rawObserverLink);
     const unknown = await replayText(observer, observerLink.request, reissue(rawObserverLink, { topic_id: randomUUID() }));
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(unknown);
     // Nothing was recorded twice and the removed author reads as a former member; the owner still reads everything.
     const finalRead = await reloadConcepts(owner);
@@ -625,7 +625,7 @@ test("a lost response to any relation or link command is recovered by the byte-i
     // A new request still naming the earlier candidate set is a definite conflict and writes nothing.
     const staleSet = await replayText(owner, recordedRelation.request, reissue(recordedRelation.body, { from: { concept: 2, meaning: 2, version: 1 }, to: { concept: 1, meaning: 1, version: 1 } }));
     expect(staleSet.ok, staleSet.text).toBe(false);
-    expect(staleSet.text).toContain(conflict);
+    expect(refusalCode(staleSet.text)).toEqual("ContextChanged");
 
     // 2. Correcting it commits but its response is lost.
     const correctedRelation = await lostThenConfirmed<RelationResult>(owner, relationItem(owner, 1), {
@@ -679,7 +679,7 @@ test("a lost response to any relation or link command is recovered by the byte-i
     // The target set moved: a new request naming the earlier set is a definite conflict, the pinned retry above was the original receipt.
     const staleTargets = await replayText(owner, linkLost.request, reissue(linkLost.body, { meaning: { concept: 2, meaning: 2, version: 1 } }));
     expect(staleTargets.ok, staleTargets.text).toBe(false);
-    expect(staleTargets.text).toContain(conflict);
+    expect(refusalCode(staleTargets.text)).toEqual("ContextChanged");
     expect(movedTargets.links).toHaveLength(1);
 
     // 5. Correcting the link to claim B commits but its response is lost.
@@ -731,7 +731,7 @@ test("a lost response to any relation or link command is recovered by the byte-i
     const revoked = await replayText(observer, observerCommand.request, raw);
     const unknown = await replayText(observer, observerCommand.request, reissue(raw, { topic_id: randomUUID() }));
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(unknown);
     const afterRemoval = await reloadConcepts(owner);
     expect(afterRemoval.links.map(entry => [entry.link, entry.recorded_by])).toEqual([[1, OWNER], [2, OWNER], [3, formerMember]]);

@@ -8,7 +8,7 @@ import {
   openOfficialView, openResultPreview, openWorkbench, poseClientQuestion, previewFirst, probe, recordClientAnswer, recordResultRelay, relayedBeforeOfficialization,
   reloadClientRelay, reloadReflected, replay, resultBoundary, resultExcluded, resultPreview, resultRelay, resultRelayConflict, resultRelayForm, resultRelayFormName, resultReview,
   reviewBeforeReconsideration, reviewNotRelayed, reviewNotRelayedSince, reviewRelayed, reviewRelayedAs, run, seedTopic, seedTopicAccounts, setupDecisionTopic, standingCurrent,
-  standingReconsidered, stateDecision, statusLine, topicRevoked, understanding, utcDay, utcMidnight, uuid, consensusOn, noResponse,
+  standingReconsidered, stateDecision, statusLine, topicRevoked, understanding, utcDay, utcMidnight, uuid, consensusOn, noResponse, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { ResultRelayResult } from "./support";
 
@@ -247,7 +247,7 @@ test("a member who is not related previews only the official content and records
     // The relay request of the earlier preview conflicts and writes nothing.
     const staleCurrent = await replay(consultant, relay1.request, freshCommand(relay1.payload));
     expect(staleCurrent.ok).toBe(false);
-    expect(staleCurrent.text).toContain(resultRelayConflict);
+    expect(refusalCode(staleCurrent.text)).toEqual("ContextChanged");
     expect(staleCurrent.text).not.toMatch(uuid);
     expect((await reloadClientRelay<ClientRelayView>(consultant)).result_relays).toHaveLength(1);
 
@@ -310,7 +310,7 @@ test("a member who is not related previews only the official content and records
     // Resending the version 1 relay of the earlier preview conflicts and writes nothing.
     const staleVersion = await replay(consultant, relay2.request, freshCommand(relay2.payload));
     expect(staleVersion.ok).toBe(false);
-    expect(staleVersion.text).toContain(resultRelayConflict);
+    expect(refusalCode(staleVersion.text)).toEqual("ContextChanged");
     const final = await reloadClientRelay<ClientRelayView>(consultant);
     expect(final.result_relays?.map(item => [item.result_relay, item.official_version, item.currency])).toEqual([
       [2, 1, { replaced: { current_official_version: 2 } }],
@@ -426,14 +426,14 @@ test("refused result relays write nothing: a topic without official content has 
     expect(JSON.parse(repeated.text)).toMatchObject({ result_relay: 1, official_version: 1 });
     const changed = await replay(consultant, relayReq.request, { request: { ...relayReq.payload.request, relayed_on_micros: utcMidnight(utcDay(1)) } });
     expect(changed.ok).toBe(false);
-    expect(changed.text).toContain(resultRelayConflict);
+    expect(refusalCode(changed.text)).toEqual("ContextChanged");
     expect((await reloadClientRelay<ClientRelayView>(consultant)).result_relays).toHaveLength(1);
 
     // A topic the consultant is not a member of answers like an unknown topic.
     const foreign = await refuse({ topic_id: outside.topic });
     const unknown = await refuse({ topic_id: randomUUID() });
     expect(foreign.ok).toBe(false);
-    expect(foreign.text).toContain("not found");
+    expectUnknownTarget(foreign.text);
     expect(foreign).toEqual(unknown);
     expect(foreign.text).not.toContain(outside.topic);
     await noLeaks(consultant, [outside.title]);
@@ -444,7 +444,7 @@ test("refused result relays write nothing: a topic without official content has 
     await expect(resultReview(consultant)).toHaveCount(0);
     const revoked = await replay(consultant, relayReq.request, relayReq.payload);
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(unknown);
     const remaining = await openClientRelay<ClientRelayView>(owner, topic);
     expect(remaining.value.result_relays?.map(item => [item.result_relay, item.relayer])).toEqual([[1, formerMember]]);

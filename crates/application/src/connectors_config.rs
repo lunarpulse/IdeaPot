@@ -35,11 +35,8 @@
 use crate::ports::connector::SecretFileName;
 use ideapot_domain::connector::git_repository_is_valid;
 use ideapot_domain::source::{connection_id_is_valid, ConnectorKind, SourceBoundary};
-use ideapot_wire::connector::{
-    ONLINE_ADDRESS_CONTROL, ONLINE_ADDRESS_EMPTY, ONLINE_ADDRESS_MAX_CHARS,
-    ONLINE_ADDRESS_NOT_ABSOLUTE, ONLINE_ADDRESS_NOT_ALLOWED, ONLINE_ADDRESS_QUERY,
-    ONLINE_ADDRESS_TOO_LONG, ONLINE_ADDRESS_USERINFO,
-};
+use ideapot_wire::connector::ONLINE_ADDRESS_MAX_CHARS;
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 use serde::Deserialize;
 use url::{Host, Url};
 
@@ -745,16 +742,20 @@ pub enum AddressProblem {
 }
 
 impl AddressProblem {
-    /// The sentence a member sees.
-    pub fn message(self) -> &'static str {
+    /// The code a member's screen words.
+    pub fn code(self) -> MessageCodeWire {
+        let field = RefusalFieldWire::OnlineAddress;
         match self {
-            Self::Empty => ONLINE_ADDRESS_EMPTY,
-            Self::Control => ONLINE_ADDRESS_CONTROL,
-            Self::TooLong => ONLINE_ADDRESS_TOO_LONG,
-            Self::NotAbsolute => ONLINE_ADDRESS_NOT_ABSOLUTE,
-            Self::UserInfo => ONLINE_ADDRESS_USERINFO,
-            Self::Query => ONLINE_ADDRESS_QUERY,
-            Self::NotAllowed => ONLINE_ADDRESS_NOT_ALLOWED,
+            Self::Empty => MessageCodeWire::Required { field },
+            Self::Control => MessageCodeWire::ControlCharacters { field },
+            Self::TooLong => MessageCodeWire::TooLong {
+                field,
+                limit: ONLINE_ADDRESS_MAX_CHARS as u64,
+            },
+            Self::NotAbsolute => MessageCodeWire::OnlineAddressNotAbsolute,
+            Self::UserInfo => MessageCodeWire::OnlineAddressUserinfo,
+            Self::Query => MessageCodeWire::OnlineAddressQuery,
+            Self::NotAllowed => MessageCodeWire::OnlineAddressNotAllowed,
         }
     }
 }
@@ -1188,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn addresses_are_refused_with_their_own_sentence() {
+    fn addresses_are_refused_with_their_own_code() {
         use AddressProblem::*;
         let cases = [
             ("", Empty),
@@ -1227,7 +1228,7 @@ mod tests {
         let exact = format!("http://connector-fake:8090/{}", "a".repeat(2048 - 27));
         assert_eq!(exact.chars().count(), 2048);
         assert!(address(&exact).is_ok());
-        let messages: std::collections::BTreeSet<_> = [
+        let codes = [
             Empty,
             Control,
             TooLong,
@@ -1236,9 +1237,10 @@ mod tests {
             Query,
             NotAllowed,
         ]
-        .map(AddressProblem::message)
-        .into();
-        assert_eq!(messages.len(), 7);
+        .map(AddressProblem::code);
+        for (index, code) in codes.iter().enumerate() {
+            assert!(!codes[index + 1..].contains(code), "{code:?} is shared");
+        }
     }
 
     #[test]

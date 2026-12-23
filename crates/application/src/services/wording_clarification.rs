@@ -30,10 +30,6 @@ use ideapot_domain::ai_session::{budget_block, BudgetBlock, ModelCallKind};
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{AiStaleReasonWire, JobKindWire, PerspectiveOmissionsWire, ProgressStageWire};
 
-const NOT_A_PERSON: &str = "Only a person can request an AI wording suggestion.";
-const NO_WORDING: &str = "There is no decision wording to clarify.";
-const NOT_RELATED: &str = "Only related members can request an AI wording suggestion.";
-
 /// Longest suggested wording, conditions or uncertainty, in characters.
 const MAX_FIELD_CHARS: usize = 4000;
 /// Most points where meaning or conditions may change.
@@ -103,7 +99,7 @@ fn premises_sendable(
         .any(|premise| lineage.contains_claim(*premise))
     {
         return Err(AiSessionCommandError::Invalid(
-            super::context_assembler::SOURCE_NOT_SENT.into(),
+            ideapot_wire::MessageCodeWire::SourceNotSent,
         ));
     }
     Ok(())
@@ -247,10 +243,14 @@ pub async fn suggest_wording_clarification_with_progress(
     } = request;
     let owner = principal_id(principal)?;
     if principal.actor.kind != ActorKind::Human {
-        return Err(AiSessionCommandError::Invalid(NOT_A_PERSON.into()));
+        return Err(AiSessionCommandError::Invalid(
+            ideapot_wire::MessageCodeWire::PersonRequired,
+        ));
     }
     if wording_version == 0 {
-        return Err(AiSessionCommandError::Invalid(NO_WORDING.into()));
+        return Err(AiSessionCommandError::Invalid(
+            ideapot_wire::MessageCodeWire::NoWording,
+        ));
     }
     let key = IdempotencyKey {
         principal_id: owner,
@@ -288,7 +288,9 @@ pub async fn suggest_wording_clarification_with_progress(
         return Err(AiSessionCommandError::NotFound);
     }
     if !topic_snapshot.facts.related.contains(&owner) {
-        return Err(AiSessionCommandError::Invalid(NOT_RELATED.into()));
+        return Err(AiSessionCommandError::Invalid(
+            ideapot_wire::MessageCodeWire::NotRelated,
+        ));
     }
     // A replay is served only after the requester was judged above.
     if let Some(receipt) = commit
@@ -337,8 +339,9 @@ pub async fn suggest_wording_clarification_with_progress(
     {
         return Err(AiSessionCommandError::Conflict);
     }
-    let (decision, decision_event) =
-        current_wording(&s1)?.ok_or_else(|| AiSessionCommandError::Invalid(NO_WORDING.into()))?;
+    let (decision, decision_event) = current_wording(&s1)?.ok_or(
+        AiSessionCommandError::Invalid(ideapot_wire::MessageCodeWire::NoWording),
+    )?;
     if decision.wording_version != wording_version {
         return Err(AiSessionCommandError::Conflict);
     }

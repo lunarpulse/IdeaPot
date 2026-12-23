@@ -88,12 +88,7 @@ pub(crate) fn handoff_reads(data: Option<Rc<HandoffCandidatesWire>>) -> LandingR
 /// export is in flight or its outcome unknown (with or without a preview),
 /// and while it says why the last export was refused.
 pub(crate) fn export_area_shown(previewed: bool, export: &ExportState) -> bool {
-    previewed
-        || export.attempt.busy()
-        || matches!(
-            export.outcome,
-            Some(ExportOutcome::Refused(_) | ExportOutcome::Declined(_))
-        )
+    previewed || export.attempt.busy() || matches!(export.outcome, Some(ExportOutcome::Refused(_)))
 }
 
 /// What the execution area's status line says: an unknown outcome (or that
@@ -109,9 +104,6 @@ fn export_status(export: &ExportState) -> Option<ExportLine> {
     }
     match &export.outcome {
         Some(ExportOutcome::Refused(text)) => Some(ExportLine::Refused(text.clone())),
-        Some(ExportOutcome::Declined(text)) => {
-            Some(ExportLine::Refused(Msg::ServerSentence(text.clone())))
-        }
         _ => None,
     }
 }
@@ -358,7 +350,9 @@ pub(crate) fn ChoiceForm(state: HandoffState, data: Rc<HandoffCandidatesWire>) -
         .unwrap_or_default();
     let status = (state.status)().map(|status| match status {
         ChoiceStatus::Form(status) => status,
-        ChoiceStatus::Said(message) => FormStatus::Rejected(t.get(message).into_owned()),
+        ChoiceStatus::Said(message) => {
+            FormStatus::Refused(Msg::FormRejectedText(t.get(message).into_owned()))
+        }
     });
     let error = |field: HandoffField| {
         issues
@@ -536,14 +530,8 @@ pub(crate) fn PreviewResult(
 ) -> Element {
     let t = use_text();
     let rows = vec![
-        PanelRow::new(
-            Msg::PermRecipient,
-            Msg::ServerSentence(request.target.clone()),
-        ),
-        PanelRow::new(
-            Msg::PermPurpose,
-            Msg::ServerSentence(request.purpose.clone()),
-        ),
+        PanelRow::new(Msg::PermRecipient, Msg::Verbatim(request.target.clone())),
+        PanelRow::new(Msg::PermPurpose, Msg::Verbatim(request.purpose.clone())),
         PanelRow::new(Msg::PermIncluded, Msg::PermIncludedValue),
         PanelRow::new(Msg::PermAllows, Msg::PermAllowsValue),
         PanelRow::new(Msg::PermCopies, Msg::PermCopiesValue),
@@ -634,7 +622,9 @@ pub(crate) fn ExecutionArea(state: HandoffState) -> Element {
     let status = export_status(&export).map(|line| match line {
         ExportLine::Unknown => FormStatus::Unknown,
         ExportLine::Edited => FormStatus::UnconfirmedEdited,
-        ExportLine::Refused(text) => FormStatus::Rejected(t.get(text).into_owned()),
+        ExportLine::Refused(text) => {
+            FormStatus::Refused(Msg::FormRejectedText(t.get(text).into_owned()))
+        }
     });
     rsx! {
         ExportArea { guidance, pending: export.attempt.pending, status, onexport: move |()| state.export() }
@@ -693,7 +683,7 @@ pub(crate) fn ExportResult(outcome: ExportOutcome, delivered: bool) -> Element {
                 p { id: "handoff-export-summary", role: "status", {t.get(Msg::RecordedEarlierLine { export }).into_owned()} }
             }
         },
-        ExportOutcome::Refused(_) | ExportOutcome::Declined(_) => rsx! {},
+        ExportOutcome::Refused(_) => rsx! {},
     }
 }
 
@@ -911,7 +901,9 @@ fn DeliveryDisclosure(
     let blocked = delivery.blocked_for(export);
     let status = delivery_status(&draft, &delivery, export).map(|status| match status {
         ChoiceStatus::Form(status) => status,
-        ChoiceStatus::Said(message) => FormStatus::Rejected(t.get(message).into_owned()),
+        ChoiceStatus::Said(message) => {
+            FormStatus::Refused(Msg::FormRejectedText(t.get(message).into_owned()))
+        }
     });
     // The landing of a recorded statement is the screen's
     // (`HandoffArea`): this form goes once its statement is settled.

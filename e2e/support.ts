@@ -4748,6 +4748,21 @@ export const formUnit = (scope: Scope, name: string) => formOpener(scope, name).
 /** The status line of a form that sent nothing because `count` of its fields need attention (the shared batch validation). */
 export const notSubmitted = (count: number) => `Not submitted: ${count} ${count === 1 ? "field needs" : "fields need"} attention.`;
 /** A form's status line after the server refused its submission with `sentence` (no field to name): the inputs stay. */
+/**
+ * The closed refusal code a server function answered with: the `code` of the error payload's `details` (a name, or `{ Name: { argument: value } }`),
+ * never a sentence. The payload's `message` is only the code's name and is not read.
+ */
+export function refusalCode(text: string): unknown {
+  const answer = JSON.parse(text) as { details?: { schema_version?: number; code?: unknown } };
+  expect(answer.details?.schema_version, text).toBe(1);
+  return answer.details?.code;
+}
+/** The two codes by which a missing and an out-of-scope target answer; the response of one is the response of the other. */
+const unknownTargetCodes = ["NotFound", "TopicUnavailable"];
+/** The answer refuses a target the caller may not know with the code that says no more than that. */
+export function expectUnknownTarget(text: string): void {
+  expect(unknownTargetCodes).toContain(refusalCode(text));
+}
 export const formRejected = (sentence: string) => `Not committed: ${sentence.replace(/\.$/, "")}. Your inputs are retained.`;
 /** Each control (a field, or a group of choices) is marked invalid and described by its problem (beside any hint it also carries). */
 export async function expectFieldProblems(problems: [Locator, string][]): Promise<void> {

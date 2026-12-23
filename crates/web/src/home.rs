@@ -7,6 +7,7 @@ use ideapot_kernel::Uuid;
 
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, InputControl, Tone};
 use crate::i18n::{use_text, Msg};
+use crate::refusal::{rejection_of, Rejection};
 use crate::routes::{open_topic, Route};
 
 #[cfg(feature = "web")]
@@ -25,8 +26,8 @@ pub fn Home() -> Element {
 /// How the last open-topic attempt ended, for the form's feedback line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OpenOutcome {
-    /// The server answered with a refusal (its sentence is shown as given).
-    Rejected(String),
+    /// The server answered with a refusal (worded from its code).
+    Rejected(Rejection),
     /// No answer arrived: the request is retained and sent again unchanged.
     Unknown,
 }
@@ -343,11 +344,13 @@ fn TopicHome() -> Element {
                                                     list_revision += 1;
                                                 }
                                             }
-                                            // The server answered: show its sentence. Anything
+                                            // The server answered: word its refusal. Anything
                                             // else is an unknown outcome; the retained request
                                             // goes out again unchanged.
-                                            Err(ServerFnError::ServerError { message, .. }) => {
-                                                outcome.set(Some(OpenOutcome::Rejected(message)));
+                                            Err(error @ ServerFnError::ServerError { .. }) => {
+                                                outcome.set(Some(OpenOutcome::Rejected(
+                                                    rejection_of(&error),
+                                                )));
                                             }
                                             Err(_) => outcome.set(Some(OpenOutcome::Unknown)),
                                         }
@@ -613,11 +616,12 @@ mod tests {
         held_reads::drive(&mut dom).await;
         assert_eq!(held_reads::sent(name).len(), 3);
         assert!(!dioxus_ssr::render(&dom).contains("Topic 1"));
-        held_reads::fail(name, "unavailable");
+        held_reads::fail(name, ideapot_wire::MessageCodeWire::Unavailable);
         held_reads::drive(&mut dom).await;
         assert!(
             dom.in_runtime(|| matches!(&*probe.view.peek(), (Some(Err(error)), cursor)
-            if error.contains("unavailable") && cursor.is_empty()))
+            if error.contains(&ideapot_wire::refusal_token(ideapot_wire::MessageCodeWire::Unavailable))
+                && cursor.is_empty()))
         );
         let html = dioxus_ssr::render(&dom);
         assert!(

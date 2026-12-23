@@ -152,9 +152,9 @@ enum AssistantCase {
     Exhausted,
     /// Every form of the panel with its problems.
     Problems,
-    /// A question the server refused with the given sentence (the AI model
+    /// A question the server refused with the given code (the AI model
     /// gave no usable answer, the topic changed, or the AI is not available).
-    Refused(&'static str),
+    Refused(MessageCodeWire),
     /// A question under way: sent, and waiting for the AI model for 7 seconds.
     Progressing,
 }
@@ -200,7 +200,7 @@ fn AssistantScreen(case: AssistantCase) -> Element {
                 session.set(Some(current));
             }
         }
-        if let AssistantCase::Refused(sentence) = case {
+        if let AssistantCase::Refused(code) = case {
             let mut ask = frame
                 .assistant
                 .forms
@@ -208,7 +208,7 @@ fn AssistantScreen(case: AssistantCase) -> Element {
                 .slot(ideapot_kernel::Uuid::nil())
                 .model;
             ask.write().draft.question = "What matters?".into();
-            ask.write().status = Some(FormStatus::Rejected(sentence.into()));
+            ask.write().status = Some(FormStatus::Rejected(crate::test_support::refusal(code)));
         }
         if case == AssistantCase::Progressing {
             use crate::assistant_forms::{AskCtx, AskEdit};
@@ -779,17 +779,17 @@ fn refusal_html(locale: UiLocale, error: &ServerFnError) -> String {
 fn refusal_renders_korean_and_identical_for_denied_missing_malformed() {
     // The real branch results of the topic read: a port NotFound (topic missing),
     // a port Denied, the access check saying no, an unresolvable id and a
-    // missing principal. Their messages differ; the screen must not.
+    // missing principal. Their payloads are the same code; so is the screen.
     use crate::routes::{topic_read_failure, topic_refused};
     use ideapot_application::PortError;
-    let denied = topic_read_failure(PortError::Denied, "topic access");
-    let missing = topic_read_failure(PortError::NotFound, "topic");
-    let malformed = topic_refused("not found");
-    let unauthenticated = topic_refused("unauthenticated");
+    let denied = topic_read_failure(PortError::Denied);
+    let missing = topic_read_failure(PortError::NotFound);
+    let malformed = topic_refused();
+    let unauthenticated = topic_refused();
     for error in [&denied, &missing, &malformed, &unauthenticated] {
         assert!(topic_read_refusal(error).is_some(), "{error}");
     }
-    assert_ne!(denied.to_string(), missing.to_string());
+    assert_eq!(denied.to_string(), missing.to_string());
     let denied_html = refusal_html(UiLocale::Ko, &denied);
     for other in [&missing, &malformed, &unauthenticated] {
         assert_eq!(denied_html, refusal_html(UiLocale::Ko, other));
@@ -866,15 +866,15 @@ fn korean_states_show_exactly_the_expected_text() {
         visible_text(&render(ko, Screen::Topics(Some(Ok(Vec::new()))))),
         "아직 사안이 없습니다. 사안을 열어 시작하세요."
     );
-    // The open-topic outcome: the server's sentence stays as given.
+    // The open-topic outcome: the catalog words the refusal's code.
     assert_eq!(
         visible_text(&render(
             ko,
             Screen::Outcome(Some(crate::home::OpenOutcome::Rejected(
-                "The title must not be empty".into()
+                crate::test_support::refusal(MessageCodeWire::Denied)
             )))
         )),
-        "사안을 열지 못했습니다: The title must not be empty"
+        "사안을 열지 못했습니다: 이 요청은 허용되지 않습니다."
     );
     assert_eq!(
         visible_text(&render(
@@ -884,7 +884,7 @@ fn korean_states_show_exactly_the_expected_text() {
         "사안이 열렸는지 확인하지 못했습니다. 다시 사안 열기를 누르면 같은 요청을 보내므로 두 번 열리지 않습니다."
     );
     // Refusal, generic refusal and a transient failure.
-    let refused = topic_read_refusal(&refused("not found", MessageCodeWire::TopicUnavailable));
+    let refused = topic_read_refusal(&refused(MessageCodeWire::TopicUnavailable));
     assert_eq!(
         visible_text(&render(ko, Screen::Problem(refused))),
         "사안을 열 수 없음 이 사안을 불러올 수 없습니다. 접근할 수 있어야 한다고 생각하면 작업 공간 관리자에게 문의하세요."
@@ -1139,8 +1139,8 @@ fn the_form_status_line_tells_every_outcome_in_korean() {
         ),
         (FormStatus::TopicUnavailable, "사안을 열 수 없음", "alert"),
         (
-            FormStatus::Rejected("Withdrawn".into()),
-            "기록하지 않았습니다: Withdrawn. 입력은 그대로 두었습니다.",
+            FormStatus::Rejected(crate::test_support::refusal(MessageCodeWire::Denied)),
+            "기록하지 않았습니다: 이 요청은 허용되지 않습니다. 입력은 그대로 두었습니다.",
             "alert",
         ),
     ] {
@@ -1915,34 +1915,34 @@ fn the_private_panel_renders_korean_in_every_state() {
     ] {
         assert!(problems.contains(text), "{text}: {problems}");
     }
-    // A refused question says its own sentence, for each refusal the server
-    // tells apart (an unusable answer, a changed topic, no AI for the topic);
-    // the English value is the positive control below.
+    // A refused question says its own sentence, for each refusal code the
+    // server tells apart (an unusable answer, a changed topic, no AI for the
+    // topic); the English value is the positive control below.
     let refusals = [
         (
-            crate::machine_text::AI_UNAVAILABLE,
+            MessageCodeWire::AiUnavailable,
             "AI 모델이 쓸 수 있는 답을 주지 않았습니다. 질문 예산은 줄지 않았고, 질문은 그대로 있으니 다시 시도하세요.",
             "The AI model did not return a usable answer. No question was used;",
         ),
         (
-            crate::machine_text::REQUEST_CONFLICT,
+            MessageCodeWire::RequestConflict,
             "답을 준비하는 동안 사안이 바뀌었습니다. 질문 예산은 줄지 않았으니 다시 물어보세요.",
             "The topic changed while the answer was being prepared. No question was used;",
         ),
         (
-            crate::machine_text::REQUEST_DENIED,
+            MessageCodeWire::Denied,
             "질문하지 않았습니다. 이 사안에서는 AI를 쓸 수 없습니다. 질문 예산은 줄지 않았습니다.",
             "Not asked: AI is not available for this topic. No question was used.",
         ),
     ];
     let refused: Vec<String> = refusals
         .iter()
-        .map(|&(sentence, korean, _)| {
+        .map(|&(code, korean, _)| {
             let html = render(
                 UiLocale::Ko,
-                Screen::Assistant(AssistantCase::Refused(sentence)),
+                Screen::Assistant(AssistantCase::Refused(code)),
             );
-            assert!(html.contains(korean), "{sentence}: {html}");
+            assert!(html.contains(korean), "{code:?}: {html}");
             html
         })
         .collect();
@@ -1976,13 +1976,13 @@ fn the_private_panel_renders_korean_in_every_state() {
     ] {
         assert!(english.contains(text), "{text}: {english}");
     }
-    for (sentence, korean, english) in refusals {
+    for (code, korean, english) in refusals {
         let refused = render(
             UiLocale::En,
-            Screen::Assistant(AssistantCase::Refused(sentence)),
+            Screen::Assistant(AssistantCase::Refused(code)),
         );
-        assert!(refused.contains(english), "{sentence}: {refused}");
-        assert!(!refused.contains(korean), "{sentence}: {refused}");
+        assert!(refused.contains(english), "{code:?}: {refused}");
+        assert!(!refused.contains(korean), "{code:?}: {refused}");
     }
     assert!(
         !english_values_missing_from(&english).is_empty(),
@@ -2642,7 +2642,7 @@ fn ExpertSurfacesScreen() -> Element {
             question: "본문".to_owned(),
             reason: "본문".to_owned(),
             limit: Msg::ExpertLimitSpent,
-            status: Some(FormStatus::Rejected("request denied".into())),
+            status: Some(FormStatus::Rejected(crate::test_support::refusal(MessageCodeWire::Denied))),
             busy: false,
         }
         SentRequestsSection {
@@ -2682,7 +2682,7 @@ fn ExpertSurfacesScreen() -> Element {
             base: "decline".to_owned(),
             requester: "tracer_owner".to_owned(),
             draft: DeclineDraft::default(),
-            status: Some(FormStatus::Rejected("request denied".into())),
+            status: Some(FormStatus::Rejected(crate::test_support::refusal(MessageCodeWire::Denied))),
             busy: false,
         }
         BreadthFormView {
@@ -2703,7 +2703,7 @@ fn ExpertSurfacesScreen() -> Element {
             proposals,
             draft: review,
             issues: Issues::new(vec![Issue { field: ReviewField::Included, message: Msg::IncludeAtLeastOne }]),
-            status: Some(FormStatus::Rejected("These proposals are out of date".into())),
+            status: Some(FormStatus::Rejected(crate::test_support::refusal(MessageCodeWire::ProposalsOutOfDate))),
             busy: false,
         }
         KeyQuestionProposals {

@@ -1,9 +1,12 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Shared web command machinery: how a submission failed and the retained
 //! request that keeps its command id until the server settles it.
+use crate::i18n::Msg;
+use crate::refusal::{rejection_of, Rejection};
 use crate::workbench::Fields;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
+use ideapot_wire::MessageCodeWire;
 
 #[cfg(feature = "server")]
 pub(crate) fn topic_command_ports(
@@ -13,11 +16,11 @@ pub(crate) fn topic_command_ports(
         commit: state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         reads: state
             .workbench_read
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         ids: state.id_port.as_ref(),
         clock: state.clock_port.as_ref(),
     })
@@ -32,22 +35,19 @@ pub(crate) enum Failure {
     /// Not recorded: the topic or the target changed. The next explicit
     /// reload forgets the command.
     Conflict,
-    /// Not recorded, in the server's wording (an unavailable topic says so).
-    Rejected(String),
+    /// Not recorded, for the refusal's code (an unavailable topic says so).
+    Rejected(Rejection),
 }
 
 pub(crate) fn failure(error: &ServerFnError) -> Failure {
-    match error {
-        ServerFnError::ServerError { message, .. } => match message.as_str() {
-            crate::machine_text::CONFLICT => Failure::Conflict,
-            crate::machine_text::NOT_FOUND => {
-                Failure::Rejected(crate::machine_text::UNAVAILABLE.into())
-            }
-            crate::machine_text::TOPIC_WORKBENCH_UNAVAILABLE
-            | crate::machine_text::SERVICE_UNAVAILABLE => Failure::Unknown,
-            other => Failure::Rejected(other.into()),
-        },
-        _ => Failure::Unknown,
+    if !matches!(error, ServerFnError::ServerError { .. }) {
+        return Failure::Unknown;
+    }
+    let rejection = rejection_of(error);
+    match rejection.code() {
+        Some(MessageCodeWire::ContextChanged) => Failure::Conflict,
+        Some(MessageCodeWire::Unavailable) => Failure::Unknown,
+        _ => Failure::Rejected(rejection),
     }
 }
 
@@ -165,6 +165,9 @@ pub(crate) struct Outcome {
     pub(crate) seq: u64,
     pub(crate) success: bool,
     pub(crate) text: String,
+    /// A refusal the catalog words in the screen's locale; `text` is then
+    /// empty.
+    pub(crate) refusal: Option<Rejection>,
 }
 
 /// A command controller's retained request. The controller stays mounted
@@ -238,7 +241,24 @@ impl<T: Command + 'static> Controller<T> {
     pub(crate) fn report(mut self, success: bool, text: String) {
         let seq = *self.seq.peek() + 1;
         self.seq.set(seq);
-        self.outcome.set(Some(Outcome { seq, success, text }));
+        self.outcome.set(Some(Outcome {
+            seq,
+            success,
+            text,
+            refusal: None,
+        }));
+    }
+
+    /// Reports a refusal; the line words it from the catalog.
+    pub(crate) fn refuse(mut self, refusal: Rejection) {
+        let seq = *self.seq.peek() + 1;
+        self.seq.set(seq);
+        self.outcome.set(Some(Outcome {
+            seq,
+            success: false,
+            text: String::new(),
+            refusal: Some(refusal),
+        }));
     }
 
     /// Clears the previous result before a request is sent.
@@ -254,7 +274,7 @@ impl<T: Command + 'static> Controller<T> {
     /// Settles a sent request: the confirmed result, or `None` after a
     /// definitive failure was reported or an unknown outcome was kept for
     /// confirmation.
-    pub(crate) fn settle<R>(mut self, sent: Result<R, ServerFnError>, conflict: &str) -> Option<R> {
+    pub(crate) fn settle<R>(mut self, sent: Result<R, ServerFnError>) -> Option<R> {
         match sent {
             Ok(result) => {
                 self.retry.write().succeeded();
@@ -265,12 +285,12 @@ impl<T: Command + 'static> Controller<T> {
             Err(error) => {
                 let failure = failure(&error);
                 self.retry.write().failed(&failure);
-                if let Some(text) = match &failure {
-                    Failure::Conflict => Some(conflict.into()),
-                    Failure::Unknown => None,
-                    Failure::Rejected(text) => Some(text.clone()),
-                } {
-                    self.report(false, text);
+                match &failure {
+                    Failure::Conflict => {
+                        self.refuse(Rejection::of(MessageCodeWire::ContextChanged))
+                    }
+                    Failure::Unknown => {}
+                    Failure::Rejected(refusal) => self.refuse(*refusal),
                 }
                 None
             }
@@ -291,6 +311,7 @@ pub(crate) fn OutcomeLine(id: String, slot: Signal<Option<Outcome>>) -> Element 
 
 #[component]
 fn OutcomeText(id: String, outcome: Outcome) -> Element {
+    let t = crate::i18n::use_text();
     if outcome.success {
         rsx! {
             p { id: "{id}-result", role: "status", tabindex: "-1",
@@ -298,6 +319,8 @@ fn OutcomeText(id: String, outcome: Outcome) -> Element {
                 "{outcome.text}"
             }
         }
+    } else if let Some(refusal) = outcome.refusal {
+        rsx! { p { id: "{id}-error", role: "alert", "{t.get(Msg::Refused(refusal))}" } }
     } else {
         rsx! { p { id: "{id}-error", role: "alert", "{outcome.text}" } }
     }
@@ -362,7 +385,7 @@ mod tests {
             .resubmit(1, say("hello"))
             .expect("free")
             .expect("not in flight");
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&Failure::Rejected(Rejection::unknown()));
         // A rejected request is retained for unchanged input and replaced by a
         // new command for changed input.
         let same = retry
@@ -370,7 +393,7 @@ mod tests {
             .expect("free")
             .expect("not in flight");
         assert_eq!(same, first);
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&Failure::Rejected(Rejection::unknown()));
         let other = retry
             .resubmit(1, say("other"))
             .expect("free")

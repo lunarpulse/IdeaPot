@@ -23,7 +23,7 @@ use crate::{
 };
 use ideapot_domain::ai_session::{expert_recipient_eligible, ModelCallKind};
 use ideapot_kernel::sha2::{Digest, Sha256};
-use ideapot_wire::{JobKindWire, ProgressStageWire};
+use ideapot_wire::{JobKindWire, MessageCodeWire, ProgressStageWire};
 
 const MAX_AREAS: usize = 5;
 const MAX_AREA_CHARS: usize = 80;
@@ -32,7 +32,11 @@ const MAX_AREA_CHARS: usize = 80;
 /// request reads nothing and calls no model.
 fn validate_areas(areas: Vec<CheckArea>) -> Result<Vec<CheckArea>, AiSessionCommandError> {
     if areas.len() > MAX_AREAS {
-        return Err(AiSessionCommandError::Invalid("Use at most 5 areas".into()));
+        return Err(AiSessionCommandError::Invalid(
+            MessageCodeWire::TooManyAreas {
+                limit: MAX_AREAS as u64,
+            },
+        ));
     }
     let mut validated = Vec::with_capacity(areas.len());
     let mut seen = BTreeSet::new();
@@ -40,24 +44,24 @@ fn validate_areas(areas: Vec<CheckArea>) -> Result<Vec<CheckArea>, AiSessionComm
         let label = match super::one_line(&area.label, MAX_AREA_CHARS) {
             Ok(label) => label,
             Err(LineProblem::Empty) => {
-                return Err(AiSessionCommandError::Invalid(
-                    "Name every area or remove it".into(),
-                ))
+                return Err(AiSessionCommandError::Invalid(MessageCodeWire::AreaBlank))
             }
             Err(LineProblem::Control) => {
                 return Err(AiSessionCommandError::Invalid(
-                    "Keep each area name on one line".into(),
+                    MessageCodeWire::AreaMultiline,
                 ))
             }
             Err(LineProblem::TooLong) => {
                 return Err(AiSessionCommandError::Invalid(
-                    "Keep each area name to 80 characters or fewer".into(),
+                    MessageCodeWire::AreaTooLong {
+                        limit: MAX_AREA_CHARS as u64,
+                    },
                 ))
             }
         };
         if !seen.insert(ideapot_wire::normalize_reuse_question(label)) {
             return Err(AiSessionCommandError::Invalid(
-                "Area names must be different".into(),
+                MessageCodeWire::DuplicateArea,
             ));
         }
         validated.push(CheckArea {

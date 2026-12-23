@@ -12,6 +12,8 @@
 //! relays newest first; the S-02 official read adds the latest relay. Neither
 //! carries an execution fact, an identifier or a viewer-specific field.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -73,12 +75,14 @@ const D: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, B, C, D];
 
-const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
-const RESULT_DATE: &str = "Enter the date the result was relayed as YYYY-MM-DD.";
-const PREVIEW_FIRST: &str = "Preview the current official version before recording a relay.";
-const NO_OFFICIAL: &str = "There is no official content to relay yet. A result can be relayed to the client only after the decision is officialized.";
-const AFTER_TODAY: &str = "The date the result was relayed cannot be later than today.";
-const BEFORE_OFFICIAL: &str = "The date the result was relayed cannot be earlier than the day this official version was officialized.";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const RESULT_DATE: MessageCodeWire = MessageCodeWire::DateFormat {
+    field: RefusalFieldWire::ClientRelayedOn,
+};
+const PREVIEW_FIRST: MessageCodeWire = MessageCodeWire::PreviewFirst;
+const NO_OFFICIAL: MessageCodeWire = MessageCodeWire::RelayNeedsOfficial;
+const AFTER_TODAY: MessageCodeWire = MessageCodeWire::ResultRelayedInFuture;
+const BEFORE_OFFICIAL: MessageCodeWire = MessageCodeWire::ResultRelayedBeforeOfficial;
 const FORMER: &str = "a former member";
 
 const WORDING: &str = "Run the bounded pilot";
@@ -109,8 +113,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {

@@ -9,6 +9,8 @@ use ideapot_application::{
     testkit::{commit_memory::MemoryCommitPort, conformance::persistence::CommitStage},
     *,
 };
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{sharing::*, understanding::*, workbench::*};
 use parking_lot::Mutex;
 use std::sync::{
@@ -566,9 +568,7 @@ async fn revision_rejects_invalid_inputs_authority_and_stale_versions_without_ef
         (
             f.member,
             revision(material, 1),
-            WorkbenchError::Invalid(
-                "Only the registrant can register a new version of material".into(),
-            ),
+            WorkbenchError::Invalid(MessageCodeWire::RevisionNotRegistrant),
         ),
         (f.member, revision(private, 1), WorkbenchError::NotFound),
         (
@@ -1153,16 +1153,14 @@ async fn withdrawal_and_access_loss_react_atomically_with_source_causation() {
         ] {
             assert_eq!(
                 f.retry(f.owner, f.request(action)).await,
-                Err(WorkbenchError::Invalid(
-                    "Withdrawn or unavailable material cannot be cited as evidence".into()
-                ))
+                Err(WorkbenchError::Invalid(MessageCodeWire::EvidenceWithdrawn))
             );
         }
         if lost {
             assert_eq!(
                 f.retry(f.member, f.request(access_loss(material))).await,
                 Err(WorkbenchError::Invalid(
-                    "You have already reported original location access loss".into()
+                    MessageCodeWire::AccessLossAlreadyReported
                 ))
             );
             f.execute(access_loss(material)).await; // another reporter is permitted
@@ -1243,7 +1241,7 @@ async fn withdrawal_requires_registrant_and_nonblank_reason_without_committing()
     assert_eq!(
         f.retry(f.member, f.request(withdrawal(material))).await,
         Err(WorkbenchError::Invalid(
-            "Only the registrant can withdraw this material".into()
+            MessageCodeWire::WithdrawNotRegistrant
         ))
     );
     for action in [
@@ -1258,7 +1256,9 @@ async fn withdrawal_requires_registrant_and_nonblank_reason_without_committing()
     ] {
         assert_eq!(
             f.retry(f.owner, f.request(action)).await,
-            Err(WorkbenchError::Invalid("A reason is required".into()))
+            Err(WorkbenchError::Invalid(MessageCodeWire::Required {
+                field: RefusalFieldWire::Reason
+            }))
         );
     }
     assert_eq!(f.store.event_count(), count);
@@ -1503,15 +1503,13 @@ async fn private_revision_refuses_every_active_direct_share_and_succeeds_after_a
         let count = f.store.event_count();
         assert_eq!(
             f.retry(f.owner, f.request(revision(material, 1))).await,
-            Err(WorkbenchError::Invalid(
-                "Stop sharing this material before revising it".into()
-            ))
+            Err(WorkbenchError::Invalid(MessageCodeWire::StopSharingFirst))
         );
         assert_eq!(f.store.event_count(), count);
         assert_eq!(f.workbench().read(f.owner, f.topic).await.unwrap(), owner);
         assert_eq!(f.workbench().read(f.member, f.topic).await.unwrap(), member);
         assert!(
-            matches!(f.retry(f.member, f.request(revision(material, 1))).await, Err(WorkbenchError::Invalid(message)) if !message.contains("Stop sharing"))
+            matches!(f.retry(f.member, f.request(revision(material, 1))).await, Err(WorkbenchError::Invalid(code)) if code != MessageCodeWire::StopSharingFirst)
         );
     }
     f.stop_share(second_share).await;

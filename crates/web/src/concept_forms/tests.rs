@@ -8,6 +8,7 @@ use crate::relation_list::tests::{
 };
 use crate::test_support::has_uuid;
 use crate::topic_frame::FrameLatch;
+use ideapot_wire::MessageCodeWire;
 
 const TOPIC: u128 = 7;
 
@@ -120,7 +121,7 @@ fn lost() -> ServerFnError {
 }
 
 fn conflict() -> ServerFnError {
-    ServerFnError::new(crate::machine_text::CONFLICT)
+    crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged)
 }
 
 fn receipt(concept: u64, meaning: u64, version: u64) -> ConceptResultWire {
@@ -1896,21 +1897,23 @@ fn linked(html: &str, id: &str, message: &str) -> bool {
         && html.contains(message)
 }
 
-/// The concept form drawn with the server's `message` on `field`.
-fn linked_on(kind: ConceptKind, field: ConceptField, message: &str) -> bool {
+/// The concept form drawn with the refusal of `code` on `field`.
+fn linked_on(kind: ConceptKind, field: ConceptField, code: MessageCodeWire) -> bool {
     let read = account_read();
+    let refusal = crate::test_support::refusal(code);
+    let message = crate::test_support::said(code);
     let mut shown = shown(kind, ConceptDraft::default(), Candidates::of(&read));
     shown.issues = vec![Issue {
         field,
-        message: Msg::ServerSentence(message.into()),
+        message: Msg::Refused(refusal),
     }];
-    shown.status = Some(FormStatus::Rejected(message.into()));
+    shown.status = Some(FormStatus::Rejected(refusal));
     let base = match kind {
         ConceptKind::Create => "create-concept",
         ConceptKind::Add => "add-meaning-1",
         ConceptKind::Correct => "correct-meaning-1",
     };
-    linked(&view(shown), &field.id(base), message)
+    linked(&view(shown), &field.id(base), &message)
 }
 
 /// The relation and link forms, in the order the mappings list them, with
@@ -1975,78 +1978,85 @@ fn change_view(
     dioxus_ssr::render(&dom)
 }
 
-/// The relation or link form drawn with the server's `message` on `field`.
-fn linked_on_change(kind: ChangeFormKind, field: ChangeField, message: &str) -> bool {
+/// The relation or link form drawn with the refusal of `code` on `field`.
+fn linked_on_change(kind: ChangeFormKind, field: ChangeField, code: MessageCodeWire) -> bool {
+    let refusal = crate::test_support::refusal(code);
     let html = change_view(
         kind,
         ChangeDraft::default(),
         ChangeRead::of(&screen_read()),
         vec![Issue {
             field,
-            message: Msg::ServerSentence(message.into()),
+            message: Msg::Refused(refusal),
         }],
-        Some(FormStatus::Rejected(message.into())),
+        Some(FormStatus::Rejected(refusal)),
     );
-    linked(&html, &field.id(base_of(kind)), message)
+    linked(
+        &html,
+        &field.id(base_of(kind)),
+        &crate::test_support::said(code),
+    )
 }
 
 /// The field each relation or link form (in [`CHANGE_FORMS`] order) maps
-/// `message` to.
-fn change_fields(message: &str) -> [Option<ChangeField>; 6] {
+/// the refusal of `code` to.
+fn change_fields(code: MessageCodeWire) -> [Option<ChangeField>; 6] {
+    let refusal = crate::test_support::refusal(code);
     [
-        RecordRelationSpec::server_field(message),
-        CorrectRelationSpec::server_field(message),
-        RetractRelationSpec::server_field(message),
-        RecordLinkSpec::server_field(message),
-        CorrectLinkSpec::server_field(message),
-        RetractLinkSpec::server_field(message),
+        RecordRelationSpec::server_field(refusal),
+        CorrectRelationSpec::server_field(refusal),
+        RetractRelationSpec::server_field(refusal),
+        RecordLinkSpec::server_field(refusal),
+        CorrectLinkSpec::server_field(refusal),
+        RetractLinkSpec::server_field(refusal),
     ]
 }
 
-/// For each of the nine forms that maps `message` (the concept forms, then
+/// For each of the nine forms that maps `code` (the concept forms, then
 /// the relation and link forms): whether it shows it on the field's control.
 /// `None` where the form does not map it.
-fn linked_per_form(message: &str) -> [Option<bool>; 9] {
+fn linked_per_form(code: MessageCodeWire) -> [Option<bool>; 9] {
+    let refusal = crate::test_support::refusal(code);
     let concept = [
-        CreateConceptSpec::server_field(message)
-            .map(|field| linked_on(ConceptKind::Create, field, message)),
-        AddMeaningSpec::server_field(message)
-            .map(|field| linked_on(ConceptKind::Add, field, message)),
-        CorrectMeaningSpec::server_field(message)
-            .map(|field| linked_on(ConceptKind::Correct, field, message)),
+        CreateConceptSpec::server_field(refusal)
+            .map(|field| linked_on(ConceptKind::Create, field, code)),
+        AddMeaningSpec::server_field(refusal).map(|field| linked_on(ConceptKind::Add, field, code)),
+        CorrectMeaningSpec::server_field(refusal)
+            .map(|field| linked_on(ConceptKind::Correct, field, code)),
     ];
-    let change = change_fields(message);
+    let change = change_fields(code);
     let mut found = [None; 9];
     found[..3].copy_from_slice(&concept);
     for (index, ((kind, _), field)) in CHANGE_FORMS.iter().zip(change).enumerate() {
-        found[3 + index] = field.map(|field| linked_on_change(*kind, field, message));
+        found[3 + index] = field.map(|field| linked_on_change(*kind, field, code));
     }
     found
 }
 
-/// Whether the server's `message` shows on every S-06 form that maps it, and
+/// Whether the refusal of `code` shows on every S-06 form that maps it, and
 /// on at least one.
-pub(crate) fn server_message_is_linked(message: &str) -> bool {
-    let found = linked_per_form(message);
+pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+    let found = linked_per_form(code);
     found.iter().flatten().any(|linked| *linked) && found.iter().flatten().all(|linked| *linked)
 }
 
-/// A server sentence and the field each form puts it on: the concept forms
+/// A refusal and the field each form puts it on: the concept forms
 /// (creation, added meaning, correction) and the relation and link forms (in
 /// [`CHANGE_FORMS`] order).
 struct Mapping {
-    message: &'static str,
+    code: MessageCodeWire,
     concept: [Option<ConceptField>; 3],
     change: [Option<ChangeField>; 6],
 }
 
-/// Every S-06 server sentence a form maps, written out form by form.
+/// Every S-06 refusal a form maps, written out form by form.
 fn expected_mappings() -> Vec<Mapping> {
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
     use ChangeField::{Condition, Reason as ChangeReason, Target, To};
     use ConceptField::{Meaning, Reason, Sources, Term};
     let none = [None; 6];
-    let row = |message, concept, change| Mapping {
-        message,
+    let row = |code, concept, change| Mapping {
+        code,
         concept,
         change,
     };
@@ -2080,181 +2090,142 @@ fn expected_mappings() -> Vec<Mapping> {
         None,
     ];
     vec![
-        row("Enter the term.", term, none),
+        row(C::Required { field: F::Term }, term, none),
+        row(C::ControlCharacters { field: F::Term }, term, none),
         row(
-            "Remove control characters and line breaks from the term.",
+            C::TooLong {
+                field: F::Term,
+                limit: 120,
+            },
             term,
             none,
         ),
-        row("Keep the term to 120 characters or fewer.", term, none),
-        row("Enter the meaning.", meaning, none),
-        row("Remove control characters from the meaning.", meaning, none),
+        row(C::Required { field: F::Meaning }, meaning, none),
+        row(C::ControlCharacters { field: F::Meaning }, meaning, none),
         row(
-            "Keep the meaning to 4000 characters or fewer.",
+            C::TooLong {
+                field: F::Meaning,
+                limit: 4000,
+            },
             meaning,
             none,
         ),
-        row("Enter why the meaning is corrected.", correction, none),
         row(
-            "Remove control characters from the reason.",
+            C::Required {
+                field: F::CorrectionReason,
+            },
             correction,
+            none,
+        ),
+        row(
+            C::ControlCharacters {
+                field: F::CorrectionReason,
+            },
+            correction,
+            none,
+        ),
+        row(
+            C::TooLong {
+                field: F::CorrectionReason,
+                limit: 1000,
+            },
+            correction,
+            none,
+        ),
+        row(
+            C::Required {
+                field: F::ConceptChangeReason,
+            },
+            [None; 3],
             change_reason,
         ),
         row(
-            "Keep the reason to 1000 characters or fewer.",
-            correction,
+            C::ControlCharacters {
+                field: F::ConceptChangeReason,
+            },
+            [None; 3],
             change_reason,
         ),
-        row("Enter why this is changed.", [None; 3], change_reason),
-        row("Enter the condition.", [None; 3], condition),
         row(
-            "Remove control characters from the condition.",
+            C::TooLong {
+                field: F::ConceptChangeReason,
+                limit: 1000,
+            },
+            [None; 3],
+            change_reason,
+        ),
+        row(
+            C::Required {
+                field: F::ConceptCondition,
+            },
             [None; 3],
             condition,
         ),
         row(
-            "Keep the condition to 4000 characters or fewer.",
+            C::ControlCharacters {
+                field: F::ConceptCondition,
+            },
             [None; 3],
             condition,
         ),
         row(
-            "Choose at most 10 sources.",
+            C::TooLong {
+                field: F::ConceptCondition,
+                limit: 4000,
+            },
+            [None; 3],
+            condition,
+        ),
+        row(
+            C::TooManySources,
             [Some(Sources), Some(Sources), Some(Sources)],
             sources,
         ),
         row(
-            "Choose each source only once.",
+            C::DuplicateSource,
             [Some(Sources), Some(Sources), Some(Sources)],
             sources,
         ),
         row(
-            "The selected source is unavailable.",
+            C::SourceUnavailable,
             [Some(Sources), Some(Sources), Some(Sources)],
             sources,
         ),
         row(
-            "The selected target is unavailable.",
+            C::TargetUnavailable,
             [None; 3],
             [None, None, None, Some(Target), Some(Target), None],
         ),
         row(
-            "A meaning cannot be related to itself.",
+            C::MeaningSelfRelation,
             [None; 3],
             [Some(To), Some(To), None, None, None, None],
         ),
     ]
 }
 
-/// The table's S-06 rows, written out in its order: a reason sentence once
-/// for a meaning's correction and once for a relation's or link's change.
-fn expected_rows() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("Enter the term.", crate::machine_text::CONCEPT_TERM),
-        (
-            "Remove control characters and line breaks from the term.",
-            crate::machine_text::CONCEPT_TERM,
-        ),
-        (
-            "Keep the term to 120 characters or fewer.",
-            crate::machine_text::CONCEPT_TERM,
-        ),
-        ("Enter the meaning.", crate::machine_text::CONCEPT_MEANING),
-        (
-            "Remove control characters from the meaning.",
-            crate::machine_text::CONCEPT_MEANING,
-        ),
-        (
-            "Keep the meaning to 4000 characters or fewer.",
-            crate::machine_text::CONCEPT_MEANING,
-        ),
-        (
-            "Enter why the meaning is corrected.",
-            crate::machine_text::CONCEPT_REASON,
-        ),
-        (
-            "Remove control characters from the reason.",
-            crate::machine_text::CONCEPT_REASON,
-        ),
-        (
-            "Keep the reason to 1000 characters or fewer.",
-            crate::machine_text::CONCEPT_REASON,
-        ),
-        (
-            "Enter why this is changed.",
-            crate::machine_text::CONCEPT_CHANGE_REASON,
-        ),
-        (
-            "Remove control characters from the reason.",
-            crate::machine_text::CONCEPT_CHANGE_REASON,
-        ),
-        (
-            "Keep the reason to 1000 characters or fewer.",
-            crate::machine_text::CONCEPT_CHANGE_REASON,
-        ),
-        (
-            "Enter the condition.",
-            crate::machine_text::CONCEPT_CONDITION,
-        ),
-        (
-            "Remove control characters from the condition.",
-            crate::machine_text::CONCEPT_CONDITION,
-        ),
-        (
-            "Keep the condition to 4000 characters or fewer.",
-            crate::machine_text::CONCEPT_CONDITION,
-        ),
-        (
-            "Choose at most 10 sources.",
-            crate::machine_text::CONCEPT_SOURCES,
-        ),
-        (
-            "Choose each source only once.",
-            crate::machine_text::CONCEPT_SOURCES,
-        ),
-        (
-            "The selected source is unavailable.",
-            crate::machine_text::CONCEPT_SOURCES,
-        ),
-        (
-            "The selected target is unavailable.",
-            crate::machine_text::CONCEPT_LINKED_TARGET,
-        ),
-        (
-            "A meaning cannot be related to itself.",
-            crate::machine_text::CONCEPT_TO,
-        ),
-    ]
-}
-
 #[test]
-fn every_s06_server_sentence_has_its_explicit_form_and_field() {
-    assert_eq!(
-        CONCEPT_SOURCE_UNAVAILABLE,
-        "The selected source is unavailable."
-    );
-    assert_eq!(
-        CONCEPT_TARGET_UNAVAILABLE,
-        "The selected target is unavailable."
-    );
+fn every_s06_refusal_has_its_explicit_form_and_field() {
     for Mapping {
-        message,
+        code,
         concept,
         change,
     } in expected_mappings()
     {
+        let refusal = crate::test_support::refusal(code);
         assert_eq!(
             [
-                CreateConceptSpec::server_field(message),
-                AddMeaningSpec::server_field(message),
-                CorrectMeaningSpec::server_field(message),
+                CreateConceptSpec::server_field(refusal),
+                AddMeaningSpec::server_field(refusal),
+                CorrectMeaningSpec::server_field(refusal),
             ],
             concept,
-            "concept forms: {message}"
+            "concept forms: {code:?}"
         );
         assert_eq!(
-            change_fields(message),
+            change_fields(code),
             change,
-            "relation and link forms: {message}"
+            "relation and link forms: {code:?}"
         );
         // And the drawn control of each mapping form shows it.
         let mut drawn = [None; 9];
@@ -2264,53 +2235,31 @@ fn every_s06_server_sentence_has_its_explicit_form_and_field() {
         for (index, field) in change.iter().enumerate() {
             drawn[3 + index] = field.map(|_| true);
         }
-        assert_eq!(linked_per_form(message), drawn, "{message}");
+        assert_eq!(linked_per_form(code), drawn, "{code:?}");
     }
-    // The table's S-06 rows are exactly these, no more and no fewer.
-    let names = [
-        crate::machine_text::CONCEPT_TERM,
-        crate::machine_text::CONCEPT_MEANING,
-        crate::machine_text::CONCEPT_REASON,
-        crate::machine_text::CONCEPT_SOURCES,
-        crate::machine_text::CONCEPT_FROM,
-        crate::machine_text::CONCEPT_RELATION_TYPE,
-        crate::machine_text::CONCEPT_TO,
-        crate::machine_text::CONCEPT_CONDITION,
-        crate::machine_text::CONCEPT_LINKED_TARGET,
-        crate::machine_text::CONCEPT_CHANGE_REASON,
-    ];
-    let rows: Vec<(&str, &str)> = crate::machine_text::SERVER_FIELD_ERRORS
-        .iter()
-        .filter(|(_, name)| names.contains(name))
-        .copied()
-        .collect();
-    assert_eq!(rows, expected_rows());
-    // No other sentence of the table is mapped by any of the nine forms (the
-    // S-02 change reason among them: its name is not this screen's).
-    let mapped: Vec<&str> = expected_mappings().iter().map(|row| row.message).collect();
-    for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-        if mapped.contains(message) {
+    // No other closed code is mapped by any of the nine forms (the S-02
+    // change reason among them: its field is not this screen's).
+    let mapped: Vec<MessageCodeWire> = expected_mappings().iter().map(|row| row.code).collect();
+    for code in MessageCodeWire::SAMPLES {
+        if mapped.contains(code) {
             continue;
         }
-        assert_eq!(linked_per_form(message), [None; 9], "{message}");
+        assert_eq!(linked_per_form(*code), [None; 9], "{code:?}");
     }
-    assert!(crate::machine_text::SERVER_FIELD_ERRORS
-        .contains(&("A change reason is required", "Change reason")));
-    // Negative controls: sentences that are not exactly the server's are tied
-    // to nothing, and the check finds a control without the sentence.
+    // Negative controls: codes of other forms' fields are tied to nothing,
+    // and the check finds a control without the sentence.
+    use ideapot_wire::RefusalFieldWire as F;
     for near in [
-        "Enter the term",
-        "Choose at most 11 sources.",
-        "The selected target or source is unavailable.",
-        "The selected target is unavailable",
-        "Enter why this is changed",
-        "A meaning cannot be related to itself",
-        "A change reason is required",
-        "Choose a meaning.",
-        "Reason is required",
+        MessageCodeWire::Required {
+            field: F::ChangeReason,
+        },
+        MessageCodeWire::Required {
+            field: F::AlignmentReason,
+        },
+        MessageCodeWire::Required { field: F::Purpose },
     ] {
-        assert_eq!(linked_per_form(near), [None; 9], "{near}");
-        assert!(!server_message_is_linked(near), "{near}");
+        assert_eq!(linked_per_form(near), [None; 9], "{near:?}");
+        assert!(!server_code_is_linked(near), "{near:?}");
     }
     let without = view(shown(
         ConceptKind::Create,
@@ -2328,7 +2277,7 @@ fn every_s06_server_sentence_has_its_explicit_form_and_field() {
     assert!(!linked(
         &without,
         "record-link-target",
-        "The selected target is unavailable."
+        &crate::test_support::said(MessageCodeWire::TargetUnavailable)
     ));
 }
 

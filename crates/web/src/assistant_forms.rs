@@ -29,6 +29,7 @@ use crate::form::{
 };
 use crate::i18n::{use_text, Msg};
 use crate::private_facilitator::{budget_stop, private_question_input_disabled};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 
 fn blank(text: &str) -> bool {
@@ -229,7 +230,7 @@ impl FormSpec for AskSpec {
     }
 
     /// The server's refusals are general sentences; none belongs to a field.
-    fn server_field(_message: &str) -> Option<AskField> {
+    fn server_field(_: Rejection) -> Option<AskField> {
         None
     }
 
@@ -240,22 +241,23 @@ impl FormSpec for AskSpec {
     }
 }
 
-/// What a refused question says, chosen by the server's sentence (the same
+/// What a refused question says, chosen by the refusal's code (the same
 /// four the clarification request tells apart): a changed topic, an AI
 /// processing approval that is missing and an unusable model answer each say
 /// that no question was used; a spent budget says the budget's sentence; any
 /// other refusal the general one. The retained command is the form's, as
 /// before.
-pub(crate) fn ask_failure(sentence: &str) -> Msg {
-    if let Some(charged) = crate::machine_text::model_call_failure(sentence) {
+pub(crate) fn ask_failure(refusal: Rejection) -> Msg {
+    use ideapot_wire::MessageCodeWire as C;
+    if let Some(charged) = refusal.model_call_failure() {
         return charged;
     }
-    match sentence {
-        crate::machine_text::REQUEST_CONFLICT => Msg::AskFailConflict,
-        crate::machine_text::REQUEST_DENIED => Msg::AskFailDenied,
-        crate::machine_text::AI_UNAVAILABLE => Msg::AskFailUnavailable,
-        crate::machine_text::BUDGET_EXHAUSTED => Msg::BudgetExhausted,
-        crate::machine_text::SOURCE_NOT_SENT => Msg::ConnectorSourceNotSent,
+    match refusal.code() {
+        Some(C::RequestConflict) => Msg::AskFailConflict,
+        Some(C::Denied) => Msg::AskFailDenied,
+        Some(C::AiUnavailable) => Msg::AskFailUnavailable,
+        Some(C::BudgetExhausted) => Msg::BudgetExhausted,
+        Some(C::SourceNotSent) => Msg::ConnectorSourceNotSent,
         _ => Msg::AskNotAnswered,
     }
 }
@@ -329,7 +331,7 @@ pub(crate) fn AskFormView(
 ) -> Element {
     let t = use_text();
     let refusal = match &status {
-        Some(FormStatus::Rejected(sentence)) => Some(ask_failure(sentence)),
+        Some(FormStatus::Rejected(refusal)) => Some(ask_failure(*refusal)),
         _ => None,
     };
     let provider = format!("{base}-provider");
@@ -642,7 +644,7 @@ impl FormSpec for InsightSpec {
         format!("{base}-body")
     }
 
-    fn server_field(_message: &str) -> Option<InsightField> {
+    fn server_field(_: Rejection) -> Option<InsightField> {
         None
     }
 
@@ -944,7 +946,7 @@ impl FormSpec for SummarySpec {
         }
     }
 
-    fn server_field(_message: &str) -> Option<SummaryField> {
+    fn server_field(_: Rejection) -> Option<SummaryField> {
         None
     }
 
@@ -994,15 +996,13 @@ pub(crate) fn SummaryFormView(
         }
     });
     let status = match status {
-        Some(FormStatus::Rejected(sentence)) => {
-            match crate::machine_text::model_call_failure(&sentence) {
-                Some(charged) => Some(FormStatus::Refused(charged)),
-                None if sentence == crate::machine_text::SOURCE_NOT_SENT => {
-                    Some(FormStatus::Refused(Msg::ConnectorSourceNotSent))
-                }
-                None => Some(FormStatus::Rejected(sentence)),
+        Some(FormStatus::Rejected(refusal)) => match refusal.model_call_failure() {
+            Some(charged) => Some(FormStatus::Refused(charged)),
+            None if refusal.is(ideapot_wire::MessageCodeWire::SourceNotSent) => {
+                Some(FormStatus::Refused(Msg::ConnectorSourceNotSent))
             }
-        }
+            None => Some(FormStatus::Rejected(refusal)),
+        },
         other => other,
     };
     rsx! {
@@ -1198,6 +1198,7 @@ mod tests {
     use super::*;
     use crate::form::tests::{fixtures, session_read};
     use crate::form::{FormModel, Submission};
+    use ideapot_wire::MessageCodeWire;
     use ideapot_wire::{JobKindWire, ProgressStageWire};
 
     fn id(n: u128) -> Uuid {
@@ -1228,19 +1229,11 @@ mod tests {
     }
 
     fn refused() -> ServerFnError {
-        ServerFnError::ServerError {
-            message: "request denied".into(),
-            code: 500,
-            details: None,
-        }
+        crate::test_support::coded(ideapot_wire::MessageCodeWire::Denied)
     }
 
     fn lost() -> ServerFnError {
-        ServerFnError::ServerError {
-            message: "unavailable".into(),
-            code: 500,
-            details: None,
-        }
+        crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable)
     }
 
     #[test]
@@ -1453,14 +1446,16 @@ mod tests {
     #[test]
     fn a_refused_question_says_the_ask_sentence() {
         // A refusal the form does not tell apart says the general sentence.
-        let refused = render_ask(Some(FormStatus::Rejected("session unavailable".into())));
+        let refused = render_ask(Some(FormStatus::Rejected(crate::test_support::refusal(
+            ideapot_wire::MessageCodeWire::SessionUnavailable,
+        ))));
         assert!(
             refused.contains(
                 "The response could not be generated. Your question is still available to retry."
             ),
             "{refused}"
         );
-        assert!(!refused.contains("session unavailable"), "{refused}");
+        assert!(!refused.contains("SessionUnavailable"), "{refused}");
         assert!(!refused.contains("Not committed"), "{refused}");
         assert!(refused.contains("role=\"alert\""), "{refused}");
         // The unknown outcome and the rest keep the shared sentences.
@@ -1488,79 +1483,70 @@ mod tests {
     fn each_ask_refusal_says_its_own_sentence() {
         let table = [
             (
-                "request conflicts with current state",
+                MessageCodeWire::RequestConflict,
                 Msg::AskFailConflict,
                 "The topic changed while the answer was being prepared. No question was used; ask again.",
             ),
             (
-                "request denied",
+                MessageCodeWire::Denied,
                 Msg::AskFailDenied,
                 "Not asked: AI is not available for this topic. No question was used.",
             ),
             (
-                "AI response unavailable",
+                MessageCodeWire::AiUnavailable,
                 Msg::AskFailUnavailable,
                 "The AI model did not return a usable answer. No question was used; your question is still here to try again.",
             ),
             (
-                "question budget exhausted",
+                MessageCodeWire::BudgetExhausted,
                 Msg::BudgetExhausted,
                 "Question budget exhausted. Unresolved questions remain.",
             ),
             (
-                "session unavailable",
+                MessageCodeWire::SessionUnavailable,
                 Msg::AskNotAnswered,
                 "The response could not be generated. Your question is still available to retry.",
             ),
         ];
-        for (sentence, msg, english) in &table {
-            assert_eq!(ask_failure(sentence), *msg, "{sentence}");
-            let html = render_ask(Some(FormStatus::Rejected((*sentence).to_owned())));
+        for (code, msg, english) in &table {
+            let refusal = crate::test_support::refusal(*code);
+            assert_eq!(ask_failure(refusal), *msg, "{code:?}");
+            let html = render_ask(Some(FormStatus::Rejected(refusal)));
             let line = &html[html.find("id=\"ask-ai-status\"").expect("the status line")..];
-            assert!(line.contains(english), "{sentence}: {html}");
-            assert!(!html.contains(sentence), "{sentence}: {html}");
+            assert!(line.contains(english), "{code:?}: {html}");
+            assert!(!html.contains(&format!("{code:?}")), "{code:?}: {html}");
             for (other, _, other_english) in &table {
-                if other != sentence {
-                    assert!(!html.contains(other_english), "{sentence}: {html}");
+                if other != code {
+                    assert!(!html.contains(other_english), "{code:?}: {html}");
                 }
             }
         }
         // A charged call says its closed copy and keeps the exact command.
-        for (sentence, msg) in [
-            (
-                crate::machine_text::MODEL_CALL_INTERRUPTED,
-                Msg::ModelCallInterrupted,
-            ),
-            (
-                crate::machine_text::MODEL_CALL_CONFLICT,
-                Msg::ModelCallConflict,
-            ),
-            (crate::machine_text::MODEL_CALL_DENIED, Msg::ModelCallDenied),
-            (
-                crate::machine_text::MODEL_CALL_UNAVAILABLE,
-                Msg::ModelCallUnavailable,
-            ),
+        for (code, msg) in [
+            (MessageCodeWire::CallInterrupted, Msg::ModelCallInterrupted),
+            (MessageCodeWire::CallConflict, Msg::ModelCallConflict),
+            (MessageCodeWire::CallDenied, Msg::ModelCallDenied),
+            (MessageCodeWire::CallUnavailable, Msg::ModelCallUnavailable),
         ] {
-            assert_eq!(ask_failure(sentence), msg, "{sentence}");
-            let html = render_ask(Some(FormStatus::Rejected(sentence.to_owned())));
+            let refusal = crate::test_support::refusal(code);
+            assert_eq!(ask_failure(refusal), msg, "{code:?}");
+            let html = render_ask(Some(FormStatus::Rejected(refusal)));
             assert!(
                 html.contains(&*crate::i18n::Text::english().get(msg)),
-                "{sentence}: {html}"
+                "{code:?}: {html}"
             );
         }
         // The same input asked again after a refusal is the same command.
         let mut model = typed("What matters?", "");
         let first = sent(model.submit(id(7)));
         let generation = model.generation;
-        let unavailable = ServerFnError::ServerError {
-            message: "AI response unavailable".into(),
-            code: 500,
-            details: None,
-        };
+        let unavailable = crate::test_support::coded(MessageCodeWire::AiUnavailable);
         let settled = model.settle(generation, Err(unavailable)).unwrap();
         assert_eq!(
             settled.0,
-            Err(FormStatus::Rejected("AI response unavailable".into()))
+            Err(FormStatus::Rejected(crate::test_support::refusal(
+                MessageCodeWire::AiUnavailable
+            )))
         );
         assert_eq!(model.draft.question, "What matters?");
         let again = sent(model.submit(id(7)));
@@ -2197,7 +2183,7 @@ mod tests {
         // A body without the magic is the error payload a layer in front
         // wrote, classified as before.
         let before = ServerFnError::ServerError {
-            message: crate::machine_text::UNAUTHENTICATED_MESSAGE.into(),
+            message: "unauthenticated".into(),
             code: 401,
             details: None,
         };
@@ -2243,8 +2229,8 @@ mod tests {
                 .expect("the current request");
             assert!(settled.0.is_err(), "{code:?}");
             match &model.status {
-                Some(FormStatus::Rejected(sentence)) => {
-                    assert_eq!(ask_failure(sentence), said, "{code:?}")
+                Some(FormStatus::Rejected(refusal)) => {
+                    assert_eq!(ask_failure(*refusal), said, "{code:?}")
                 }
                 other => panic!("{code:?}: {other:?}"),
             }

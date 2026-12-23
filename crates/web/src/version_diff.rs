@@ -912,7 +912,7 @@ mod tests {
         let en = crate::i18n::Text::new(UiLocale::En);
         assert_eq!(
             en.get(Msg::DiffNoNewer),
-            ideapot_wire::connector::ONLINE_COMPARE_NO_NEWER
+            "There is no newer version to compare."
         );
         // Text nodes only: the module draws the texts and neither of the two
         // modules that carry them to the page may inject markup.

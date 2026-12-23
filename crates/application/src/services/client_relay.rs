@@ -125,6 +125,7 @@ use ideapot_wire::{
     LatestClientReviewWire, OfficialAgreementStateWire, OfficialClientRelayWire,
     ResultRelayCurrencyWire, ResultRelayWire,
 };
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -139,57 +140,13 @@ const RECORD_NO_RESPONSE: &str = "RecordClientNoResponse";
 const RECORD_RESULT_RELAY: &str = "RecordResultReviewRelay";
 const RECORD_REVIEW: &str = "RecordClientReview";
 
-const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
-
 const QUESTION_MAX: usize = 1000;
 const QUOTE_MAX: usize = 4000;
 const SPEAKER_MAX: usize = 120;
 const UTC_DAY_MICROS: i64 = 86_400_000_000;
 const REASON_MAX: usize = 1000;
-const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
-const RELAY_DATE_FORMAT: &str = "Enter the date the question was relayed as YYYY-MM-DD.";
-const CHECKED_DATE_FORMAT: &str = "Enter the date you checked for a response as YYYY-MM-DD.";
-const RESULT_DATE_FORMAT: &str = "Enter the date the result was relayed as YYYY-MM-DD.";
-const PREVIEW_FIRST: &str = "Preview the current official version before recording a relay.";
 
-const QUESTION_MESSAGES: [&str; 3] = [
-    "Enter the question for the client.",
-    "Remove control characters from the question.",
-    "Keep the question to 1000 characters or fewer.",
-];
-const QUOTE_MESSAGES: [&str; 3] = [
-    "Enter the client's words.",
-    "Remove control characters from the client's words.",
-    "Keep the client's words to 4000 characters or fewer.",
-];
-const SPEAKER_MESSAGES: [&str; 3] = [
-    "Enter who said it.",
-    "Remove control characters and line breaks from who said it.",
-    "Keep who said it to 120 characters or fewer.",
-];
-const REASON_MESSAGES: [&str; 3] = [
-    "Give the reason for the correction.",
-    "Remove control characters from the reason.",
-    "Keep the reason to 1000 characters or fewer.",
-];
-const NO_RESPONSE_REASON_MESSAGES: [&str; 3] = [
-    "Enter why you are recording no response.",
-    "Remove control characters from the reason.",
-    "Keep the reason to 1000 characters or fewer.",
-];
 const CONDITIONS_MAX: usize = 2000;
-const REVIEW_DATE_FORMAT: &str = "Enter the date the client responded as YYYY-MM-DD.";
-const CONDITIONS_ONLY: &str = "Conditions apply only to an acceptance with conditions.";
-const CONDITIONS_MESSAGES: [&str; 3] = [
-    "Enter the conditions the client stated.",
-    "Remove control characters from the conditions.",
-    "Keep the conditions to 2000 characters or fewer.",
-];
-const CORRECTION_REASON_MESSAGES: [&str; 3] = [
-    "Enter why the record is corrected.",
-    "Remove control characters from the reason.",
-    "Keep the reason to 1000 characters or fewer.",
-];
 
 /// Keeps a question the team wants to confirm with the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -541,10 +498,12 @@ fn checked_outcome(
             Ok(CheckedOutcome::ConditionallyAccepted(raw_block(
                 conditions.unwrap_or_default(),
                 CONDITIONS_MAX,
-                CONDITIONS_MESSAGES,
+                RefusalFieldWire::ClientConditions,
             )?))
         }
-        (_, Some(_)) => Err(WorkbenchError::Invalid(CONDITIONS_ONLY.into())),
+        (_, Some(_)) => Err(WorkbenchError::Invalid(
+            MessageCodeWire::ConditionsOnlyWithAcceptance,
+        )),
         (ClientReviewOutcomeKind::Accepted, None) => Ok(CheckedOutcome::Accepted),
         (ClientReviewOutcomeKind::NotAccepted, None) => Ok(CheckedOutcome::NotAccepted),
         (ClientReviewOutcomeKind::ChangeRequested, None) => Ok(CheckedOutcome::ChangeRequested),
@@ -564,7 +523,7 @@ fn checked_replaces(
         Some(ClientReviewReplacesRequest::Correction { review, reason }) => {
             Some(CheckedReplaces::Correction(
                 *review,
-                raw_block(reason, REASON_MAX, CORRECTION_REASON_MESSAGES)?,
+                raw_block(reason, REASON_MAX, RefusalFieldWire::ClientReviewReason)?,
             ))
         }
     })
@@ -620,7 +579,9 @@ pub(crate) fn relay_error(error: ClientRelayError) -> WorkbenchError {
         | ClientRelayError::NotTheReviewRecorder
         | ClientRelayError::ReviewSaidBeforeRelay
         | ClientRelayError::ContextMarksNotAllowed
-        | ClientRelayError::NoSuchEvidence => WorkbenchError::Invalid(error.to_string()),
+        | ClientRelayError::NoSuchEvidence => {
+            WorkbenchError::Invalid(super::refusal::Refuse::code(&error))
+        }
         ClientRelayError::Conflict => WorkbenchError::Conflict,
         ClientRelayError::InvalidContentReference | ClientRelayError::OutOfOrder => {
             WorkbenchError::Unavailable

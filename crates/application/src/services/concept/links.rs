@@ -22,8 +22,7 @@ use super::sources::check_choices;
 use super::targets::{check_choice, Targets, VisibleLinks};
 use super::{
     fold_concepts, optional_block, CorrectLinkRequest, LinkReceipt, RecordLinkRequest,
-    RetractLinkRequest, CHANGE_REASON_MESSAGES, CONDITION_MESSAGES, CORRECT_LINK, RECORD_LINK,
-    RELATION_NOT_HUMAN, RETRACT_LINK, SERVICE,
+    RetractLinkRequest, CORRECT_LINK, RECORD_LINK, RETRACT_LINK, SERVICE,
 };
 use crate::services::client_relay::fold_client_relay;
 use crate::services::observe;
@@ -35,7 +34,7 @@ use crate::{ContentWrite, IdempotencyKey, Principal, WorkbenchSnapshot};
 use ideapot_domain::concept::{
     self, ConceptEvent, ConceptState, CorrectLink, RecordLink, RetractLink,
 };
-use ideapot_wire::{CONCEPT_CONDITION_MAX_CHARS, CONCEPT_REASON_MAX_CHARS};
+use ideapot_wire::{RefusalFieldWire, CONCEPT_CONDITION_MAX_CHARS, CONCEPT_REASON_MAX_CHARS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -96,11 +95,11 @@ async fn record_inner(
     principal: &Principal,
     request: RecordLinkRequest,
 ) -> Result<(LinkReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, RELATION_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let condition = optional_block(
         &request.condition,
         CONCEPT_CONDITION_MAX_CHARS,
-        CONDITION_MESSAGES,
+        RefusalFieldWire::ConceptCondition,
     )?;
     check_choices(&request.sources)?;
     check_choice(&request.target)?;
@@ -190,16 +189,16 @@ async fn correct_inner(
     principal: &Principal,
     request: CorrectLinkRequest,
 ) -> Result<(LinkReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, RELATION_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let condition = optional_block(
         &request.condition,
         CONCEPT_CONDITION_MAX_CHARS,
-        CONDITION_MESSAGES,
+        RefusalFieldWire::ConceptCondition,
     )?;
     let reason = raw_block(
         &request.reason,
         CONCEPT_REASON_MAX_CHARS,
-        CHANGE_REASON_MESSAGES,
+        RefusalFieldWire::ConceptChangeReason,
     )
     .map(str::to_owned)?;
     check_choices(&request.sources)?;
@@ -299,11 +298,11 @@ async fn retract_inner(
     principal: &Principal,
     request: RetractLinkRequest,
 ) -> Result<(LinkReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, RELATION_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let reason = raw_block(
         &request.reason,
         CONCEPT_REASON_MAX_CHARS,
-        CHANGE_REASON_MESSAGES,
+        RefusalFieldWire::ConceptChangeReason,
     )
     .map(str::to_owned)?;
     let topic_id = request.topic_id;

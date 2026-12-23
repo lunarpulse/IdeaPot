@@ -5,7 +5,7 @@ import {
   areaRoot, artifactPanel, artifactSummary, artifactsRead, cliLive, conceptMaterialChoice, correctMeaning, countPosts, createConcept, endKey, escape, expectFieldProblems, expectHandoffPreviewReads, form, formOpener, generatePrd,
   handoffForm, handoffPanel, handoffPreview, handoffPreviewPending, handoffRead, kinds, live, loseNextResponse, noLeaks, notSubmitted, officializedWithPremise, onlyIds, openArtifacts, openConcepts, openHandoff, probe,
   readAgainApplied, readyHandoff, recordLink, recordRelation, refusedTopicRead, register, reloadConcepts, reloadHandoff, replay, routes, run, seedTopicAccounts, targetCandidate, topicRevoked,
-  settleHandoffPreview, uuid, workbench, notConfirmed, prepareName as linkName, reachedResult,
+  settleHandoffPreview, uuid, workbench, notConfirmed, prepareName as linkName, reachedResult, refusalCode, expectUnknownTarget,
 } from "./support";
 
 const handles = ["tracer_owner", "tracer_observer", "tracer_consultant"] as const;
@@ -544,7 +544,7 @@ test("an Only-me meaning source is never handed off: only its owner sees why it 
     const outsider = await replay(consultant, observerSent.response.request(), observerSent.payload);
     const unknownTopic = await replay(consultant, observerSent.response.request(), { request: { ...observerSent.payload.request, topic_id: randomUUID() } });
     expect(outsider.ok).toBe(false);
-    expect(outsider.text).toContain("not found");
+    expectUnknownTarget(outsider.text);
     expect(outsider).toEqual(unknownTopic);
     const topicSecrets = [privateTitle, privateBody, term, meaningText, observerSees.bundle_sha256!, observerSees.bundle!.official_record!.wording];
     for (const secret of topicSecrets) expect(outsider.text).not.toContain(secret);
@@ -556,7 +556,7 @@ test("an Only-me meaning source is never handed off: only its owner sees why it 
     const named = await replay(owner, ownerSent.response.request(), { request: { ...ownerSent.payload.request, items: [...ownerSent.payload.request.items, hiddenItem(1)] } });
     const missing = await replay(owner, ownerSent.response.request(), { request: { ...ownerSent.payload.request, items: [...ownerSent.payload.request.items, hiddenItem(9)] } });
     expect(named.ok).toBe(false);
-    expect(named.text).toContain("The selection changed. Reload the handoff and choose again.");
+    expect(refusalCode(named.text)).toEqual("HandoffSelectionChanged");
     expect(named).toEqual(missing);
     expect(named.text).not.toContain(term);
 
@@ -695,7 +695,7 @@ test("after a preview, another member's meaning correction that reopens the offi
     const revoked = await replay(consultant, consultantSent.response.request(), consultantSent.payload);
     const unknownTopic = await replay(consultant, consultantSent.response.request(), { request: { ...consultantSent.payload.request, topic_id: randomUUID() } });
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(unknownTopic);
     // The owner is unaffected and still previews.
     await expect(bundleJson(owner)).toBeVisible();

@@ -4,6 +4,9 @@
 //! nothing about whether a topic or question exists.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -27,11 +30,14 @@ use ideapot_web::{
         pose_client_question, read_client_relay, read_client_relay_reflected, record_client_answer,
     },
 };
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{
     ClientChannelWire, ClientQuestionStatusWire, ClientRelayResultWire, ClientRelayWire,
     PoseClientQuestionWire, RecordClientAnswerWire,
 };
 use std::{collections::BTreeSet, sync::Arc};
+use support::refusal::refusal;
 
 const NOW: i64 = 1_762_214_400_000_000;
 const QUESTION: &str = "Which pilot boundary should the team confirm?";
@@ -44,10 +50,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -247,7 +249,7 @@ async fn client_relay_is_member_writable_shared_identifier_free_and_hidden_from_
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let before = store.event_count();
     assert_eq!(
         pose(None, question_request(topic)).await,
@@ -389,9 +391,9 @@ async fn client_relay_is_member_writable_shared_identifier_free_and_hidden_from_
     invalid.quote = "Line\u{7}bell".into();
     assert_eq!(
         answer(Some(consultant), invalid).await,
-        Err(refusal(
-            "Remove control characters from the client's words."
-        ))
+        Err(refusal(MessageCodeWire::ControlCharacters {
+            field: RefusalFieldWire::ClientQuote
+        }))
     );
     assert_eq!(store.event_count(), before);
     for source_time_micros in [1, -1, NOW + 1, i64::MIN, i64::MAX] {
@@ -399,7 +401,9 @@ async fn client_relay_is_member_writable_shared_identifier_free_and_hidden_from_
         invalid_date.source_time_micros = source_time_micros;
         assert_eq!(
             answer(Some(consultant), invalid_date).await,
-            Err(refusal("Enter the date the client said it as YYYY-MM-DD.")),
+            Err(refusal(MessageCodeWire::DateFormat {
+                field: RefusalFieldWire::ClientSaidOn
+            })),
             "an invalid date is refused before replay: {source_time_micros}"
         );
         assert_eq!(store.event_count(), before, "invalid dates write nothing");

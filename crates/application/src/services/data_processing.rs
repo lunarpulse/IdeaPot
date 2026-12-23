@@ -29,6 +29,7 @@ use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
+use ideapot_wire::MessageCodeWire;
 use serde::Serialize;
 
 /// Provider every model call of this deployment goes to.
@@ -46,7 +47,8 @@ pub enum DataProcessingCommandError {
     /// The key changed since the version the request names.
     Conflict,
     Storage,
-    Invalid(String),
+    /// A definite refusal of the request, as the closed code the screen words.
+    Invalid(MessageCodeWire),
 }
 
 impl core::fmt::Display for DataProcessingCommandError {
@@ -57,7 +59,7 @@ impl core::fmt::Display for DataProcessingCommandError {
             Self::Denied => f.write_str("request denied"),
             Self::Conflict => f.write_str("command conflicts with prior state"),
             Self::Storage => f.write_str("storage unavailable"),
-            Self::Invalid(reason) => f.write_str(reason),
+            Self::Invalid(code) => f.write_str(&ideapot_wire::refusal_token(*code)),
         }
     }
 }
@@ -185,7 +187,7 @@ pub async fn revoke_data_processing(
         return Ok(receipt.result_bytes == [1]);
     }
     let event = ideapot_domain::data_processing::decide_revoke(command)
-        .map_err(|error| AiSessionCommandError::Invalid(error.to_string()))?;
+        .map_err(|error| AiSessionCommandError::Invalid(approval_code(&error)))?;
     // Ordered against model dispatches of the key until the withdrawal is
     // committed (or found unnecessary).
     let _dispatch_gate = acquire_dispatch_gate(commit, &event.provider, &event.purpose)
@@ -336,7 +338,7 @@ pub async fn preview_data_processing(
     let before = state.and_then(|state| state.current()).cloned();
     if after.is_none() && before.is_none() {
         return Err(DataProcessingCommandError::Invalid(
-            "there is no approval to withdraw".into(),
+            MessageCodeWire::NoApprovalToWithdraw,
         ));
     }
     Ok(DataProcessingPreview {
@@ -442,7 +444,7 @@ async fn commit_change(
         && state.is_none_or(|state| state.current().is_none())
     {
         return Err(DataProcessingCommandError::Invalid(
-            "there is no approval to withdraw".into(),
+            MessageCodeWire::NoApprovalToWithdraw,
         ));
     }
     let stream_id = ports.ids.next_uuid();
@@ -493,28 +495,50 @@ fn judge(
         DataProcessingChange::Set(command) => {
             if command.approver_id != actor {
                 return Err(DataProcessingCommandError::Invalid(
-                    "the approver must be the signed-in account".into(),
+                    MessageCodeWire::AccountMismatch,
                 ));
             }
             command
                 .criteria
                 .validate_complete()
-                .map_err(|error| DataProcessingCommandError::Invalid(error.to_string()))?;
+                .map_err(|error| DataProcessingCommandError::Invalid(approval_code(&error)))?;
             ideapot_domain::data_processing::decide_set(command.clone())
                 .map(Some)
-                .map_err(|error| DataProcessingCommandError::Invalid(error.to_string()))
+                .map_err(|error| DataProcessingCommandError::Invalid(approval_code(&error)))
         }
         DataProcessingChange::Revoke(command) => {
             if command.revoked_by != actor {
                 return Err(DataProcessingCommandError::Invalid(
-                    "the reviser must be the signed-in account".into(),
+                    MessageCodeWire::AccountMismatch,
                 ));
             }
             ideapot_domain::data_processing::decide_revoke(command.clone())
-                .map_err(|error| DataProcessingCommandError::Invalid(error.to_string()))?;
+                .map_err(|error| DataProcessingCommandError::Invalid(approval_code(&error)))?;
             Ok(None)
         }
     }
+}
+
+/// The refusal of an approval whose `part` is empty or whose criterion is
+/// not recorded.
+fn approval_code(error: &ideapot_domain::data_processing::DataProcessingError) -> MessageCodeWire {
+    use ideapot_domain::data_processing::DataProcessingError as E;
+    use ideapot_wire::DataApprovalPartWire as P;
+    let part = |name: &str| match name {
+        "provider" => Some(P::Provider),
+        "model_id" => Some(P::ModelId),
+        "purpose" => Some(P::Purpose),
+        "training_use_excluded" => Some(P::TrainingUseExcluded),
+        "abuse_log_retention_accepted" => Some(P::AbuseLogRetentionAccepted),
+        "abuse_log_note" => Some(P::AbuseLogNote),
+        "subprocessors_reviewed_on" => Some(P::SubprocessorsReviewedOn),
+        _ => None,
+    };
+    match error {
+        E::Empty(name) => part(name).map(|part| MessageCodeWire::DataApprovalEmpty { part }),
+        E::Criteria(name) => part(name).map(|part| MessageCodeWire::DataApprovalCriterion { part }),
+    }
+    .unwrap_or(MessageCodeWire::InvalidRequest)
 }
 
 fn key_state<'a>(

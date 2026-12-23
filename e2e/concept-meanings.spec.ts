@@ -5,7 +5,7 @@ import {
   addMeaning, cliLive, commandId, conceptItem, conceptSubmit, conceptWarning, conceptsDescription, conceptsEmpty, conceptsHeading, conceptsPanel, conceptsRead, conflict, containsJsonString,
   correctMeaning, createConcept, disclosure, events, fillConcept, formOpener, formRegion, formStatus, formUnknown, goToArea, live, loseNextResponse, conceptMaterialChoice, meaningItem,
   meaningPrevious, noConcepts, noLeaks, openConcepts, openDisclosure, openMembersFixture, openTopic, probe, recordClientAnswer, form,
-  poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, routes, run, seedMembersTopic, signInMembers, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav,
+  poseClientQuestion, openClientRelay, register, reloadConcepts, replay, replayText, routes, run, seedMembersTopic, signInMembers, sourceUnavailable, conceptStatementChoice, utcDay, uuid, withoutConceptsReadTime, workbench, workspaceNav, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { AddMeaningRequest, ConceptResult, ConceptsRead, ConceptSourceChoice, ConceptSourceRead, CorrectMeaningRequest, CreateConceptRequest } from "./support";
 
@@ -386,7 +386,7 @@ test("an Only-me material chosen as an explicit source is shown only to its owne
     const outsider = await replay(consultant, ownerRequest, body);
     const unknown = await replay(consultant, ownerRequest, { topic_id: randomUUID(), minimum: null });
     expect(outsider.ok).toBe(false);
-    expect(outsider.text).toContain("not found");
+    expectUnknownTarget(outsider.text);
     expect(outsider).toEqual(unknown);
     for (const secret of [privateTitle, privateBody, publicTitle, "Ledger", mixed]) expect(outsider.text).not.toContain(secret);
     await noLeaks(owner, [privateTitle, privateBody]);
@@ -520,12 +520,12 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     // A new request still naming the earlier candidate set is a definite conflict, and a number that names no candidate is the one unavailable-source sentence: neither writes anything.
     const stale = await replayText(owner, lostResponse.request, reissue(lostResponse.body, { sources: chosen(beforeLoss, [brief]) }));
     expect(stale.ok, stale.text).toBe(false);
-    expect(stale.text).toContain(conflict);
+    expect(refusalCode(stale.text)).toEqual("ContextChanged");
     const currentRead = await replayText(owner, lastRead!, JSON.stringify({ topic_id: topic, minimum: null }));
     const current: ConceptsRead = JSON.parse(currentRead.text).value;
     const nameless = await replayText(owner, lostResponse.request, reissue(lostResponse.body, { snapshot: current.candidate_snapshot, sources: [{ kind: "material", handle: 99, version: 1 }] }));
     expect(nameless.ok, nameless.text).toBe(false);
-    expect(nameless.text).toContain(sourceUnavailable);
+    expect(refusalCode(nameless.text)).toEqual("SourceUnavailable");
     expect((await reloadConcepts(owner)).concepts.map(entry => entry.concept)).toEqual([1]);
 
     // The form stays open with its inputs, its pinned sources and the unknown line through the live update, Read again and an area move; the committed v2 shows.
@@ -601,7 +601,7 @@ test("lost S-06 responses are recovered with the byte-identical request through 
     const revoked = await replayText(observer, added.request, raw);
     const unknown = await replayText(observer, added.request, reissue(raw, { topic: randomUUID() }));
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(unknown);
     expect(revoked.text).not.toContain(textC);
     const afterRemoval = await reloadConcepts(owner);

@@ -15,7 +15,7 @@ use ideapot_wire::scope_objection::*;
 async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))
+        .map_err(|_| crate::refusal::not_found())
 }
 
 #[cfg(feature = "server")]
@@ -49,7 +49,7 @@ pub async fn raise_scope_objection(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(result_wire(receipt))
 }
 
@@ -76,7 +76,7 @@ pub async fn judge_scope_objection(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(result_wire(receipt))
 }
 

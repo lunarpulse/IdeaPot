@@ -3,6 +3,9 @@
 //! related-member routing, and identical refusals without disclosure.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     ports::identity::{with_request_principal, RequestIdentity},
@@ -31,12 +34,14 @@ use ideapot_web::{
     },
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     AttentionListWire, AttentionScreenWire, ClientChannelWire, ClientContextMarkWire,
     ClientRelaySummaryWire, PoseClientQuestionWire, RecordClientAnswerWire, ReflectedReadWire,
     WorkbenchActionWire, WorkbenchCommandWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const QUESTION: &str = "Which client boundary is still uncertain?";
 const QUOTE: &str = "The client now requires a southern pilot only.";
@@ -225,7 +230,7 @@ async fn summary_is_shared_and_hidden_while_attention_routes_only_to_related_mem
         extraction: Some(Arc::new(StubExtractionPort::new())),
         connector: None,
     });
-    let refused = dioxus::prelude::ServerFnError::new("not found").to_string();
+    let refused = refusal(MessageCodeWire::NotFound);
     assert_eq!(
         summary(None, topic.to_string())
             .await

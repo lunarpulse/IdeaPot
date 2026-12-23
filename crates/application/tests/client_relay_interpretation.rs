@@ -19,6 +19,8 @@
 //! record order by handle; S-02 lists the statements to cite by number and
 //! each claim's citations by number, with no more snapshots or body reads.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -82,24 +84,39 @@ const D: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, B, C, D];
 
-const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
-const SAID_AFTER: &str = "The date the client said it cannot be later than today.";
-const QUOTE_EMPTY: &str = "Enter the client's words.";
-const QUOTE_CONTROL: &str = "Remove control characters from the client's words.";
-const QUOTE_LONG: &str = "Keep the client's words to 4000 characters or fewer.";
-const SPEAKER_EMPTY: &str = "Enter who said it.";
-const SPEAKER_CONTROL: &str = "Remove control characters and line breaks from who said it.";
-const SPEAKER_LONG: &str = "Keep who said it to 120 characters or fewer.";
-const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
-const TOO_MANY_MARKS: &str = "Mark at most 8 records the client's words change.";
-const DUPLICATE_MARK: &str = "Mark each claim, invariant or the decision only once.";
-const NO_SUCH_TARGET: &str =
-    "Choose what the client's words change from this topic's claims, invariants and decision.";
-const TOO_MANY_CITED: &str = "Cite at most 8 client statements.";
-const DUPLICATE_CITED: &str = "Cite each client statement only once.";
-const NO_SUCH_STATEMENT: &str = "Choose client statements recorded in this topic's client relay.";
-const NO_EVIDENCE_RECORD: &str = "verified facts require at least one readable evidence item";
-const NO_EVIDENCE_REVIEW: &str = "A verified fact requires readable evidence";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const SAID_AFTER: MessageCodeWire = MessageCodeWire::ClientSaidInFuture;
+const QUOTE_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientQuote,
+};
+const QUOTE_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientQuote,
+};
+const QUOTE_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ClientQuote,
+    limit: 4000,
+};
+const SPEAKER_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientSpeaker,
+};
+const SPEAKER_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientSpeaker,
+};
+const SPEAKER_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ClientSpeaker,
+    limit: 120,
+};
+const DATE_FORMAT: MessageCodeWire = MessageCodeWire::DateFormat {
+    field: RefusalFieldWire::ClientSaidOn,
+};
+const TOO_MANY_MARKS: MessageCodeWire = MessageCodeWire::TooManyClientChanges;
+const DUPLICATE_MARK: MessageCodeWire = MessageCodeWire::DuplicateClientChange;
+const NO_SUCH_TARGET: MessageCodeWire = MessageCodeWire::UnknownClientChange;
+const TOO_MANY_CITED: MessageCodeWire = MessageCodeWire::TooManyClientStatements;
+const DUPLICATE_CITED: MessageCodeWire = MessageCodeWire::DuplicateClientStatement;
+const NO_SUCH_STATEMENT: MessageCodeWire = MessageCodeWire::UnknownClientStatement;
+const NO_EVIDENCE_RECORD: MessageCodeWire = MessageCodeWire::ReadableEvidenceRequired;
+const NO_EVIDENCE_REVIEW: MessageCodeWire = MessageCodeWire::ReadableEvidenceRequired;
 const FORMER: &str = "a former member";
 
 const QUESTION: &str = "Does the pilot need the finance team's sign-off?";
@@ -142,8 +159,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {

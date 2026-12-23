@@ -8,6 +8,7 @@
 //! access loss and boundary changes. Counts are events, content writes,
 //! receipts and stub calls.
 
+use ideapot_wire::{ConnectorIssueWire, MessageCodeWire, RefusalFieldWire};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -28,17 +29,11 @@ use ideapot_application::testkit::{
 use ideapot_application::*;
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::connector::{
-    conversation_refetch_failed, conversation_window_too_long, AdoptOnlineVersionRequestWire,
-    ConversationPreviewRequestWire, ConversationPreviewWire, ConversationRegisterWire,
-    ConversationSourceWire, ConversationSourcesWire, ConversationUnitKindWire,
-    ConversationUnitWire, ImportOnlineMaterialAgainRequestWire, ImportOnlineOutcomeWire,
-    OnlineExpectationWire, OnlineMaterialReceiptWire, RefreshOnlineMaterialRequestWire,
-    RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire, CONVERSATION_CHANGED,
-    CONVERSATION_CHOOSE_CHANNEL, CONVERSATION_CHOOSE_SOURCE, CONVERSATION_DIRECT_REFUSED,
-    CONVERSATION_LINK_INVALID, CONVERSATION_LINK_IS_REPLY, CONVERSATION_LINK_OTHER_CHANNEL,
-    CONVERSATION_NOT_ALLOWED, CONVERSATION_NOT_HUMAN, CONVERSATION_NOW_FETCHABLE,
-    CONVERSATION_PREVIEW_FIRST, CONVERSATION_WINDOW_FORMAT, CONVERSATION_WINDOW_FUTURE,
-    CONVERSATION_WINDOW_ORDER, ONLINE_TITLE_EMPTY,
+    AdoptOnlineVersionRequestWire, ConversationPreviewRequestWire, ConversationPreviewWire,
+    ConversationRegisterWire, ConversationSourceWire, ConversationSourcesWire,
+    ConversationUnitKindWire, ConversationUnitWire, ImportOnlineMaterialAgainRequestWire,
+    ImportOnlineOutcomeWire, OnlineExpectationWire, OnlineMaterialReceiptWire,
+    RefreshOnlineMaterialRequestWire, RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire,
 };
 use parking_lot::Mutex;
 
@@ -87,8 +82,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// SHA-256 hex computed here, independent of the application's digest code.
@@ -1071,7 +1066,7 @@ async fn every_scope_refusal_is_one_sentence_with_no_fetch_credential_or_write()
             ConversationUnitWire::Thread { link: ROOT.into() },
             window_unit(),
         ] {
-            let sentence = || Err::<(), _>(invalid(CONVERSATION_NOT_ALLOWED));
+            let sentence = || Err::<(), _>(invalid(MessageCodeWire::ConversationNotAllowed));
             assert_eq!(
                 w.preview_unit(OWNER, channel, unit.clone())
                     .await
@@ -1105,7 +1100,7 @@ async fn every_scope_refusal_is_one_sentence_with_no_fetch_credential_or_write()
                 w.preview_request(connection, PRIVATE, thread_unit())
             )
             .await,
-            Err(invalid(CONVERSATION_NOT_ALLOWED)),
+            Err(invalid(MessageCodeWire::ConversationNotAllowed)),
             "{connection}"
         );
     }
@@ -1129,11 +1124,15 @@ async fn raw_input_is_refused_with_its_own_sentence_before_any_port_is_used() {
     };
     assert_eq!(
         preview(PRIVATE, "", thread_unit()).await,
-        Err(invalid(CONVERSATION_CHOOSE_SOURCE))
+        Err(invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::ConversationSource
+        }))
     );
     assert_eq!(
         preview("", "fake-slack", thread_unit()).await,
-        Err(invalid(CONVERSATION_CHOOSE_CHANNEL))
+        Err(invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::ConversationChannel
+        }))
     );
     let archive = format!("{WORKSPACE}/archives/{PRIVATE}");
     for link in ["", "hello", "1762765920", archive.as_str()] {
@@ -1144,7 +1143,7 @@ async fn raw_input_is_refused_with_its_own_sentence_before_any_port_is_used() {
                 ConversationUnitWire::Thread { link: link.into() }
             )
             .await,
-            Err(invalid(CONVERSATION_LINK_INVALID)),
+            Err(invalid(MessageCodeWire::ConversationLinkInvalid)),
             "{link:?}"
         );
     }
@@ -1157,7 +1156,7 @@ async fn raw_input_is_refused_with_its_own_sentence_before_any_port_is_used() {
             }
         )
         .await,
-        Err(invalid(CONVERSATION_LINK_OTHER_CHANNEL))
+        Err(invalid(MessageCodeWire::ConversationLinkOtherChannel))
     );
     assert_eq!(
         preview(
@@ -1171,34 +1170,38 @@ async fn raw_input_is_refused_with_its_own_sentence_before_any_port_is_used() {
             }
         )
         .await,
-        Err(invalid(CONVERSATION_LINK_IS_REPLY))
+        Err(invalid(MessageCodeWire::ConversationLinkIsReply))
     );
     let window = |from: &str, to: &str| ConversationUnitWire::Window {
         from_utc: from.into(),
         to_utc: to.into(),
     };
     for (from, to, sentence) in [
-        ("yesterday", "2023-11-14 22:00", CONVERSATION_WINDOW_FORMAT),
+        (
+            "yesterday",
+            "2023-11-14 22:00",
+            MessageCodeWire::ConversationWindowFormat,
+        ),
         (
             "2023-11-14 20:00",
             "2023-11-14 22:00:00",
-            CONVERSATION_WINDOW_FORMAT,
+            MessageCodeWire::ConversationWindowFormat,
         ),
         (
             "2023-11-14 22:00",
             "2023-11-14 22:00",
-            CONVERSATION_WINDOW_ORDER,
+            MessageCodeWire::ConversationWindowOrder,
         ),
         (
             "2023-11-14 22:00",
             "2023-11-14 21:00",
-            CONVERSATION_WINDOW_ORDER,
+            MessageCodeWire::ConversationWindowOrder,
         ),
         // "Now" is 22:13: an end in the future.
         (
             "2023-11-14 21:00",
             "2023-11-14 22:14",
-            CONVERSATION_WINDOW_FUTURE,
+            MessageCodeWire::ConversationWindowFuture,
         ),
     ] {
         assert_eq!(
@@ -1214,10 +1217,17 @@ async fn raw_input_is_refused_with_its_own_sentence_before_any_port_is_used() {
             window("2023-11-07 22:12", "2023-11-14 22:13")
         )
         .await,
-        Err(WorkbenchError::Invalid(conversation_window_too_long(7)))
+        Err(WorkbenchError::Invalid(
+            MessageCodeWire::ConversationWindowTooLong { days: 7 }
+        ))
     );
     // A bad title and a bad expectation are judged before any port too.
-    for (title, sentence) in [("   ", ONLINE_TITLE_EMPTY)] {
+    for (title, sentence) in [(
+        "   ",
+        MessageCodeWire::Required {
+            field: RefusalFieldWire::MaterialTitle,
+        },
+    )] {
         assert_eq!(
             w.register(
                 OWNER,
@@ -1241,7 +1251,7 @@ async fn raw_input_is_refused_with_its_own_sentence_before_any_port_is_used() {
                 )
             )
             .await,
-            Err(invalid(CONVERSATION_PREVIEW_FIRST)),
+            Err(invalid(MessageCodeWire::ConversationPreviewFirst)),
             "{bad:?}"
         );
     }
@@ -1258,7 +1268,7 @@ async fn raw_input_is_refused_with_its_own_sentence_before_any_port_is_used() {
             w.request(w.command(), PRIVATE, thread_unit(), "T", expecting("x"))
         )
         .await,
-        Err(invalid(CONVERSATION_NOT_HUMAN))
+        Err(invalid(MessageCodeWire::PersonRequired))
     );
     assert_eq!(
         w.register(
@@ -1290,7 +1300,7 @@ async fn a_reply_is_not_a_thread_start_even_when_the_provider_answers() {
     let events = w.store.event_count();
     assert_eq!(
         w.preview_unit(OWNER, PRIVATE, unit.clone()).await,
-        Err(invalid(CONVERSATION_LINK_IS_REPLY))
+        Err(invalid(MessageCodeWire::ConversationLinkIsReply))
     );
     assert_eq!(
         w.register(
@@ -1304,7 +1314,7 @@ async fn a_reply_is_not_a_thread_start_even_when_the_provider_answers() {
             )
         )
         .await,
-        Err(invalid(CONVERSATION_LINK_IS_REPLY))
+        Err(invalid(MessageCodeWire::ConversationLinkIsReply))
     );
     assert_eq!(w.store.event_count(), events);
     assert!(w.batches().is_empty());
@@ -1402,7 +1412,7 @@ async fn a_conversation_the_provider_marks_direct_is_never_recorded() {
             )
         )
         .await,
-        Err(invalid(CONVERSATION_DIRECT_REFUSED))
+        Err(invalid(MessageCodeWire::ConversationDirectRefused))
     );
     assert_eq!(
         w.register(
@@ -1410,9 +1420,11 @@ async fn a_conversation_the_provider_marks_direct_is_never_recorded() {
             w.request(w.command(), GROUP_DM, unit, "DM", expecting(&thread_body()))
         )
         .await,
-        Err(WorkbenchError::Invalid(conversation_refetch_failed(
-            "The conversation is a direct message"
-        )))
+        Err(WorkbenchError::Invalid(
+            MessageCodeWire::ConversationRefetchFailed {
+                issue: ConnectorIssueWire::DirectConversation
+            }
+        ))
     );
     assert_eq!(w.store.event_count(), events);
     assert!(w.batches().is_empty());
@@ -1485,7 +1497,7 @@ async fn an_unconfirmed_registration_assumes_the_stricter_boundary() {
             )
         )
         .await,
-        Err(invalid(CONVERSATION_NOW_FETCHABLE))
+        Err(invalid(MessageCodeWire::ConversationNowFetchable))
     );
     assert_eq!(w.registered().len(), 1);
 }
@@ -1511,7 +1523,7 @@ async fn registration_records_only_what_the_member_previewed() {
             )
         )
         .await,
-        Err(invalid(CONVERSATION_CHANGED))
+        Err(invalid(MessageCodeWire::ConversationChanged))
     );
     // It cannot be read at all now.
     w.stub.script_conversation(
@@ -1530,9 +1542,11 @@ async fn registration_records_only_what_the_member_previewed() {
             )
         )
         .await,
-        Err(WorkbenchError::Invalid(conversation_refetch_failed(
-            "The source denied access"
-        )))
+        Err(WorkbenchError::Invalid(
+            MessageCodeWire::ConversationRefetchFailed {
+                issue: ConnectorIssueWire::AccessDenied
+            }
+        ))
     );
     assert_eq!(w.store.event_count(), events);
     assert!(w.batches().is_empty());
@@ -1837,7 +1851,10 @@ async fn a_member_removed_or_a_grant_revoked_while_reading_conflicts() {
     assert_eq!(w.store.event_count(), before + 1, "only the revocation");
     assert!(w.registered().is_empty());
     // The grant is gone: a preview is refused before any read.
-    assert_eq!(w.preview().await, Err(invalid(CONVERSATION_NOT_ALLOWED)));
+    assert_eq!(
+        w.preview().await,
+        Err(invalid(MessageCodeWire::ConversationNotAllowed))
+    );
 }
 
 #[tokio::test]
@@ -1851,7 +1868,10 @@ async fn a_grant_revoked_during_a_preview_returns_no_transcript() {
         Box::pin(async move { revoke(&store, topic, grant).await })
     }));
     let result = w.preview().await;
-    assert_eq!(result, Err(invalid(CONVERSATION_NOT_ALLOWED)));
+    assert_eq!(
+        result,
+        Err(invalid(MessageCodeWire::ConversationNotAllowed))
+    );
     assert!(!format!("{result:?}").contains("option A"));
     assert_eq!(w.stub.conversation_calls().len(), 1);
 }
@@ -1904,7 +1924,10 @@ async fn credentials_are_presented_rotated_once_and_never_echoed() {
     // A credential inside the member's own range is refused before a request.
     let w = World::new().await;
     w.stub.set_secret("fake-slack-token", "ABCDEFGH");
-    assert_eq!(w.preview().await, Err(invalid(CONVERSATION_NOT_ALLOWED)));
+    assert_eq!(
+        w.preview().await,
+        Err(invalid(MessageCodeWire::ConversationNotAllowed))
+    );
     assert!(w.stub.conversation_calls().is_empty());
 }
 
@@ -2176,7 +2199,7 @@ async fn a_revoked_grant_stops_refresh_and_import_again() {
     let material = w.register_thread().await;
     revoke(&w.store, w.topic, w.private_grant).await;
     let fetches = w.stub.conversation_calls().len();
-    let revoked = || invalid(ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED);
+    let revoked = || invalid(MessageCodeWire::OnlineScopeRevoked);
     assert_eq!(w.refresh(material, 1).await, Err(revoked()));
     assert_eq!(
         w.import_again(material, 1).await.map(|_| ()),
@@ -2194,7 +2217,10 @@ async fn a_reply_the_provider_names_is_refused_for_preview_and_registration_alik
     w.stub
         .script_conversation(&scope.to_body(), ConversationFetchOutcome::NotFirstMessage);
     let events = w.store.event_count();
-    assert_eq!(w.preview().await, Err(invalid(CONVERSATION_LINK_IS_REPLY)));
+    assert_eq!(
+        w.preview().await,
+        Err(invalid(MessageCodeWire::ConversationLinkIsReply))
+    );
     for expectation in [
         OnlineExpectationWire::Unconfirmed,
         expecting(&thread_body()),
@@ -2205,7 +2231,7 @@ async fn a_reply_the_provider_names_is_refused_for_preview_and_registration_alik
                 w.request(w.command(), PRIVATE, thread_unit(), "Reply", expectation)
             )
             .await,
-            Err(invalid(CONVERSATION_LINK_IS_REPLY))
+            Err(invalid(MessageCodeWire::ConversationLinkIsReply))
         );
     }
     assert_eq!(w.store.event_count(), events);

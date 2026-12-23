@@ -705,7 +705,9 @@ pub(super) async fn client_relay_review(
         }),
         ..review(ClientReviewOutcomeKind::NotAccepted)
     };
-    let no_such_evidence = WorkbenchError::Invalid(ClientRelayError::NoSuchEvidence.to_string());
+    let no_such_evidence = WorkbenchError::Invalid(crate::services::refusal::Refuse::code(
+        &ClientRelayError::NoSuchEvidence,
+    ));
     let later = |review_number: u64, outcome: ClientReviewOutcomeKind| Review {
         replaces: Some(ClientReviewReplacesRequest::LaterResponse {
             review: review_number,
@@ -756,7 +758,9 @@ pub(super) async fn client_relay_review(
             owner,
             0x6A838,
             correction(REASON),
-            WorkbenchError::Invalid(ClientRelayError::NotTheReviewRecorder.to_string()),
+            WorkbenchError::Invalid(crate::services::refusal::Refuse::code(
+                &ClientRelayError::NotTheReviewRecorder,
+            )),
         ),
     ];
     for (who, command, attempt, error) in refusals {

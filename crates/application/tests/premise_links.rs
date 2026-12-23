@@ -8,6 +8,7 @@
 //! specific; a source the viewer cannot read is named without its title.
 //! Reaction batch shapes and declarations live in `premise_reactions.rs`.
 
+use ideapot_wire::MessageCodeWire;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -30,16 +31,16 @@ use ideapot_application::{
         extraction_stub::StubExtractionPort,
         recovery_memory::MemoryRecoveryRecord,
     },
-    AccessReadPort, Actor, ActorKind, AgreementError, AiSessionReadPort, AttentionReadPorts,
-    AttentionService, ChangeCause, ChangeCauseKind, ChangeTarget, ClaimReviewed, ClockPort,
-    CommandExecutionGuard, CommitBatch, CommitPort, CommitReceipt, DomainEvent, EpistemicState,
-    EventHeader, ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord,
-    MembershipAction, MembershipRequest, OfficialContent, OfficialContentService,
-    OfficializeDecisionRequest, OpenTopicRequest, PortError, PremiseHit, PremiseSourceKind,
-    Principal, RecordedDomainEvent, RecordedPremiseChange, RecordingCommitPort, RecoveryRecordPort,
-    TopicAccessSnapshot, TopicAgreementService, TopicCommandPorts, TopicContextAdvanced,
-    TopicListItem, TopicListPort, TopicUnderstandingService, UnderstandingReads, Uuid,
-    WorkbenchError, WorkbenchReadPort, WorkbenchSnapshot,
+    AccessReadPort, Actor, ActorKind, AiSessionReadPort, AttentionReadPorts, AttentionService,
+    ChangeCause, ChangeCauseKind, ChangeTarget, ClaimReviewed, ClockPort, CommandExecutionGuard,
+    CommitBatch, CommitPort, CommitReceipt, DomainEvent, EpistemicState, EventHeader,
+    ExpectedStreamVersion, IdPort, IdempotencyKey, IdempotencyRecord, MembershipAction,
+    MembershipRequest, OfficialContent, OfficialContentService, OfficializeDecisionRequest,
+    OpenTopicRequest, PortError, PremiseHit, PremiseSourceKind, Principal, RecordedDomainEvent,
+    RecordedPremiseChange, RecordingCommitPort, RecoveryRecordPort, TopicAccessSnapshot,
+    TopicAgreementService, TopicCommandPorts, TopicContextAdvanced, TopicListItem, TopicListPort,
+    TopicUnderstandingService, UnderstandingReads, Uuid, WorkbenchError, WorkbenchReadPort,
+    WorkbenchSnapshot,
 };
 use ideapot_wire::{
     agreement::{
@@ -76,10 +77,10 @@ const P_CONDITION: &str = "Confirm with the decision log audit";
 const Q_TEXT: &str = "Teams keep meeting notes";
 const U_TEXT: &str = "The office has two floors";
 
-const INVALID_PREMISE: &str = "Choose premises from this topic's claims.";
-const TOO_MANY: &str = "Link at most 8 premises to a decision wording.";
-const DUPLICATE: &str = "Link each premise only once.";
-const NOT_PERSON: &str = "Only a person can link premises to a decision.";
+const INVALID_PREMISE: MessageCodeWire = MessageCodeWire::PremiseNotInTopic;
+const TOO_MANY: MessageCodeWire = MessageCodeWire::TooManyPremises;
+const DUPLICATE: MessageCodeWire = MessageCodeWire::DuplicatePremise;
+const NOT_PERSON: MessageCodeWire = MessageCodeWire::PersonRequired;
 const GENERIC: &str = "Topic context changed — review your understanding again.";
 const D6_REASON: &str = "A premise of the decision changed — review needed.";
 const CONDITIONAL: &str = "Conditional assumption";
@@ -103,8 +104,8 @@ fn human(n: u128) -> Principal {
     principal(n, ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn premise(
@@ -982,7 +983,7 @@ async fn invalid_premise_sets_are_refused_with_one_message_each_and_write_nothin
     nine.extend(&extra);
     let unknown = id(0xdead_5401);
     let unknowns: Vec<Uuid> = (0..9).map(|index| id(0xdead_5500 + index)).collect();
-    let not_related = AgreementError::NotRelated.to_string();
+    let not_related = MessageCodeWire::RelatedMembersOnly;
     let cases = [
         (A, vec![unknown], INVALID_PREMISE),
         // A claim of another topic reads exactly like an unknown id.
@@ -992,7 +993,7 @@ async fn invalid_premise_sets_are_refused_with_one_message_each_and_write_nothin
         (A, unknowns.clone(), INVALID_PREMISE),
         (A, nine.clone(), TOO_MANY),
         // The existing relatedness check is judged first.
-        (C, vec![unknown], not_related.as_str()),
+        (C, vec![unknown], not_related),
     ];
     let before = f.store.event_count();
     for (who, premises, message) in cases.clone() {

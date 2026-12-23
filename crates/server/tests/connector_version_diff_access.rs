@@ -6,6 +6,9 @@
 //! outside the topic, and that no identifier, address or secret rides along.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     connectors_config::ConnectorsConfig,
@@ -37,15 +40,17 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     online_material::online_version_diff,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     connector::{
         GitDocumentRegisterWire, GitExpectationWire, GitRefKindWire, OnlineExpectationWire,
         OnlineMaterialRegisterWire, OnlineVersionDiffRequestWire, RefreshOnlineMaterialRequestWire,
-        RefreshOnlineOutcomeWire, ONLINE_COMPARE_NOT_REGISTRANT, ONLINE_COMPARE_NO_NEWER,
+        RefreshOnlineOutcomeWire,
     },
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
@@ -67,10 +72,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn sha(text: &str) -> String {
@@ -399,11 +400,11 @@ async fn the_difference_is_the_registrants_and_carries_only_rows_and_version_nam
     .expect("share");
     assert_eq!(
         ask(Some(observer), web).await.unwrap_err().to_string(),
-        refusal(ONLINE_COMPARE_NOT_REGISTRANT)
+        refusal(MessageCodeWire::OnlineNotRegistrant)
     );
     // A member the material was not shared with and the outsider, a person who
     // is not signed in and a topic that does not exist are all alike.
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     assert_eq!(
         ask(Some(outsider), web).await.unwrap_err().to_string(),
         not_found
@@ -425,11 +426,8 @@ async fn the_difference_is_the_registrants_and_carries_only_rows_and_version_nam
         .await
         .unwrap_err()
         .to_string();
-    assert_eq!(
-        unseen,
-        refusal(ideapot_wire::connector::ONLINE_MATERIAL_UNAVAILABLE)
-    );
-    assert_ne!(unseen, refusal(ONLINE_COMPARE_NO_NEWER));
+    assert_eq!(unseen, refusal(MessageCodeWire::OnlineMaterialUnavailable));
+    assert_ne!(unseen, refusal(MessageCodeWire::OnlineNoNewer));
 
     // The request takes exactly its two identifiers.
     let extra = format!(r#"{{"topic_id":"{topic}","material_id":"{web}","from_version":1}}"#);

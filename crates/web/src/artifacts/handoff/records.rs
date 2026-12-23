@@ -8,22 +8,12 @@
 //!
 //! The rows live only as long as the read that returned them: a failed read
 //! shows its error, never "nothing exported", and lost access removes them.
-use super::attempt::{command_failure, known_text, Attempt, CommandFailure, ReadState, Settled};
-use super::redelivery::is_branch_refusal;
+use super::attempt::{command_failure, Attempt, CommandFailure, ReadState, Settled};
 use crate::i18n::Msg;
+use crate::refusal::Rejection;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::delivery::*;
-
-/// The delivery statement's refusals, in the server's words.
-pub(crate) const DELIVERY_TEXTS: [&str; 6] = [
-    HANDOFF_ENTER_DELIVERY_DATE,
-    HANDOFF_DELIVERED_IN_FUTURE,
-    HANDOFF_DELIVERED_BEFORE_EXPORT,
-    HANDOFF_CONFIRM_FILE,
-    HANDOFF_ALREADY_DELIVERED,
-    HANDOFF_EXPORT_CHANGED,
-];
 
 /// `YYYY-MM-DD HH:MM UTC`.
 pub(crate) fn minute_utc(micros: i64, t: &crate::i18n::Text) -> String {
@@ -128,15 +118,19 @@ pub(crate) fn delivery_request(
 /// A definite conflict means the export or the topic moved under the
 /// statement; it is not recorded.
 pub(crate) fn delivery_failure(error: &ServerFnError) -> CommandFailure {
-    if let ServerFnError::ServerError { message, .. } = error {
-        if is_branch_refusal(message) {
-            return CommandFailure::Told(message.clone());
-        }
-    }
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
     command_failure(
         error,
-        Msg::ServerSentence(HANDOFF_EXPORT_CHANGED.to_owned()),
-        |message| known_text(&DELIVERY_TEXTS, message),
+        Msg::Refused(Rejection::of(C::HandoffExportChanged)),
+        |code| {
+            matches!(
+                code,
+                C::AlreadyDelivered | C::HandoffExportChanged | C::RedeliveryBranch { .. }
+            ) || matches!(
+                code.field(),
+                Some(F::DeliveryDate | F::DeliveryConfirmation)
+            )
+        },
     )
 }
 
@@ -146,9 +140,6 @@ pub(crate) struct DeliveryState {
     pub(crate) attempt: Attempt<HandoffDeliveryRequestWire>,
     /// The last definite refusal and the export it was about.
     pub(crate) refusal: Option<(u64, Msg)>,
-    /// The last definite refusal worded by the server (a branch of a chain of
-    /// re-deliveries) and the export it was about.
-    pub(crate) told: Option<(u64, String)>,
 }
 
 impl DeliveryState {
@@ -162,7 +153,6 @@ impl DeliveryState {
             return None;
         }
         self.refusal = None;
-        self.told = None;
         self.attempt
             .start(|command_id| delivery_request(topic_id, export, delivered_on_micros, command_id))
     }
@@ -206,19 +196,12 @@ impl DeliveryState {
     }
 
     /// The last definite refusal of a statement of `export`, in the
-    /// catalog's words or the server's own sentence.
+    /// catalog's words.
     pub(crate) fn refusal_for(&self, export: u64) -> Option<Msg> {
-        let refused = self
-            .refusal
+        self.refusal
             .as_ref()
             .filter(|(about, _)| *about == export)
-            .map(|(_, text)| text.clone());
-        refused.or_else(|| {
-            self.told
-                .as_ref()
-                .filter(|(about, _)| *about == export)
-                .map(|(_, text)| Msg::ServerSentence(text.clone()))
-        })
+            .map(|(_, text)| text.clone())
     }
 
     /// Every definite answer reads the records again, so a refusal like
@@ -239,13 +222,8 @@ impl DeliveryState {
                 self.refusal = export.map(|export| (export, text));
                 Settled::Definite { refresh: true }
             }
-            Some(CommandFailure::Told(text)) => {
-                self.told = export.map(|export| (export, text));
-                Settled::Definite { refresh: true }
-            }
             Some(CommandFailure::Lost) => {
                 self.refusal = None;
-                self.told = None;
                 Settled::Lost
             }
             Some(CommandFailure::Unknown) => Settled::Unknown,
@@ -253,8 +231,7 @@ impl DeliveryState {
     }
 
     pub(crate) fn affected_by(&self, read: ReadState) -> bool {
-        read == ReadState::Denied
-            && (!self.attempt.is_clear() || self.refusal.is_some() || self.told.is_some())
+        read == ReadState::Denied && (!self.attempt.is_clear() || self.refusal.is_some())
     }
 
     /// Only lost access drops the retained statement.
@@ -262,7 +239,6 @@ impl DeliveryState {
         if read == ReadState::Denied {
             self.attempt.forget();
             self.refusal = None;
-            self.told = None;
         }
     }
 }

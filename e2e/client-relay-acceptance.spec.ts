@@ -9,7 +9,7 @@ import {
   openWorkbench, outcomeLabel, pastReview, poseClientQuestion, probe, reasonControl, reconsiderationPanel, recordClientAnswer, recordClientReview, recordResultRelay, register,
   relaySubmit, reloadClientRelay, reloadReflected, replay, resultRelay, resultReview, reviewBinding, reviewBoundary, reviewCause, reviewDateFormat, reviewLine, reviewNotRelayed,
   reviewNotRelayedSince, reviewRelayed, reviewResult, reviewStatus, run, saidBeforeRelay, seedTopicAccounts, setupDecisionTopic, stateDecision, statusLine, topicRevoked,
-  understanding, utcDay, utcMidnight, uuid, workbench, consensusOn, noResponse,
+  understanding, utcDay, utcMidnight, uuid, workbench, consensusOn, noResponse, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { ClientReviewResult } from "./support";
 
@@ -418,7 +418,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     const unknownEvidence = await refuse({ evidence: { material_id: randomUUID(), version: 1 } });
     const ownEvidence = await refuse({ evidence: { material_id: ids.private, version: 1 } }, observer);
     expect(privateEvidence.ok).toBe(false);
-    expect(privateEvidence.text).toContain(noSuchEvidence);
+    expect(refusalCode(privateEvidence.text)).toEqual("UnknownClientEvidence");
     for (const other of [foreignEvidence, unknownEvidence, ownEvidence]) expect(other).toEqual(privateEvidence);
 
     const afterRefusals = await reloadClientRelay<ClientRelayView>(consultant);
@@ -440,14 +440,14 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     expect(JSON.parse(repeated.text)).not.toHaveProperty("context_topic_version");
     const changedOutcome = await replay(consultant, review3.request, { request: { ...review3.payload.request, outcome: "not_accepted" } });
     expect(changedOutcome.ok).toBe(false);
-    expect(changedOutcome.text).toContain(conflict);
+    expect(refusalCode(changedOutcome.text)).toEqual("ContextChanged");
     expect((await reloadClientRelay<ClientRelayView>(consultant)).result_relays?.[0].reviews).toHaveLength(3);
 
     // A topic the consultant is not a member of answers like an unknown topic.
     const foreign = await replay(consultant, review3.request, freshCommand(review3.payload, { topic_id: outside.topic }));
     const unknown = await replay(consultant, review3.request, freshCommand(review3.payload, { topic_id: randomUUID() }));
     expect(foreign.ok).toBe(false);
-    expect(foreign.text).toContain("not found");
+    expectUnknownTarget(foreign.text);
     expect(foreign).toEqual(unknown);
     expect(foreign.text).not.toContain(outside.topic);
     await noLeaks(consultant, [outside.title]);
@@ -457,7 +457,7 @@ test("a non-acceptance changes nothing unmarked; a marked change request opens r
     await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     const revoked = await replay(consultant, review3.request, review3.payload);
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     expect(revoked).toEqual(unknown);
     const remaining = await openClientRelay<ClientRelayView>(owner, topic);
     expect(remaining.value.result_relays?.[0].reviews?.map(item => item.review)).toEqual([1, 2, 3]);

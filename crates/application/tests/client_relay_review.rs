@@ -13,6 +13,8 @@
 //! the client's review: relays, agreement, officialization and silence are
 //! never acceptance.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -75,19 +77,21 @@ const D: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, B, C, D];
 
-const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
-const NO_SUCH_RELAY: &str = "There is no such result relay in this topic.";
-const NO_SUCH_REVIEW: &str = "There is no such client response to this relay.";
-const NOT_THE_RECORDER: &str = "Only the member who recorded a client response can correct it. If the client said something new, record it as the client's later response.";
-const BEFORE_RELAY: &str =
-    "The date the client responded cannot be earlier than the day the result was relayed.";
-const AFTER_TODAY: &str = "The date the client said it cannot be later than today.";
-const MARKS_NOT_ALLOWED: &str = "Mark what the client's response changes only when the client did not accept or requested changes.";
-const NO_SUCH_EVIDENCE: &str =
-    "Choose evidence from this topic's materials that every topic member can see.";
-const DATE_FORMAT: &str = "Enter the date the client responded as YYYY-MM-DD.";
-const CONDITIONS_REQUIRED: &str = "Enter the conditions the client stated.";
-const CONDITIONS_ONLY: &str = "Conditions apply only to an acceptance with conditions.";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const NO_SUCH_RELAY: MessageCodeWire = MessageCodeWire::NoSuchResultRelay;
+const NO_SUCH_REVIEW: MessageCodeWire = MessageCodeWire::NoSuchClientResponse;
+const NOT_THE_RECORDER: MessageCodeWire = MessageCodeWire::NotResponseRecorder;
+const BEFORE_RELAY: MessageCodeWire = MessageCodeWire::ClientReviewBeforeRelay;
+const AFTER_TODAY: MessageCodeWire = MessageCodeWire::ClientSaidInFuture;
+const MARKS_NOT_ALLOWED: MessageCodeWire = MessageCodeWire::ClientMarksNotAllowed;
+const NO_SUCH_EVIDENCE: MessageCodeWire = MessageCodeWire::UnknownClientEvidence;
+const DATE_FORMAT: MessageCodeWire = MessageCodeWire::DateFormat {
+    field: RefusalFieldWire::ClientSaidOn,
+};
+const CONDITIONS_REQUIRED: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientConditions,
+};
+const CONDITIONS_ONLY: MessageCodeWire = MessageCodeWire::ConditionsOnlyWithAcceptance;
 const FORMER: &str = "a former member";
 
 const WORDING: &str = "Run the bounded pilot";
@@ -122,8 +126,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {
@@ -1464,14 +1468,18 @@ async fn invalid_input_is_refused_before_any_port_call() {
                 quote: "Accepted\u{7}".into(),
                 ..base.clone()
             },
-            "Remove control characters from the client's words.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ClientQuote,
+            },
         ),
         (
             RecordClientReviewRequest {
                 speaker: "Ms. Han\nPM".into(),
                 ..base.clone()
             },
-            "Remove control characters and line breaks from who said it.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ClientSpeaker,
+            },
         ),
         (
             RecordClientReviewRequest {
@@ -1479,13 +1487,22 @@ async fn invalid_input_is_refused_before_any_port_call() {
                 conditions: Some("After\u{0}".into()),
                 ..base.clone()
             },
-            "Remove control characters from the conditions.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ClientConditions,
+            },
         ),
         (
             correction("Misheard\u{7}"),
-            "Remove control characters from the reason.",
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::ClientReviewReason,
+            },
         ),
-        (correction("  "), "Enter why the record is corrected."),
+        (
+            correction("  "),
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::ClientReviewReason,
+            },
+        ),
         (
             RecordClientReviewRequest {
                 outcome: ClientReviewOutcomeKind::ConditionallyAccepted,
@@ -1556,14 +1573,14 @@ async fn invalid_input_is_refused_before_any_port_call() {
                 changes: vec![ClientContextMark::Decision { version: 1 }; 9],
                 ..base.clone()
             },
-            "Mark at most 8 records the client's words change.",
+            MessageCodeWire::TooManyClientChanges,
         ),
         (
             RecordClientReviewRequest {
                 changes: vec![ClientContextMark::Decision { version: 1 }; 2],
                 ..base.clone()
             },
-            "Mark each claim, invariant or the decision only once.",
+            MessageCodeWire::DuplicateClientChange,
         ),
     ];
     for (request, reason) in cases {
@@ -1576,11 +1593,11 @@ async fn invalid_input_is_refused_before_any_port_call() {
             assert_eq!(
                 record_client_review(&recording.ports(), &human(C), attempt).await,
                 Err(invalid(reason)),
-                "{reason}"
+                "{reason:?}"
             );
-            assert_eq!(recording.calls(), 0, "{reason}: no port call");
-            assert_eq!(recording.clock_reads(), 0, "{reason}: no clock read");
-            assert!(recording.minted().is_empty(), "{reason}: no id");
+            assert_eq!(recording.calls(), 0, "{reason:?}: no port call");
+            assert_eq!(recording.clock_reads(), 0, "{reason:?}: no clock read");
+            assert!(recording.minted().is_empty(), "{reason:?}: no id");
         }
     }
     // A non-person is refused before anything else.

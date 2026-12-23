@@ -8,6 +8,9 @@
 //! at once, before any fetch, counted by granted starts) and provider text
 //! reaching no ledger, content, receipt, response, log or span.
 
+use ideapot_wire::ConnectorIssueWire;
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -42,11 +45,9 @@ use ideapot_application::{
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
     connector::{
-        online_refetch_failed, ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire,
+        ImportOnlineMaterialAgainRequestWire, ImportOnlineMaterialAgainWire,
         ImportOnlineOutcomeWire, OnlineExpectationWire, OnlineMaterialPreviewRequestWire,
         OnlineMaterialPreviewWire, OnlineMaterialReceiptWire, OnlineMaterialRegisterWire,
-        ONLINE_ADDRESS_NOT_ALLOWED, ONLINE_CHOOSE_SOURCE, ONLINE_IMPORT_NOT_REGISTRANT,
-        ONLINE_IMPORT_NOT_UNCONFIRMED, ONLINE_MATERIAL_UNAVAILABLE, ONLINE_NOW_FETCHABLE,
     },
     workbench::{MaterialCitationWire, WorkbenchActionWire, WorkbenchCommandWire},
 };
@@ -97,8 +98,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// SHA-256 hex computed here, independent of the application's digest code.
@@ -120,6 +121,26 @@ fn fetched(address: &str, bytes: &[u8], etag: Option<&str>) -> WebFetchOutcome {
 
 fn failed(issue: ConnectorIssue) -> WebFetchOutcome {
     WebFetchOutcome::Failed(issue)
+}
+
+/// The wire name of an issue a refusal carries, written out independently of
+/// the service's mapping.
+fn issue_wire(issue: ConnectorIssue) -> ConnectorIssueWire {
+    match issue {
+        ConnectorIssue::TimedOut => ConnectorIssueWire::TimedOut,
+        ConnectorIssue::TooLarge => ConnectorIssueWire::TooLarge,
+        ConnectorIssue::UnsupportedFormat => ConnectorIssueWire::UnsupportedFormat,
+        ConnectorIssue::AccessDenied => ConnectorIssueWire::AccessDenied,
+        ConnectorIssue::NotFound => ConnectorIssueWire::NotFound,
+        ConnectorIssue::ProviderError => ConnectorIssueWire::ProviderError,
+        ConnectorIssue::RateLimited => ConnectorIssueWire::RateLimited,
+        ConnectorIssue::InvalidResponse => ConnectorIssueWire::InvalidResponse,
+        ConnectorIssue::ConnectionNotConfigured => ConnectorIssueWire::ConnectionNotConfigured,
+        ConnectorIssue::CredentialsMissing => ConnectorIssueWire::CredentialsMissing,
+        ConnectorIssue::NotAFile => ConnectorIssueWire::NotAFile,
+        ConnectorIssue::LfsPointer => ConnectorIssueWire::LfsPointer,
+        ConnectorIssue::DirectConversation => ConnectorIssueWire::DirectConversation,
+    }
 }
 
 /// The fixed sentence of each issue, written out here independently of
@@ -782,7 +803,9 @@ async fn every_issue_is_one_fixed_sentence_in_the_preview_and_the_registration()
         );
         assert_eq!(
             w.register(OWNER, request).await,
-            Err(invalid(&online_refetch_failed(sentence(issue)))),
+            Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+                issue: issue_wire(issue)
+            })),
             "{issue:?}"
         );
         assert_eq!(w.fetches(), before + 2);
@@ -853,9 +876,9 @@ async fn bytes_that_cannot_be_normalized_are_the_same_closed_sentences() {
             ),
         )
         .await,
-        Err(invalid(&online_refetch_failed(sentence(
-            ConnectorIssue::UnsupportedFormat
-        ))))
+        Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+            issue: ConnectorIssueWire::UnsupportedFormat
+        }))
     );
     assert_eq!(w.events(), events_before);
     assert!(w.batches().is_empty());
@@ -876,7 +899,9 @@ async fn policy_and_input_refusals_are_never_issues_and_never_recorded() {
     // Input and policy refusals: no port call at all.
     assert_eq!(
         w.preview(OWNER, "", DOC).await,
-        Err(invalid(ONLINE_CHOOSE_SOURCE))
+        Err(invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::OnlineSource
+        }))
     );
     for (connection, address) in [
         ("nope", DOC),
@@ -886,7 +911,7 @@ async fn policy_and_input_refusals_are_never_issues_and_never_recorded() {
     ] {
         assert_eq!(
             w.preview(OWNER, connection, address).await,
-            Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED)),
+            Err(invalid(MessageCodeWire::OnlineAddressNotAllowed)),
             "{connection} {address}"
         );
     }
@@ -896,12 +921,12 @@ async fn policy_and_input_refusals_are_never_issues_and_never_recorded() {
     w.stub.script(DOC, WebFetchOutcome::Refused);
     assert_eq!(
         w.preview(OWNER, "fake-docs", DOC).await,
-        Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::OnlineAddressNotAllowed))
     );
     assert_eq!(
         w.register(OWNER, w.request(DOC, OnlineExpectationWire::Unconfirmed))
             .await,
-        Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::OnlineAddressNotAllowed))
     );
     assert_eq!(w.events(), events);
     assert!(w.batches().is_empty());
@@ -949,7 +974,7 @@ async fn an_unconfirmed_registration_records_only_the_observed_reason_and_replay
     assert_eq!(
         w.register(OWNER, w.request(DOC, OnlineExpectationWire::Unconfirmed))
             .await,
-        Err(invalid(ONLINE_NOW_FETCHABLE))
+        Err(invalid(MessageCodeWire::OnlineNowFetchable))
     );
     assert_eq!(w.material_events().len(), 1);
     assert_eq!(w.batches().len(), 1);
@@ -1100,9 +1125,7 @@ async fn a_successful_import_again_is_a_new_version_the_registrant_can_cite() {
     // The unconfirmed version cannot be cited.
     assert_eq!(
         w.cite(OWNER, material, 1).await,
-        Err(invalid(
-            "Online material whose source was not fetched cannot be cited as evidence"
-        ))
+        Err(invalid(MessageCodeWire::EvidenceNotFetched))
     );
     w.stub.script(DOC, fetched(DOC, RAW_BODY, Some(ETAG)));
     let request = w.import_request(material, 1);
@@ -1232,15 +1255,15 @@ async fn import_again_is_authorized_before_replay_and_for_the_registrant_only() 
     // Another member cannot see it, and says nothing of it.
     assert_eq!(
         w.import(OWNER, w.import_request(theirs, 2)).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(
         w.import(OWNER, w.import_request(id(424242), 1)).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(
         w.import(OWNER, w.import_request(theirs, 0)).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     // A non-member and a missing topic are `not found`.
     assert_eq!(
@@ -1276,18 +1299,18 @@ async fn only_an_unconfirmed_current_version_can_be_imported_again() {
     store_raw(&w, &shared, false).await;
     assert_eq!(
         w.import(OBSERVER, w.import_request(id(31), 1)).await,
-        Err(invalid(ONLINE_IMPORT_NOT_REGISTRANT))
+        Err(invalid(MessageCodeWire::OnlineNotRegistrant))
     );
     // The registrant of a plain material and of a confirmed online material.
     assert_eq!(
         w.import(OWNER, w.import_request(id(31), 1)).await,
-        Err(invalid(ONLINE_IMPORT_NOT_UNCONFIRMED))
+        Err(invalid(MessageCodeWire::OnlineNotUnconfirmed))
     );
     let confirmed = w.confirmed(OWNER, OTHER).await;
     let fetches = w.fetches();
     assert_eq!(
         w.import(OWNER, w.import_request(confirmed, 1)).await,
-        Err(invalid(ONLINE_IMPORT_NOT_UNCONFIRMED))
+        Err(invalid(MessageCodeWire::OnlineNotUnconfirmed))
     );
     // A stale version is a conflict.
     w.stub.script(DOC, failed(ConnectorIssue::TimedOut));
@@ -1307,7 +1330,7 @@ async fn only_an_unconfirmed_current_version_can_be_imported_again() {
         .unwrap();
     assert_eq!(
         w.import(OWNER, w.import_request(unconfirmed, 1)).await,
-        Err(invalid(ONLINE_IMPORT_NOT_UNCONFIRMED))
+        Err(invalid(MessageCodeWire::OnlineNotUnconfirmed))
     );
     // A withdrawn material cannot be imported again.
     w.stub.script(OTHER, failed(ConnectorIssue::NotFound));
@@ -1339,9 +1362,7 @@ async fn only_an_unconfirmed_current_version_can_be_imported_again() {
     let fetches = w.fetches();
     assert_eq!(
         w.import(OWNER, w.import_request(second, 1)).await,
-        Err(invalid(
-            "Withdrawn material cannot be revised or withdrawn again"
-        ))
+        Err(invalid(MessageCodeWire::MaterialWithdrawn))
     );
     assert_eq!(w.fetches(), fetches);
 }
@@ -1382,14 +1403,14 @@ async fn a_connection_that_left_the_configuration_is_a_failure_without_a_fetch()
             w.import_request(material, 1),
         )
         .await,
-        Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::OnlineAddressNotAllowed))
     );
     assert!(moved.calls().is_empty());
     // The port's refusal at fetch time is the same sentence and writes nothing.
     w.stub.script(DOC, WebFetchOutcome::Refused);
     assert_eq!(
         w.import(OWNER, w.import_request(material, 1)).await,
-        Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::OnlineAddressNotAllowed))
     );
     assert_eq!(w.events(), events);
 }
@@ -1487,10 +1508,9 @@ async fn a_rolled_back_import_again_leaves_no_event_content_or_receipt() {
 
 // ── Admission ──────────────────────────────────────────────────────────────
 
-const MEMBER_BUSY: &str =
-    "You already have an import in progress. Wait for it to finish, then try again.";
-const MEMBER_RATE: &str = "You have started too many imports recently. Try again shortly.";
-const BUSY: &str = "Too many imports are running right now. Try again shortly.";
+const MEMBER_BUSY: MessageCodeWire = MessageCodeWire::ImportInProgress;
+const MEMBER_RATE: MessageCodeWire = MessageCodeWire::ImportRateLimited;
+const BUSY: MessageCodeWire = MessageCodeWire::ImportsBusy;
 
 /// Runs `first` (which waits at the gate) beside `second`, started once the
 /// first has reached the port; the gate then opens for `first`.
@@ -1681,11 +1701,13 @@ async fn admission_comes_after_authorization_replay_input_and_policy() {
         assert_eq!(
             w.preview(OWNER, "fake-docs", "http://elsewhere.example/x.md")
                 .await,
-            Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED))
+            Err(invalid(MessageCodeWire::OnlineAddressNotAllowed))
         );
         assert_eq!(
             w.preview(OWNER, "", DOC).await,
-            Err(invalid(ONLINE_CHOOSE_SOURCE))
+            Err(invalid(MessageCodeWire::Choose {
+                field: RefusalFieldWire::OnlineSource
+            }))
         );
     }
     assert_eq!(w.fetches(), 0);

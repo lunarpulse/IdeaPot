@@ -20,9 +20,9 @@ use crate::{AccessReadPort, AccessService, ContentDigest, ContentRef, Principal}
 use ideapot_domain::source;
 use ideapot_wire::connector::{
     DiffComparisonWire, DiffRowWire, DiffSideWire, GitCommitWire, OnlineVersionDiffRequestWire,
-    OnlineVersionDiffWire, ONLINE_COMPARE_NOT_HUMAN, ONLINE_COMPARE_NOT_REGISTRANT,
-    ONLINE_COMPARE_NO_NEWER,
+    OnlineVersionDiffWire,
 };
+use ideapot_wire::MessageCodeWire;
 use std::collections::BTreeMap;
 
 const COMPARE: &str = "CompareOnlineVersions";
@@ -423,7 +423,7 @@ async fn compare_inner(
     request: OnlineVersionDiffRequestWire,
     budget: VersionDiffBudget,
 ) -> Result<(OnlineVersionDiffWire, bool), WorkbenchError> {
-    let principal_id = person(principal, ONLINE_COMPARE_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let topic_id = request.topic_id;
     let snapshot = ports
         .reads
@@ -444,7 +444,7 @@ async fn compare_inner(
         .ok_or_else(material_unavailable)?;
     if material.registration.registered_by != principal_id {
         return Err(WorkbenchError::Invalid(
-            ONLINE_COMPARE_NOT_REGISTRANT.into(),
+            MessageCodeWire::OnlineNotRegistrant,
         ));
     }
     if material.malformed() {
@@ -458,7 +458,7 @@ async fn compare_inner(
     if material.text_blocked() {
         return Err(material_unavailable());
     }
-    let no_newer = || WorkbenchError::Invalid(ONLINE_COMPARE_NO_NEWER.into());
+    let no_newer = || WorkbenchError::Invalid(MessageCodeWire::OnlineNoNewer);
     let pending = material.pending_upstream.as_ref().ok_or_else(no_newer)?;
     let current = material.current_connector().ok_or_else(no_newer)?;
     let in_use = material

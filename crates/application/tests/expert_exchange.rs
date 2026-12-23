@@ -3,6 +3,7 @@
 //! stream per request, party-only commands that leave nothing behind when
 //! refused, races on the exchange and topic streams, and no effect on the
 //! question limit, personal understanding records or AI context.
+use ideapot_wire::MessageCodeWire;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
@@ -41,8 +42,8 @@ use ideapot_wire::{
 };
 use parking_lot::Mutex;
 
-const NOT_OPEN: &str = "This request is no longer open";
-const NOT_ANSWERED: &str = "There is no answer to withdraw";
+const NOT_OPEN: MessageCodeWire = MessageCodeWire::ExchangeNotOpen;
+const NOT_ANSWERED: MessageCodeWire = MessageCodeWire::NoAnswerToWithdraw;
 
 /// Answers every question and keeps each prompt it was given.
 #[derive(Default)]
@@ -609,7 +610,7 @@ async fn an_answer_is_one_exchange_event_with_its_body_and_a_retry_replays_it() 
     assert_eq!(
         w.answer_as(&human(id(EXPERT)), w.topic, request, second, "Again")
             .await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     w.assert_untouched(
         &after,
@@ -621,7 +622,7 @@ async fn an_answer_is_one_exchange_event_with_its_body_and_a_retry_replays_it() 
     assert_eq!(
         w.decline_as(&human(id(EXPERT)), w.topic, request, decline, None)
             .await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     w.assert_untouched(
         &after,
@@ -682,19 +683,19 @@ async fn declining_records_an_optional_note_and_closes_the_request() {
     let mark = w.mark();
     assert_eq!(
         w.answer(with_note, "Late answer").await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     assert_eq!(
         w.decline(with_note, None).await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     assert_eq!(
         w.withdraw_answer(with_note).await,
-        Err(Error::Invalid(NOT_ANSWERED.into()))
+        Err(Error::Invalid(NOT_ANSWERED))
     );
     assert_eq!(
         w.withdraw_request(with_note).await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     assert_eq!(w.store.event_count(), mark.events);
     assert_eq!(w.questions_used().await, used);
@@ -710,7 +711,7 @@ async fn only_an_answer_can_be_withdrawn_and_only_once() {
     assert_eq!(
         w.withdraw_answer_as(&human(id(EXPERT)), w.topic, request, open)
             .await,
-        Err(Error::Invalid(NOT_ANSWERED.into()))
+        Err(Error::Invalid(NOT_ANSWERED))
     );
     w.assert_untouched(
         &mark,
@@ -753,11 +754,11 @@ async fn only_an_answer_can_be_withdrawn_and_only_once() {
     );
     assert_eq!(
         w.withdraw_answer(request).await,
-        Err(Error::Invalid(NOT_ANSWERED.into()))
+        Err(Error::Invalid(NOT_ANSWERED))
     );
     assert_eq!(
         w.answer(request, "A new answer").await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     assert_eq!(w.store.event_count(), mark.events);
     assert_eq!(w.questions_used().await, used);
@@ -848,21 +849,21 @@ async fn the_requester_withdraws_an_open_request_without_getting_the_question_ba
     );
     assert_eq!(
         w.withdraw_request(request).await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     // The recipient can no longer respond.
     assert_eq!(
         w.answer(request, "Too late").await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     assert_eq!(
         w.decline(request, None).await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     // An answered request cannot be withdrawn by the requester.
     assert_eq!(
         w.withdraw_request(answered).await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     assert_eq!(w.store.event_count(), mark.events);
     assert_eq!(w.questions_used().await, used);
@@ -1100,7 +1101,9 @@ async fn a_blank_answer_is_invalid_and_writes_nothing() {
     assert_eq!(
         w.answer_as(&human(id(EXPERT)), w.topic, request, command, " \n\t ")
             .await,
-        Err(Error::Invalid("Write your answer".into()))
+        Err(Error::Invalid(MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::Answer
+        }))
     );
     w.assert_untouched(
         &mark,
@@ -1198,7 +1201,7 @@ async fn a_request_withdrawal_that_commits_first_makes_the_paused_answer_conflic
     assert_eq!(
         w.answer_as(&expert, w.topic, request, command, "Use the 2024 cohort")
             .await,
-        Err(Error::Invalid(NOT_OPEN.into()))
+        Err(Error::Invalid(NOT_OPEN))
     );
     assert_eq!(w.store.event_count(), mark.events + 1);
     assert_eq!(w.questions_used().await, used);

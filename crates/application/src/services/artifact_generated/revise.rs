@@ -31,7 +31,7 @@ use super::context::{collect, Collected};
 use super::digest::{mark_digest, update_digest};
 use super::impact::derive;
 use super::judge::{judge, Judgement};
-use super::kind::{label, with_article};
+use super::kind::draft_kind;
 use super::read::readable_body;
 use super::render::{preamble, render_section, split_draft, Bodies};
 use super::{
@@ -43,58 +43,47 @@ use crate::{
     GeneratedArtifactEvent, GeneratedArtifactKind, GeneratedArtifactState, IdempotencyRecord,
     MarkVersion, PartBasis, Principal, RegenerateParts, Uuid, WorkbenchSnapshot, DRAFT_SECTIONS,
 };
+use ideapot_wire::MessageCodeWire;
 
-const NOT_HUMAN_UPDATE: &str = "Only a person can update an artifact draft.";
-const NOT_HUMAN_MARK: &str = "Only a person can mark an artifact version.";
-pub(super) const SOURCE_UNAVAILABLE: &str = "Source unavailable; draft cannot be displayed.";
-const UPDATE_UNDETERMINED: &str =
-    "Affected part: undetermined. The draft cannot be updated until the affected part is known.";
-const MARK_UNDETERMINED: &str = "Affected part: undetermined. This version cannot be marked as an \
-     official artifact until the affected part is known.";
-const REVIEW_NEEDED: &str =
-    "Review needed: update the draft before marking it as an official artifact.";
-
-fn invalid(text: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(text.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn no_draft(kind: GeneratedArtifactKind) -> WorkbenchError {
-    WorkbenchError::Invalid(format!("There is no {} draft yet.", label(kind)))
+    invalid(MessageCodeWire::NoDraftYet {
+        kind: draft_kind(kind),
+    })
 }
 
 fn no_official(kind: GeneratedArtifactKind) -> WorkbenchError {
-    WorkbenchError::Invalid(format!(
-        "Official content is required for {} draft.",
-        with_article(kind)
-    ))
+    invalid(MessageCodeWire::DraftNeedsOfficial {
+        kind: draft_kind(kind),
+    })
 }
 
 fn bad_boundaries(kind: GeneratedArtifactKind) -> WorkbenchError {
-    let label = label(kind);
-    WorkbenchError::Invalid(format!(
-        "The stored {label} draft text no longer has the template's section boundaries; generate a new {label} draft instead."
-    ))
+    invalid(MessageCodeWire::DraftBoundariesLost {
+        kind: draft_kind(kind),
+    })
 }
 
 fn lineage_limit(kind: GeneratedArtifactKind) -> WorkbenchError {
-    let label = label(kind);
-    WorkbenchError::Invalid(format!(
-        "The updated {label} draft would exceed the lineage limit; generate a new {label} draft instead."
-    ))
+    invalid(MessageCodeWire::DraftLineageLimit {
+        kind: draft_kind(kind),
+    })
 }
 
 fn nothing_to_update(kind: GeneratedArtifactKind) -> WorkbenchError {
-    WorkbenchError::Invalid(format!(
-        "The {} draft already reflects the current topic input; there is nothing to update.",
-        label(kind)
-    ))
+    invalid(MessageCodeWire::DraftUpToDate {
+        kind: draft_kind(kind),
+    })
 }
 
 /// A missing body is a source that can no longer be shown; any other failure
 /// stays what it is.
 fn source_gap(error: WorkbenchError) -> WorkbenchError {
     match error {
-        WorkbenchError::Unavailable => invalid(SOURCE_UNAVAILABLE),
+        WorkbenchError::Unavailable => invalid(MessageCodeWire::DraftSourceUnavailable),
         other => other,
     }
 }
@@ -143,7 +132,7 @@ async fn judge_latest<'a>(
     let collected = collect(snapshot, viewer, &current)?;
     let text = readable_body(ports.content, latest, Some(&collected))
         .await
-        .ok_or_else(|| invalid(SOURCE_UNAVAILABLE))?;
+        .ok_or_else(|| invalid(MessageCodeWire::DraftSourceUnavailable))?;
     let (_, reconsiderations) = fold_reconsiderations(snapshot)?;
     let premises = premise::recorded_changes(snapshot);
     let causes = context_reason::causes_since(viewer, snapshot, &premises, 0, None);
@@ -190,7 +179,7 @@ async fn update_inner(
     principal: &Principal,
     request: UpdateArtifactRequest,
 ) -> Result<(UpdateArtifactReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN_UPDATE)?;
+    let principal_id = person(principal)?;
     let kind = checked_kind(&request.kind)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(
@@ -224,7 +213,7 @@ async fn update_inner(
     )
     .await?;
     if judged.judgement.undetermined {
-        return Err(invalid(UPDATE_UNDETERMINED));
+        return Err(invalid(MessageCodeWire::AffectedPartUndetermined));
     }
     if judged.judgement.affected.is_empty() {
         return Err(nothing_to_update(kind));
@@ -358,7 +347,7 @@ async fn mark_inner(
     principal: &Principal,
     request: MarkArtifactRequest,
 ) -> Result<(MarkArtifactReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN_MARK)?;
+    let principal_id = person(principal)?;
     let kind = checked_kind(&request.kind)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(
@@ -398,10 +387,10 @@ async fn mark_inner(
         return Err(generated_error(kind, GeneratedArtifactError::AlreadyMarked));
     }
     if judged.judgement.undetermined {
-        return Err(invalid(MARK_UNDETERMINED));
+        return Err(invalid(MessageCodeWire::AffectedPartUndetermined));
     }
     if !judged.judgement.affected.is_empty() {
-        return Err(invalid(REVIEW_NEEDED));
+        return Err(invalid(MessageCodeWire::ReviewNeededBeforeMark));
     }
     // The text must still have the template's boundaries and every input the
     // draft consumed must still be readable, as an update requires.

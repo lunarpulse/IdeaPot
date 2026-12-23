@@ -24,6 +24,7 @@ use crate::{
     TopicSnapshotGuardScope,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     ConceptMaterialCandidateWire, ConceptSourceChoiceWire, ConceptSourceKindWire,
     ConceptSourceWire, ConceptStatementCandidateWire, ConceptWire, ConceptsWire,
@@ -46,8 +47,8 @@ const PRIVATE_TITLE: &str = "Owner private notes";
 const NOW_MILLIS: i64 = 1_762_300_000_000;
 const NOW_MICROS: i64 = NOW_MILLIS * 1_000;
 const SAID_ON: i64 = 1_762_128_000_000_000;
-const SOURCE_UNAVAILABLE: &str = "The selected source is unavailable.";
-const NO_TARGET: &str = "That concept or meaning is not in this topic.";
+const SOURCE_UNAVAILABLE: MessageCodeWire = MessageCodeWire::SourceUnavailable;
+const NO_TARGET: MessageCodeWire = MessageCodeWire::ConceptNotInTopic;
 
 fn human(id: Uuid) -> crate::Principal {
     crate::Principal {
@@ -1067,7 +1068,7 @@ pub(super) async fn concept(
             .add(None, member, 0x8A036, (9, "x"), &Choice::none())
             .await
             .map(|receipt| numbers(&receipt)),
-        Err(WorkbenchError::Invalid(NO_TARGET.into()))
+        Err(WorkbenchError::Invalid(NO_TARGET))
     );
     assert_eq!(
         commands
@@ -1105,7 +1106,7 @@ pub(super) async fn concept(
                 )
                 .await
                 .map(|receipt| numbers(&receipt)),
-            Err(WorkbenchError::Invalid(SOURCE_UNAVAILABLE.into())),
+            Err(WorkbenchError::Invalid(SOURCE_UNAVAILABLE)),
             "{bad:?}"
         );
     }
@@ -1269,7 +1270,7 @@ pub(super) async fn concept(
             )
             .await
             .map(|receipt| numbers(&receipt)),
-        Err(WorkbenchError::Invalid(SOURCE_UNAVAILABLE.into()))
+        Err(WorkbenchError::Invalid(SOURCE_UNAVAILABLE))
     );
     let elsewhere = commands
         .create_in(
@@ -1389,7 +1390,7 @@ pub(super) async fn concept(
             )
             .await
             .map(|receipt| numbers(&receipt)),
-        Err(WorkbenchError::Invalid(SOURCE_UNAVAILABLE.into()))
+        Err(WorkbenchError::Invalid(SOURCE_UNAVAILABLE))
     );
 
     // A command judged on a snapshot taken before a competing concept write
@@ -1850,13 +1851,12 @@ const CONDITION: &str = "Only while billing is monthly";
 const CLAIM_A_BODY: &str = "Accounts are billing entities";
 const CLAIM_B_BODY: &str = "Orders are never deleted";
 const WORDING: &str = "Pilot with two teams";
-const SELF_RELATION: &str = "A meaning cannot be related to itself.";
-const DUPLICATE_RELATION: &str =
-    "That relation is already recorded. Correct the existing relation instead.";
-const DUPLICATE_LINK: &str = "That link is already recorded. Correct the existing link instead.";
-const RETRACTED: &str = "A retracted relation or link cannot be changed.";
-const NO_RELATION: &str = "That relation or link is not in this topic.";
-const TARGET_UNAVAILABLE: &str = "The selected target is unavailable.";
+const SELF_RELATION: MessageCodeWire = MessageCodeWire::MeaningSelfRelation;
+const DUPLICATE_RELATION: MessageCodeWire = MessageCodeWire::RelationExists;
+const DUPLICATE_LINK: MessageCodeWire = MessageCodeWire::LinkExists;
+const RETRACTED: MessageCodeWire = MessageCodeWire::RecordRetracted;
+const NO_RELATION: MessageCodeWire = MessageCodeWire::RelationNotInTopic;
+const TARGET_UNAVAILABLE: MessageCodeWire = MessageCodeWire::TargetUnavailable;
 
 fn end(concept: u64, meaning: u64, version: u64) -> MeaningEndWire {
     MeaningEndWire {
@@ -2732,7 +2732,7 @@ async fn relations_phase(env: Env<'_>) -> Facts {
             )
             .await
             .map(|receipt| receipt.relation),
-        Err(WorkbenchError::Invalid(SELF_RELATION.into()))
+        Err(WorkbenchError::Invalid(SELF_RELATION))
     );
     assert_eq!(
         commands
@@ -2768,7 +2768,7 @@ async fn relations_phase(env: Env<'_>) -> Facts {
             )
             .await
             .map(|receipt| receipt.relation),
-        Err(WorkbenchError::Invalid(DUPLICATE_RELATION.into()))
+        Err(WorkbenchError::Invalid(DUPLICATE_RELATION))
     );
     // Retract relation 2 at version 1, then the key is free again.
     let retracted = commands
@@ -2814,7 +2814,7 @@ async fn relations_phase(env: Env<'_>) -> Facts {
             .await
             .map(|receipt| receipt.relation),
     ] {
-        assert_eq!(attempt, Err(WorkbenchError::Invalid(RETRACTED.into())));
+        assert_eq!(attempt, Err(WorkbenchError::Invalid(RETRACTED)));
     }
     let again = commands
         .relate(
@@ -2987,7 +2987,7 @@ async fn links_phase(env: Env<'_>) {
             .link(plain(member, 0x8A1E8, &none), end(1, 1, 1), again_claim, "")
             .await
             .map(|receipt| receipt.version),
-        Err(WorkbenchError::Invalid(DUPLICATE_LINK.into()))
+        Err(WorkbenchError::Invalid(DUPLICATE_LINK))
     );
     assert_eq!(
         commands
@@ -3006,7 +3006,7 @@ async fn links_phase(env: Env<'_>) {
             )
             .await
             .map(|receipt| receipt.version),
-        Err(WorkbenchError::Invalid(TARGET_UNAVAILABLE.into()))
+        Err(WorkbenchError::Invalid(TARGET_UNAVAILABLE))
     );
     assert_eq!(
         commands
@@ -3129,7 +3129,7 @@ async fn links_phase(env: Env<'_>) {
             )
             .await
             .map(|receipt| receipt.version),
-        Err(WorkbenchError::Invalid(RETRACTED.into()))
+        Err(WorkbenchError::Invalid(RETRACTED))
     );
     assert_eq!(
         commands
@@ -3140,7 +3140,7 @@ async fn links_phase(env: Env<'_>) {
             )
             .await
             .map(|receipt| receipt.version),
-        Err(WorkbenchError::Invalid(NO_RELATION.into()))
+        Err(WorkbenchError::Invalid(NO_RELATION))
     );
 }
 

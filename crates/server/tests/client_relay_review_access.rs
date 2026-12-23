@@ -7,6 +7,9 @@
 //! client review status, with no identifier but a topic-members material's.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -32,6 +35,7 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{
         AgreementActionWire, AgreementCommandWire, OfficialContentWire, OfficializeDecisionWire,
@@ -45,14 +49,14 @@ use ideapot_wire::{
     RecordResultReviewRelayWire, ResultRelayCurrencyWire,
 };
 use std::{collections::BTreeSet, sync::Arc};
+use support::refusal::refusal;
 
 const NOW: i64 = 1_762_214_400_000_000;
 const WORDING: &str = "Run a bounded pilot";
 const EVIDENCE_TITLE: &str = "Client acceptance mail";
 const PRIVATE_TITLE: &str = "SECRET_PRIVATE_NOTES";
 const QUOTE: &str = "We accept the pilot as written.";
-const NO_SUCH_EVIDENCE: &str =
-    "Choose evidence from this topic's materials that every topic member can see.";
+const NO_SUCH_EVIDENCE: MessageCodeWire = MessageCodeWire::UnknownClientEvidence;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -61,10 +65,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -296,7 +296,7 @@ async fn client_reviews_are_member_recorded_hidden_from_outsiders_and_read_alike
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // A registers a topic-members material; B keeps one for themself.
     let evidence = material(owner, topic, "Topic members", EVIDENCE_TITLE).await;

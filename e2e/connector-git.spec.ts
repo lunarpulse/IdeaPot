@@ -6,7 +6,7 @@ import type { Browser, Page, Response } from "@playwright/test";
 import {
   cliLive, commandId, connectorSecret, containsJsonString, escape, events, fakeGitCommit, fakeGitHits, fakeGitRepo, form, gitDirect, gitFailure, gitNotAllowed, gitPreview, gitRecordSource,
   gitRegister, gitRegistered, gitSecretFile, gitUnknown, grantGitScope, importAgain, live, loseNextResponse, neverOffered, noLeaks, notified, openEvidence, openMembersFixture, probe,
-  readAgainButton, ready, readyResponse, recordAnchor, registerMaterial, reloadWorkbench, replay, responseText, retryRegisteringGit, routes, run, signIn,
+  readAgainButton, ready, readyResponse, recordAnchor, registerMaterial, reloadWorkbench, replay, responseText, retryRegisteringGit, routes, run, signIn, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { MembersFixture } from "./support";
 
@@ -259,7 +259,7 @@ test("a member previews an allowed Git document at a branch and a tag and regist
     consultant.off("response", collect);
     const denial = await topicRead;
     expect(denial.response.ok(), denial.text).toBe(false);
-    expect(denial.text).toContain("not found");
+    expectUnknownTarget(denial.text);
     expect(answers.length).toBeGreaterThan(0);
     const deniedText = (await Promise.all(answers)).join("\n");
     for (const secret of [...secrets, fenceTitle]) expect(deniedText, secret).not.toContain(secret);
@@ -284,7 +284,7 @@ test("paths outside the grant, encoded or malformed paths, repositories outside 
     for (const [index, path] of paths.entries()) {
       const refused = await gitPreview(owner, { source, repository: handbook, path, kind: "Branch", reference: "main", title: `Refused ${index} ${unique}` });
       expect(refused.response.ok(), `${path}: ${refused.text}`).toBe(false);
-      expect(refused.text).toContain(gitNotAllowed);
+      expect(refusalCode(refused.text)).toEqual("GitNotAllowed");
       await expect(alerted(owner, gitNotAllowed)).toBeVisible();
       for (const button of ["Register Git document", "Register as unconfirmed"]) await expect(owner.getByRole("button", { name: button, exact: true })).toHaveCount(0);
     }
@@ -304,7 +304,7 @@ test("paths outside the grant, encoded or malformed paths, repositories outside 
     for (const [repository, connection] of [["team/ungranted", "fake-git"], ["outside/repo", "fake-git"], [handbook, "fake-docs"], [handbook, "unknown-connection"]]) {
       const refused = await direct(repository, connection);
       expect(refused.ok, `${repository} ${connection}: ${refused.text}`).toBe(false);
-      expect(refused.text).toContain(gitNotAllowed);
+      expect(refusalCode(refused.text)).toEqual("GitNotAllowed");
       refusals.push(refused.text);
     }
     expect(new Set(refusals).size, "every refusal reads the same").toBe(1);
@@ -319,7 +319,7 @@ test("paths outside the grant, encoded or malformed paths, repositories outside 
     }, { times: 1 });
     const forged = await gitRegister(owner, "Register Git document");
     expect(forged.response.ok(), forged.text).toBe(false);
-    expect(forged.text).toContain(gitNotAllowed);
+    expect(refusalCode(forged.text)).toEqual("GitNotAllowed");
     await expect(gitFailure(owner)).toHaveText(gitNotAllowed);
     expect(await fakeGitHits("team/ungranted")).toEqual({ commits: 0, contents: 0, history: 0, compare: 0 });
     expect(await fakeGitHits(handbook, doc.path)).toBe(1);
@@ -329,7 +329,7 @@ test("paths outside the grant, encoded or malformed paths, repositories outside 
     const outsider = await replay(consultant, valid.request, body(topic));
     const missing = await replay(consultant, valid.request, body(randomUUID()));
     expect(outsider.ok).toBe(false);
-    expect(outsider.text).toContain("not found");
+    expectUnknownTarget(outsider.text);
     expect(outsider).toEqual(missing);
     expect(await fakeGitHits(handbook, doc.path)).toBe(1);
 
@@ -407,7 +407,7 @@ test("a path that is not a regular file, a pointer, a size or a format that cann
     await fakeGitCommit(handbook, { branch: moving.branch, files: { [`docs/e2e-${unique}/other.md`]: { content: "Another document\n" } } });
     const moved = await gitRegister(owner, "Register Git document");
     expect(moved.response.ok(), moved.text).toBe(false);
-    expect(moved.text).toContain(changed);
+    expect(refusalCode(moved.text)).toEqual("OnlineChanged");
     await expect(gitFailure(owner)).toHaveText(changed);
     await expect(materialsOf(owner).getByRole("article")).toHaveCount(0);
     expect(await notified(owner, topic, "material")).toBe(0);

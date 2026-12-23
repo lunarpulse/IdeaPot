@@ -26,6 +26,7 @@ use crate::{
     TopicCommandPorts, TopicSnapshotGuard,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     BundleArtifactKindV1, HandoffCandidatesWire, HandoffItemWire, HandoffMeaningWire,
     HandoffPreviewRequestWire, HandoffSelectionWire,
@@ -865,9 +866,7 @@ pub(super) async fn delivery_export(
         commands
             .confirm(None, member, confirm_request(TOPIC, CONFIRM_COMMAND + 1, 1))
             .await,
-        Err(WorkbenchError::Invalid(
-            "This export is already recorded as delivered.".into()
-        ))
+        Err(WorkbenchError::Invalid(MessageCodeWire::AlreadyDelivered))
     );
     assert_eq!(p.reader.load_events(delivery).await.unwrap().len(), 2);
     let read = commands.records(member, TOPIC).await.unwrap();
@@ -951,7 +950,7 @@ pub(super) async fn delivery_export(
             .confirm(None, owner, confirm_request(TOPIC, 0x7C906, 2))
             .await,
         Err(WorkbenchError::Invalid(
-            "The export changed. Reload the handoff.".into()
+            MessageCodeWire::HandoffExportChanged
         ))
     );
     transcript.push_str(&format!(
@@ -1153,8 +1152,7 @@ pub(super) async fn delivery_export(
     }
 }
 
-const REDELIVERY_BRANCH: &str =
-    "Export 1 was already re-delivered by another export. Reload the handoff.";
+const REDELIVERY_BRANCH: MessageCodeWire = MessageCodeWire::RedeliveryBranch { export: 1 };
 
 /// A re-delivery of export 1: the preview with its comparison, then the
 /// export request carrying the digest.
@@ -1353,7 +1351,7 @@ pub(super) async fn delivery_redelivery(
         commands
             .confirm(None, member, confirm_request(TOPIC, 0x7C935, 3))
             .await,
-        Err(WorkbenchError::Invalid(REDELIVERY_BRANCH.into()))
+        Err(WorkbenchError::Invalid(REDELIVERY_BRANCH))
     );
     assert_eq!(p.reader.load_events(delivery).await.unwrap().len(), 7);
     let chain = commands.records(owner, TOPIC).await.unwrap();

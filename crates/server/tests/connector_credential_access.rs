@@ -8,6 +8,9 @@
 //! entry 1 are unchanged and a non-member's refusal reads no secret file.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     connectors_config::ConnectorsConfig,
@@ -40,7 +43,9 @@ use ideapot_web::{
     workbench::read_topic_workbench,
 };
 use ideapot_wire::connector::*;
+use ideapot_wire::MessageCodeWire;
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
@@ -64,10 +69,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn json<T: serde::Serialize>(value: &T) -> String {
@@ -387,7 +388,12 @@ async fn a_planted_secret_reaches_no_response_error_log_or_span_on_any_server_pa
     )
     .await
     .expect_err("an echoing document is not registered");
-    assert!(refused.to_string().contains(INVALID_RESPONSE));
+    assert_eq!(
+        refused.to_string(),
+        refusal(MessageCodeWire::OnlineRefetchFailed {
+            issue: ideapot_wire::ConnectorIssueWire::InvalidResponse
+        })
+    );
     keep(&mut shown, "echo refusal", refused.to_string());
     assert_eq!(store.event_count(), events);
     stub.echo_secret(false);
@@ -412,7 +418,7 @@ async fn a_planted_secret_reaches_no_response_error_log_or_span_on_any_server_pa
             .expect_err("registration")
             .to_string(),
         ] {
-            assert_eq!(error, refusal("not found"));
+            assert_eq!(error, refusal(MessageCodeWire::NotFound));
             keep(&mut shown, "refusal", error);
         }
     }

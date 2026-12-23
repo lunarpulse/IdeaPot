@@ -52,17 +52,10 @@ use ideapot_domain::source::MaterialAudience;
 use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
     AiStaleReasonWire, ClaimDraftCitationWire, ClaimDraftProposalWire, JobKindWire,
-    MaterialCitationWire, PerspectiveOmissionsWire, ProgressStageWire, ProposalStatusWire,
+    MaterialCitationWire, MessageCodeWire, PerspectiveOmissionsWire, ProgressStageWire,
+    ProposalStatusWire, RefusalFieldWire,
 };
 use serde::{Deserialize, Serialize};
-
-const NOT_A_PERSON: &str = "Only a person can request an AI claim draft.";
-const NO_MATERIAL: &str = "Select at least one material for the claim draft.";
-const TOO_MANY: &str = "Select fewer materials for one claim draft.";
-const DUPLICATE: &str = "Select each material only once.";
-const EVIDENCE_CHANGED: &str = "Evidence changed — regenerate before use";
-const NOT_TOPIC_WIDE: &str =
-    "This draft used materials that not every topic member can read; it cannot become a shared claim.";
 
 /// Most materials one draft may select.
 const MAX_MATERIALS: usize = 8;
@@ -124,10 +117,14 @@ fn normalize_pins(
     materials: Vec<MaterialCitationWire>,
 ) -> Result<Vec<MaterialCitation>, AiSessionCommandError> {
     if materials.is_empty() {
-        return Err(AiSessionCommandError::Invalid(NO_MATERIAL.into()));
+        return Err(AiSessionCommandError::Invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::DraftMaterials,
+        }));
     }
     if materials.len() > MAX_MATERIALS {
-        return Err(AiSessionCommandError::Invalid(TOO_MANY.into()));
+        return Err(AiSessionCommandError::Invalid(
+            MessageCodeWire::TooManyDraftMaterials,
+        ));
     }
     let mut pins: Vec<MaterialCitation> = materials
         .into_iter()
@@ -141,10 +138,14 @@ fn normalize_pins(
         .windows(2)
         .any(|pair| pair[0].material_id == pair[1].material_id)
     {
-        return Err(AiSessionCommandError::Invalid(DUPLICATE.into()));
+        return Err(AiSessionCommandError::Invalid(
+            MessageCodeWire::DuplicateDraftMaterial,
+        ));
     }
     if pins.iter().any(|pin| pin.version == 0) {
-        return Err(AiSessionCommandError::Invalid(NO_MATERIAL.into()));
+        return Err(AiSessionCommandError::Invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::DraftMaterials,
+        }));
     }
     Ok(pins)
 }
@@ -286,7 +287,9 @@ pub async fn suggest_claim_draft_with_progress(
     } = request;
     let owner = principal_id(principal)?;
     if principal.actor.kind != ActorKind::Human {
-        return Err(AiSessionCommandError::Invalid(NOT_A_PERSON.into()));
+        return Err(AiSessionCommandError::Invalid(
+            MessageCodeWire::PersonRequired,
+        ));
     }
     let pins = normalize_pins(materials)?;
     let key = IdempotencyKey {
@@ -910,7 +913,7 @@ pub(crate) async fn claim_draft_adoption_origin(
         return Err(WorkbenchError::NotFound);
     }
     if !stale.is_empty() {
-        return Err(WorkbenchError::Invalid(EVIDENCE_CHANGED.into()));
+        return Err(WorkbenchError::Invalid(MessageCodeWire::EvidenceChanged));
     }
     let mut versions = vec![(session_id, view.version)];
     for pin in &output.inputs {
@@ -919,12 +922,14 @@ pub(crate) async fn claim_draft_adoption_origin(
             .get(&pin.material_id)
             .ok_or(WorkbenchError::NotFound)?;
         if material.ai_excluded() || material.version != pin.version {
-            return Err(WorkbenchError::Invalid(EVIDENCE_CHANGED.into()));
+            return Err(WorkbenchError::Invalid(MessageCodeWire::EvidenceChanged));
         }
         if material.registration.audience != MaterialAudience::TopicMembers
             || material.registration.topic_id != snapshot.access.facts.topic_id
         {
-            return Err(WorkbenchError::Invalid(NOT_TOPIC_WIDE.into()));
+            return Err(WorkbenchError::Invalid(
+                MessageCodeWire::DraftUsedPrivateMaterial,
+            ));
         }
         versions.push((
             pin.material_id,

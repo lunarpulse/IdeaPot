@@ -308,7 +308,7 @@ test("S-05 a direct record is corrected as a new version carrying its scan under
     await expect(group).not.toContainText("not evidence");
     await expect(group.getByRole("group", { name: "Direct quote", exact: true }).locator("pre")).toHaveText(correctedQuote);
     await expect(group.getByRole("group", { name: "Recorder interpretation", exact: true }).locator("pre")).toHaveText(correctedInterpretation);
-    await expect(group.getByRole("link", { name: "Open original", exact: true })).toHaveAttribute("href", originalHref(topic, recordId));
+    await expect(group.getByRole("link", { name: "Open original", exact: true })).toHaveAttribute("href", originalHref(topic, recordId, 2));
     await expect(record).not.toContainText("[quote]");
     await record.getByText("Version history", { exact: true }).click();
     await expect(record.getByRole("link", { name: "Open original version 2", exact: true })).toBeVisible();

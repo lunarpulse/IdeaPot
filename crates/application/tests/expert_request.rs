@@ -1,6 +1,7 @@
 // Copyright 2024 IdeaPot contributors. SPDX-License-Identifier: MIT
 //! Expert clarification requests against the in-memory ledger: one session
 //! budget, owner-only visibility, and recipient eligibility.
+use ideapot_wire::MessageCodeWire;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -47,7 +48,7 @@ impl ModelPort for Model {
     }
 }
 
-const INELIGIBLE: &str = "Choose a related topic member other than yourself";
+const INELIGIBLE: MessageCodeWire = MessageCodeWire::RecipientIneligible;
 
 fn human(id: Uuid) -> Principal {
     Principal {
@@ -343,7 +344,7 @@ async fn every_ineligible_recipient_gets_the_same_message_and_leaves_nothing() {
         assert_eq!(
             w.request_as(&human(w.owner), w.command(), recipient, "Q")
                 .await,
-            Err(Error::Invalid(INELIGIBLE.into())),
+            Err(Error::Invalid(INELIGIBLE)),
             "{label}"
         );
     }
@@ -352,7 +353,9 @@ async fn every_ineligible_recipient_gets_the_same_message_and_leaves_nothing() {
     assert_eq!(
         w.request_as(&human(w.owner), w.command(), w.expert, " \n ")
             .await,
-        Err(Error::Invalid("Write the question and the reason".into()))
+        Err(Error::Invalid(MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::Question
+        }))
     );
     let agent = Principal {
         actor: Actor {
@@ -449,7 +452,7 @@ async fn blocked_requests_stay_unresolved_until_an_explicit_send() {
     );
     assert!(matches!(
         w.dispatch(first.request_id).await,
-        Err(Error::Invalid(reason)) if reason == "This request was already sent"
+        Err(Error::Invalid(reason)) if reason == MessageCodeWire::RequestAlreadySent
     ));
 
     let session = w.session;
@@ -582,7 +585,7 @@ impl World {
 #[tokio::test]
 async fn a_source_answer_resting_on_a_connector_material_is_refused_at_request_and_send() {
     use ideapot_wire::workbench::{MaterialCitationWire, WorkbenchActionWire};
-    const NOT_SENT: &str = "This request used material whose source cannot be sent to the AI.";
+    const NOT_SENT: MessageCodeWire = MessageCodeWire::SourceNotSent;
     let w = World::new(2).await;
     let claim = w
         .claim_action(WorkbenchActionWire::RecordClaim {
@@ -673,11 +676,11 @@ async fn a_source_answer_resting_on_a_connector_material_is_refused_at_request_a
     let events = w.store.events().len();
     assert_eq!(
         w.dispatch(recorded.request_id).await,
-        Err(Error::Invalid(NOT_SENT.into()))
+        Err(Error::Invalid(NOT_SENT))
     );
     assert_eq!(
         request_expert_clarification(&ports(), &human(w.owner), make(w.command())).await,
-        Err(Error::Invalid(NOT_SENT.into()))
+        Err(Error::Invalid(NOT_SENT))
     );
     assert_eq!(w.store.events().len(), events, "nothing recorded or sent");
 }

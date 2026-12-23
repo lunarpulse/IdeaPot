@@ -239,7 +239,9 @@ pub(super) async fn execution_records(
     assert_eq!(
         record_execution_progress(&ports, &human(member), progress(0x53006, 5)).await,
         Err(WorkbenchError::Invalid(
-            ideapot_domain::execution::ExecutionError::Stopped.to_string()
+            crate::services::refusal::Refuse::code(
+                &ideapot_domain::execution::ExecutionError::Stopped
+            )
         )),
     );
     let service = ExecutionService::new(
@@ -836,7 +838,9 @@ pub(super) async fn execution_freeze(
         event_id,
     };
     let halted = || -> Result<ExecutionReceipt, WorkbenchError> {
-        Err(WorkbenchError::Invalid(ExecutionError::Halted.to_string()))
+        Err(WorkbenchError::Invalid(
+            crate::services::refusal::Refuse::code(&ExecutionError::Halted),
+        ))
     };
 
     // Official version 1 at topic version 4 with four linked executions:
@@ -1103,7 +1107,7 @@ pub(super) async fn execution_freeze(
     assert_eq!(
         commands.progress(0x59044, 4, 3, false).await,
         Err(WorkbenchError::Invalid(
-            ExecutionError::Completed.to_string()
+            crate::services::refusal::Refuse::code(&ExecutionError::Completed)
         ))
     );
 

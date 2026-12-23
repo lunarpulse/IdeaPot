@@ -3,7 +3,12 @@
 //! a deployment value of 7 is read as 7 by a member, and a non-member is refused.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
+use ideapot_wire::MessageCodeWire;
 use std::sync::Arc;
+use support::refusal::refusal;
 
 use ideapot_application::testkit::{
     acquisition_stub::AcquisitionStub,
@@ -123,7 +128,9 @@ async fn a_member_reads_the_deployment_value_and_a_nonmember_is_refused() {
         refusals.push(refused.to_string());
     }
     assert!(
-        refusals.iter().all(|text| text.contains("not found")),
+        refusals
+            .iter()
+            .all(|text| *text == refusal(MessageCodeWire::NotFound)),
         "{refusals:?}"
     );
     assert!(

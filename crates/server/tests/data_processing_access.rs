@@ -9,6 +9,7 @@
 #[allow(dead_code)]
 mod support {
     pub mod job;
+    pub mod refusal;
 }
 use async_trait::async_trait;
 use ideapot_application::{
@@ -35,11 +36,13 @@ use ideapot_web::{
     },
     routes::{ask_topic_ai, open_topic_ai_session},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     ApprovalCriteriaWire, ApprovalSettingsWire, AskTopicAiRequestWire,
     DataProcessingChangeKindWire, DataProcessingChangeWire, JobFailureWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const OWNER: u128 = 1;
 const ADMIN: u128 = 2;
@@ -278,7 +281,9 @@ async fn only_a_shared_administrator_member_changes_approvals_and_the_model_call
             .to_string(),
         );
     }
-    assert!(refusals.iter().all(|text| text.contains("not found")));
+    assert!(refusals
+        .iter()
+        .all(|text| *text == refusal(MessageCodeWire::NotFound)));
     assert!(
         refusals.windows(2).all(|pair| pair[0] == pair[1]),
         "{refusals:?}"
@@ -394,7 +399,10 @@ async fn only_a_shared_administrator_member_changes_approvals_and_the_model_call
     )
     .await
     .expect_err("the key moved on");
-    assert!(stale.to_string().contains("conflict"), "{stale}");
+    assert_eq!(
+        stale.to_string(),
+        refusal(MessageCodeWire::DataApprovalConflict)
+    );
     assert_eq!(store.event_count(), events);
 
     // A replacement by a different model stops the call at once; approving
@@ -472,6 +480,9 @@ async fn only_a_shared_administrator_member_changes_approvals_and_the_model_call
     )
     .await
     .expect_err("nothing in force");
-    assert!(nothing.to_string().contains("no approval"), "{nothing}");
+    assert_eq!(
+        nothing.to_string(),
+        refusal(MessageCodeWire::NoApprovalToWithdraw)
+    );
     assert_eq!(store.event_count(), events);
 }

@@ -5,6 +5,9 @@
 //! no other member's read carries the material.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     connectors_config::ConnectorsConfig,
@@ -35,11 +38,14 @@ use ideapot_web::{
     },
     workbench::{read_topic_workbench, submit_workbench},
 };
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use ideapot_wire::{
     connector::*,
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-docs", "kind": "web", "label": "Fake team docs", "boundary": "connection_internal",
@@ -56,10 +62,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn sha(text: &str) -> String {
@@ -187,7 +189,7 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
         )),
         connector: Some(connector),
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     let as_member = |who: Uuid| Some(actor(who));
     let preview_request = |address: &str, connection: &str| OnlineMaterialPreviewRequestWire {
         topic_id: topic,
@@ -290,7 +292,7 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
     .is_err());
 
     // The three policy refusals and the input refusals, by server function.
-    let policy = refusal(ONLINE_ADDRESS_NOT_ALLOWED);
+    let policy = refusal(MessageCodeWire::OnlineAddressNotAllowed);
     for (address, connection) in [
         ("http://other.test:8090/x", "fake-docs"),
         (DOC, "fake-public"),
@@ -317,7 +319,9 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
         .await
         .expect_err("empty")
         .to_string(),
-        refusal(ONLINE_ADDRESS_EMPTY)
+        refusal(MessageCodeWire::Required {
+            field: RefusalFieldWire::OnlineAddress
+        })
     );
     assert!(stub.calls().is_empty());
 
@@ -563,7 +567,7 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
         .await
         .expect_err("not the registrant's")
         .to_string(),
-        refusal(ONLINE_MATERIAL_UNAVAILABLE)
+        refusal(MessageCodeWire::OnlineMaterialUnavailable)
     );
     // An unknown field of the request is rejected by the wire type.
     let forged = serde_json::to_string(&import_request(Uuid::now_v7(), 1))
@@ -666,7 +670,7 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
                     sha256: "bad".into(),
                 },
             ),
-            ONLINE_PREVIEW_FIRST,
+            MessageCodeWire::OnlinePreviewFirst,
         ),
         (
             register_request(
@@ -677,11 +681,11 @@ async fn online_material_is_a_members_own_and_every_refusal_is_the_same_sentence
                     sha256: sha("other text"),
                 },
             ),
-            ONLINE_CHANGED,
+            MessageCodeWire::OnlineChanged,
         ),
         (
             register_request(Uuid::now_v7(), DOC, "T", OnlineExpectationWire::Unconfirmed),
-            ONLINE_NOW_FETCHABLE,
+            MessageCodeWire::OnlineNowFetchable,
         ),
     ] {
         assert_eq!(

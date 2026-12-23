@@ -6,6 +6,23 @@ use std::rc::Rc;
 use dioxus::history::{provide_history_context, MemoryHistory};
 use dioxus::prelude::*;
 
+/// The error a server function answers a refusal with `code` with.
+pub(crate) fn coded(code: ideapot_wire::MessageCodeWire) -> ServerFnError {
+    crate::refusal::refused(code)
+}
+
+/// The refusal of `code`, as a form holds it.
+pub(crate) fn refusal(code: ideapot_wire::MessageCodeWire) -> crate::refusal::Rejection {
+    crate::refusal::Rejection::of(code)
+}
+
+/// The English sentence the catalog words `code` with.
+pub(crate) fn said(code: ideapot_wire::MessageCodeWire) -> String {
+    crate::i18n::Text::new(ideapot_wire::UiLocale::En)
+        .get(crate::i18n::Msg::Refused(refusal(code)))
+        .into_owned()
+}
+
 /// Whether `text` holds anything shaped like a UUID: 36 bytes of hex digits
 /// and hyphens at the 8-4-4-4-12 positions, whatever precedes or follows.
 pub(crate) fn has_uuid(text: &str) -> bool {

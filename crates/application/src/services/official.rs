@@ -31,13 +31,11 @@ use ideapot_wire::agreement::{
     ReconsiderationWire,
 };
 use ideapot_wire::client_relay::LatestClientReviewWire;
+use ideapot_wire::MessageCodeWire;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 const COMMAND_TYPE: &str = "OfficializeDecision";
-const NOT_HUMAN: &str = "Only a person can officialize a decision.";
-const NOT_RELATED: &str = "Only related members can officialize this decision.";
-const NO_DECISION: &str = "There is no decision wording to officialize.";
 
 /// One officialization command: the topic and decision wording versions the
 /// member previewed.
@@ -74,9 +72,11 @@ fn request_digest(request: &OfficializeDecisionRequest) -> [u8; 32] {
 fn officialization_error(error: agreement::AgreementError) -> WorkbenchError {
     match error {
         agreement::AgreementError::Conflict => WorkbenchError::Conflict,
-        agreement::AgreementError::NotRelated => WorkbenchError::Invalid(NOT_RELATED.into()),
+        agreement::AgreementError::NotRelated => {
+            WorkbenchError::Invalid(MessageCodeWire::OfficializeOnlyRelated)
+        }
         agreement::AgreementError::NoDecision | agreement::AgreementError::InvalidDecisionId => {
-            WorkbenchError::Invalid(NO_DECISION.into())
+            WorkbenchError::Invalid(MessageCodeWire::NoWordingToOfficialize)
         }
         other => domain_error(other),
     }
@@ -132,7 +132,7 @@ async fn officialize_decision_inner(
         ids,
         clock,
     } = *ports;
-    let principal_id = person(principal, NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let digest = request_digest(&request);
     let key = topic_command_key(
         principal_id,
@@ -143,7 +143,9 @@ async fn officialize_decision_inner(
     let (_guard, snapshot) =
         member_snapshot(commit, reads, &key, request.topic_id, principal_id).await?;
     if !snapshot.access.facts.related.contains(&principal_id) {
-        return Err(WorkbenchError::Invalid(NOT_RELATED.into()));
+        return Err(WorkbenchError::Invalid(
+            MessageCodeWire::OfficializeOnlyRelated,
+        ));
     }
     // Authorized above, so a replay is served only to a current related member.
     if let Some(stored) = commit.lookup_idempotent(&key, digest).await? {

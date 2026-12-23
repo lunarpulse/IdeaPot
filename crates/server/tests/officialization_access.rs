@@ -3,6 +3,9 @@
 //! that the official read carries no identifiers or private reasons.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic, official_stream_id,
     ports::{
@@ -31,6 +34,7 @@ use ideapot_web::{
     official::{officialize_decision, read_official_content, read_official_content_reflected},
     understanding::submit_understanding,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::*,
     understanding::{
@@ -40,6 +44,7 @@ use ideapot_wire::{
 };
 use serde::de::IgnoredAny;
 use std::{collections::BTreeMap, sync::Arc};
+use support::refusal::refusal;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -284,7 +289,7 @@ async fn officialization_is_recorded_by_related_members_and_read_alike_by_every_
     assert!(empty_json.contains("\"current\":null"));
 
     // Unauthenticated callers get the same `not found` from both functions.
-    let not_found = dioxus::prelude::ServerFnError::new("not found").to_string();
+    let not_found = refusal(MessageCodeWire::NotFound);
     let missing = Uuid::now_v7();
     assert_eq!(
         officialize(None, request(Uuid::now_v7(), topic, version, 1))
@@ -369,8 +374,7 @@ async fn officialization_is_recorded_by_related_members_and_read_alike_by_every_
             .await
             .expect_err("non-related command")
             .to_string(),
-        dioxus::prelude::ServerFnError::new("Only related members can officialize this decision.")
-            .to_string()
+        refusal(MessageCodeWire::OfficializeOnlyRelated)
     );
     assert_eq!(store.event_count(), before);
 

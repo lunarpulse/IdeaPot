@@ -11,6 +11,7 @@ use crate::{
     IdempotencyKey, Principal, Uuid, WorkbenchReadPort, WorkbenchSnapshot,
 };
 use ideapot_kernel::sha2::{Digest, Sha256};
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 
 /// The ports a topic-scoped command (officialization, executions,
 /// reconsideration, participation-scope objections, the client relay)
@@ -23,42 +24,51 @@ pub struct TopicCommandPorts<'a> {
     pub clock: &'a dyn ClockPort,
 }
 
-pub(super) fn invalid(message: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(message.into())
+pub(super) fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
-pub(super) fn line_problem_error(found: LineProblem, messages: [&str; 3]) -> WorkbenchError {
+/// The refusal of an input of `field` that is blank, holds control characters
+/// or is longer than `max` characters.
+pub(super) fn line_problem_error(
+    found: LineProblem,
+    field: RefusalFieldWire,
+    max: usize,
+) -> WorkbenchError {
     invalid(match found {
-        LineProblem::Empty => messages[0],
-        LineProblem::Control => messages[1],
-        LineProblem::TooLong => messages[2],
+        LineProblem::Empty => MessageCodeWire::Required { field },
+        LineProblem::Control => MessageCodeWire::ControlCharacters { field },
+        LineProblem::TooLong => MessageCodeWire::TooLong {
+            field,
+            limit: max as u64,
+        },
     })
 }
 
 /// A one-line input checked for control characters in what was typed, before
 /// it is trimmed, then trimmed and bounded to 1 to `max` characters; each
-/// refusal has its own sentence in `messages`.
-pub(super) fn raw_line<'t>(
-    text: &'t str,
+/// refusal is a code of `field`.
+pub(super) fn raw_line(
+    text: &str,
     max: usize,
-    messages: [&str; 3],
-) -> Result<&'t str, WorkbenchError> {
+    field: RefusalFieldWire,
+) -> Result<&str, WorkbenchError> {
     if ideapot_wire::client_text_has_controls(text, false) {
-        return Err(line_problem_error(LineProblem::Control, messages));
+        return Err(line_problem_error(LineProblem::Control, field, max));
     }
-    one_line(text, max).map_err(|found| line_problem_error(found, messages))
+    one_line(text, max).map_err(|found| line_problem_error(found, field, max))
 }
 
 /// A multi-line input (line feeds are allowed) checked like [`raw_line`].
-pub(super) fn raw_block<'t>(
-    text: &'t str,
+pub(super) fn raw_block(
+    text: &str,
     max: usize,
-    messages: [&str; 3],
-) -> Result<&'t str, WorkbenchError> {
+    field: RefusalFieldWire,
+) -> Result<&str, WorkbenchError> {
     if ideapot_wire::client_text_has_controls(text, true) {
-        return Err(line_problem_error(LineProblem::Control, messages));
+        return Err(line_problem_error(LineProblem::Control, field, max));
     }
-    text_block(text, max).map_err(|found| line_problem_error(found, messages))
+    text_block(text, max).map_err(|found| line_problem_error(found, field, max))
 }
 
 /// Byte length (u64 big-endian) followed by the UTF-8 bytes.
@@ -69,14 +79,14 @@ pub(super) fn length_prefixed(hasher: &mut Sha256, text: &str) {
 
 /// The person behind a command: an unparsable id is `not found`, and anyone
 /// but a person is refused before any read or guard.
-pub(super) fn person(principal: &Principal, not_human: &str) -> Result<Uuid, WorkbenchError> {
+pub(super) fn person(principal: &Principal) -> Result<Uuid, WorkbenchError> {
     let principal_id = principal
         .actor
         .id
         .parse::<Uuid>()
         .map_err(|_| WorkbenchError::NotFound)?;
     if principal.actor.kind != ActorKind::Human {
-        return Err(invalid(not_human));
+        return Err(invalid(MessageCodeWire::PersonRequired));
     }
     Ok(principal_id)
 }

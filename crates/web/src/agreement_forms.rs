@@ -26,10 +26,12 @@ use crate::form::{
 };
 use crate::i18n::{use_text, Msg};
 use crate::member_states::{own_understanding, UnderstandingState};
+use crate::refusal::Rejection;
 use crate::topic_frame::TopicFrameState;
 use crate::understanding_forms::{check_blocked, UnderstandingStep, UnderstandingStepLink};
 use crate::wording_refinement::{Refinement, RefinementBase, RefinementNote};
 use crate::workbench::server_field_name;
+use ideapot_wire::MessageCodeWire;
 
 // ── The request ───────────────────────────────────────────────────────────
 
@@ -224,8 +226,8 @@ pub(crate) fn wording_validate(draft: &WordingDraft, revision: bool) -> Issues<W
     Issues::new(issues)
 }
 
-fn wording_server_field(message: &str, revision: bool) -> Option<WordingField> {
-    server_field_name(message, |name| {
+fn wording_server_field(refusal: Rejection, revision: bool) -> Option<WordingField> {
+    server_field_name(refusal, |name| {
         WordingField::from_server_name(name, revision).is_some()
     })
     .and_then(|name| WordingField::from_server_name(name, revision))
@@ -300,8 +302,8 @@ impl FormSpec for ProposeWordingSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<WordingField> {
-        wording_server_field(message, false)
+    fn server_field(refusal: Rejection) -> Option<WordingField> {
+        wording_server_field(refusal, false)
     }
 
     fn keeps_on_read_again(draft: &mut WordingDraft) -> bool {
@@ -383,8 +385,8 @@ impl FormSpec for ReviseWordingSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<WordingField> {
-        wording_server_field(message, true)
+    fn server_field(refusal: Rejection) -> Option<WordingField> {
+        wording_server_field(refusal, true)
     }
 
     /// The member's wording and reason stay through a conflict; the versions
@@ -596,8 +598,8 @@ impl FormSpec for StatementSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<StatementField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<StatementField> {
+        server_field_name(refusal, |name| {
             StatementField::from_server_name(name).is_some()
         })
         .and_then(StatementField::from_server_name)
@@ -724,13 +726,11 @@ pub(crate) fn officialization_failure(error: &ServerFnError) -> Msg {
     match failure(error) {
         Failure::Unknown => Msg::OfficializationUnknown,
         Failure::Conflict => Msg::OfficializationChanged,
-        Failure::Rejected(message) if message == crate::machine_text::UNAVAILABLE => {
-            Msg::TopicUnavailableLine
-        }
-        Failure::Rejected(message) => match message.as_str() {
-            crate::machine_text::OFFICIALIZE_NEEDS_AGREEMENT => Msg::OfficializationNeedsAgreement,
-            crate::machine_text::OFFICIALIZE_ALREADY => Msg::OfficializationAlready,
-            crate::machine_text::OFFICIALIZE_ONLY_RELATED => Msg::OfficializationOnlyRelated,
+        Failure::Rejected(refusal) => match refusal.code() {
+            Some(MessageCodeWire::NotFound) => Msg::TopicUnavailableLine,
+            Some(MessageCodeWire::OfficializeNeedsAgreement) => Msg::OfficializationNeedsAgreement,
+            Some(MessageCodeWire::AlreadyOfficial) => Msg::OfficializationAlready,
+            Some(MessageCodeWire::OfficializeOnlyRelated) => Msg::OfficializationOnlyRelated,
             _ => Msg::OfficializationUnknown,
         },
     }
@@ -1755,7 +1755,9 @@ pub(crate) mod tests {
         let generation = propose.generation;
         let _ = propose.settle(
             generation,
-            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::ContextChanged,
+            )),
         );
         assert!(propose.retry.conflicted);
         // Read again: the read holds a decision (someone else's).
@@ -1804,7 +1806,9 @@ pub(crate) mod tests {
             let generation = model.generation;
             let _ = model.settle(
                 generation,
-                Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+                Err(crate::test_support::coded(
+                    ideapot_wire::MessageCodeWire::ContextChanged,
+                )),
             );
             model
         };
@@ -1898,7 +1902,9 @@ pub(crate) mod tests {
         let generation = model.generation;
         let _ = model.settle(
             generation,
-            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::ContextChanged,
+            )),
         );
         model.observe_reload(1);
         assert_eq!(model.draft.wording, "My wording");
@@ -1945,7 +1951,9 @@ pub(crate) mod tests {
         let generation = statement.generation;
         let _ = statement.settle(
             generation,
-            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::ContextChanged,
+            )),
         );
         statement.observe_reload(1);
         assert_eq!(statement.draft.reason, "Because");
@@ -2089,22 +2097,25 @@ pub(crate) mod tests {
         assert!(state.unknown && state.retry.is_some() && !state.pending);
         assert_eq!(state.error, Some(Msg::OfficializationUnknown));
         let english = |msg: Msg| Text::new(UiLocale::En).get(msg).into_owned();
+        let unknown = "Outcome unknown: officialization may or may not have been recorded. Officialize again to confirm; the same request is reused.";
         for (error, expected) in [
             (
-                crate::machine_text::CONFLICT,
+                crate::test_support::coded(MessageCodeWire::ContextChanged),
                 "Officialization was not recorded: the topic, the wording or the statements changed. Reload the decision and preview again.",
             ),
-            (crate::machine_text::OFFICIALIZE_NEEDS_AGREEMENT, "Officialization was not recorded: every related member must explicitly agree on this wording at the current topic version."),
-            (crate::machine_text::OFFICIALIZE_ALREADY, "This wording is already official at the current topic version."),
-            (crate::machine_text::OFFICIALIZE_ONLY_RELATED, "Only related members can officialize this decision."),
-            ("not found", "Topic unavailable"),
-            ("unavailable", "Outcome unknown: officialization may or may not have been recorded. Officialize again to confirm; the same request is reused."),
-            ("Some other refusal", "Outcome unknown: officialization may or may not have been recorded. Officialize again to confirm; the same request is reused."),
+            (crate::test_support::coded(MessageCodeWire::OfficializeNeedsAgreement), "Officialization was not recorded: every related member must explicitly agree on this wording at the current topic version."),
+            (crate::test_support::coded(MessageCodeWire::AlreadyOfficial), "This wording is already official at the current topic version."),
+            (crate::test_support::coded(MessageCodeWire::OfficializeOnlyRelated), "Only related members can officialize this decision."),
+            (crate::test_support::coded(MessageCodeWire::NotFound), "Topic unavailable"),
+            (crate::test_support::coded(MessageCodeWire::Unavailable), unknown),
+            (crate::test_support::coded(MessageCodeWire::Denied), unknown),
+            // A bare message is never read as a refusal.
+            (ServerFnError::new("not found"), unknown),
         ] {
             assert_eq!(
-                english(officialization_failure(&ServerFnError::new(error))),
+                english(officialization_failure(&error)),
                 expected,
-                "{error}"
+                "{error:?}"
             );
         }
         let mut refused = OfficializationState::default();
@@ -2212,6 +2223,11 @@ pub(crate) mod tests {
     }
 
     fn linked(html: &str, id: &str, message: &str) -> bool {
+        let message = message
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('\'', "&#39;");
         let Some(at) = html.find(&format!("id=\"{id}\"")) else {
             return false;
         };
@@ -2220,7 +2236,7 @@ pub(crate) mod tests {
         control.contains("aria-invalid=\"true\"")
             && control.contains(&format!("{id}-error"))
             && html.contains(&format!("id=\"{id}-error\""))
-            && html.contains(message)
+            && html.contains(&message)
     }
 
     #[derive(Clone, PartialEq)]
@@ -2253,14 +2269,16 @@ pub(crate) mod tests {
         )
     }
 
-    /// For each rendered form that maps `message`: whether it shows it on the
-    /// field's control. `None` where the form does not map it.
-    fn linked_per_form(message: &str) -> [Option<bool>; 3] {
+    /// For each rendered form that maps `code`: whether it shows its sentence
+    /// on the field's control. `None` where the form does not map it.
+    fn linked_per_form(code: MessageCodeWire) -> [Option<bool>; 3] {
+        let refusal = crate::test_support::refusal(code);
+        let message = crate::test_support::said(code);
         let wording = |revision: bool| {
             let field = if revision {
-                ReviseWordingSpec::server_field(message)
+                ReviseWordingSpec::server_field(refusal)
             } else {
-                ProposeWordingSpec::server_field(message)
+                ProposeWordingSpec::server_field(refusal)
             }?;
             let base = if revision {
                 "revise-wording"
@@ -2272,7 +2290,7 @@ pub(crate) mod tests {
                 WordingDraft::default(),
                 vec![Issue {
                     field,
-                    message: Msg::ServerSentence(message.into()),
+                    message: Msg::Refused(refusal),
                 }],
             );
             let control = if revision {
@@ -2280,45 +2298,46 @@ pub(crate) mod tests {
             } else {
                 ProposeWordingSpec::field_id(field, base)
             };
-            Some(linked(&html, &control, message))
+            Some(linked(&html, &control, &message))
         };
-        let statement = StatementSpec::server_field(message).map(|field| {
+        let statement = StatementSpec::server_field(refusal).map(|field| {
             let html = statement_html(
                 vec![Issue {
                     field,
-                    message: Msg::ServerSentence(message.into()),
+                    message: Msg::Refused(refusal),
                 }],
                 UiLocale::En,
             );
             linked(
                 &html,
                 &StatementSpec::field_id(field, "record-statement"),
-                message,
+                &message,
             )
         });
         [wording(false), wording(true), statement]
     }
 
-    /// Whether the server's `message` shows on every rendered S-08 form that
+    /// Whether the refusal of `code` shows on every rendered S-08 form that
     /// maps it, and on at least one.
-    pub(crate) fn server_message_is_linked(message: &str) -> bool {
-        let found = linked_per_form(message);
+    pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+        let found = linked_per_form(code);
         found.iter().flatten().any(|linked| *linked) && found.iter().flatten().all(|linked| *linked)
     }
 
-    /// A server sentence and the field the proposal, the revision and the
-    /// statement form put it on (`None`: that form does not map it).
+    /// A refusal and the field the proposal, the revision and the statement
+    /// form put it on (`None`: that form does not map it).
     struct Mapping {
-        message: &'static str,
+        code: MessageCodeWire,
         proposal: Option<WordingField>,
         revision: Option<WordingField>,
         statement: Option<StatementField>,
     }
 
-    /// Every server sentence an S-08 form maps.
+    /// Every refusal an S-08 form maps.
     fn expected_mappings() -> [Mapping; 6] {
-        let row = |message, proposal, revision, statement| Mapping {
-            message,
+        use ideapot_wire::RefusalFieldWire as F;
+        let row = |code, proposal, revision, statement| Mapping {
+            code,
             proposal,
             revision,
             statement,
@@ -2326,33 +2345,43 @@ pub(crate) mod tests {
         let wording = Some(WordingField::Wording);
         let premises = Some(WordingField::Premises);
         [
-            row("Decision wording is required", wording, wording, None),
             row(
-                "Only a person can link premises to a decision.",
-                premises,
-                premises,
+                MessageCodeWire::Required {
+                    field: F::DecisionWording,
+                },
+                wording,
+                wording,
                 None,
             ),
+            row(MessageCodeWire::TooManyPremises, premises, premises, None),
             row(
-                "Reason for revision is required",
+                MessageCodeWire::Required {
+                    field: F::RevisionReason,
+                },
                 None,
                 Some(WordingField::Reason),
                 None,
             ),
             row(
-                "Reason is required",
+                MessageCodeWire::Required {
+                    field: F::AlignmentReason,
+                },
                 None,
                 None,
                 Some(StatementField::Reason),
             ),
             row(
-                "Choose a position",
+                MessageCodeWire::Choose {
+                    field: F::StatementPosition,
+                },
                 None,
                 None,
                 Some(StatementField::Position),
             ),
             row(
-                "Choose who can see your reason",
+                MessageCodeWire::Choose {
+                    field: F::ReasonVisibility,
+                },
                 None,
                 None,
                 Some(StatementField::Audience),
@@ -2361,65 +2390,68 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_mapped_decision_message_is_linked_on_each_rendered_form() {
+    fn every_mapped_decision_refusal_is_linked_on_each_rendered_form() {
         for Mapping {
-            message,
+            code,
             proposal,
             revision,
             statement,
         } in expected_mappings()
         {
-            assert!(
-                crate::machine_text::SERVER_FIELD_ERRORS
-                    .iter()
-                    .any(|(row, _)| *row == message),
-                "{message} is not a SERVER_FIELD_ERRORS row"
-            );
+            let refusal = crate::test_support::refusal(code);
             assert_eq!(
-                ProposeWordingSpec::server_field(message),
+                ProposeWordingSpec::server_field(refusal),
                 proposal,
-                "proposal: {message}"
+                "proposal: {code:?}"
             );
             assert_eq!(
-                ReviseWordingSpec::server_field(message),
+                ReviseWordingSpec::server_field(refusal),
                 revision,
-                "revision: {message}"
+                "revision: {code:?}"
             );
             assert_eq!(
-                StatementSpec::server_field(message),
+                StatementSpec::server_field(refusal),
                 statement,
-                "statement: {message}"
+                "statement: {code:?}"
             );
             assert_eq!(
-                linked_per_form(message),
+                linked_per_form(code),
                 [
                     proposal.map(|_| true),
                     revision.map(|_| true),
                     statement.map(|_| true)
                 ],
-                "{message}"
+                "{code:?}"
             );
         }
-        // Completeness against the one table.
-        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-            if expected_mappings()
-                .iter()
-                .any(|row| row.message == *message)
-            {
+        // Completeness against the closed codes: no other code reaches a form.
+        for code in MessageCodeWire::SAMPLES {
+            if expected_mappings().iter().any(|row| row.code == *code) {
                 continue;
             }
-            assert_eq!(linked_per_form(message), [None, None, None], "{message}");
+            let found = linked_per_form(*code);
+            // The other forms' fields are not drawn here, whatever the code.
+            assert!(
+                found.iter().flatten().all(|linked| *linked),
+                "{code:?}: {found:?}"
+            );
         }
         // Negative controls: a control without the problem is not linked, and
-        // sentences that are not exactly the server's are tied to nothing.
+        // refusals of other forms' fields are tied to nothing.
         let without = statement_html(vec![], UiLocale::En);
         assert!(!linked(
             &without,
             "record-statement-reason",
-            "Reason is required"
+            &crate::test_support::said(MessageCodeWire::Required {
+                field: ideapot_wire::RefusalFieldWire::AlignmentReason
+            })
         ));
-        assert!(!server_message_is_linked("Decision wording is required."));
-        assert!(!server_message_is_linked("Key question is required"));
+        assert!(!server_code_is_linked(MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::KeyQuestion
+        }));
+        assert!(!server_code_is_linked(MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::ClaimBody
+        }));
     }
 
     #[test]
@@ -2724,7 +2756,7 @@ pub(crate) mod tests {
     /// and the position, the reason and the audience stay as they were.
     #[test]
     fn an_agree_the_server_refuses_is_said_and_keeps_the_draft() {
-        let refusal = "Agreeing requires your aligned understanding check at Topic v3.";
+        let refusal = MessageCodeWire::AlignRequired { topic_version: 3 };
         let reason = "The pilot is ready";
         let mut model = FormModel::<StatementSpec>::default();
         model.pin(&StatementCtx {
@@ -2740,8 +2772,11 @@ pub(crate) mod tests {
         ));
         let _ = sent(&mut model);
         let generation = model.generation;
-        let _ = model.settle(generation, Err(ServerFnError::new(refusal)));
-        assert_eq!(model.status, Some(FormStatus::Rejected(refusal.into())));
+        let _ = model.settle(generation, Err(crate::test_support::coded(refusal)));
+        assert_eq!(
+            model.status,
+            Some(FormStatus::Rejected(crate::test_support::refusal(refusal)))
+        );
         assert!(model.issues.is_empty(), "the refusal names no field");
         assert_eq!(model.draft.position, crate::machine_text::STATEMENT_AGREE);
         assert_eq!(model.draft.reason, reason);

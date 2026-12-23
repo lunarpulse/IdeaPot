@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { expectContrast, expectExperienceFloor, expectFocusRing, expectMinTarget, expectPrimaryAction, feedbackMessage, openHome, openLogin, openTopic, openTopicForm, openTopicFromHome, primaryActionOf, readyResponse, reportDefaultViewBudget, responseText, routes, signIn } from "./support";
+import { expectContrast, expectExperienceFloor, expectFocusRing, expectMinTarget, expectPrimaryAction, feedbackMessage, openHome, openLogin, openTopic, openTopicForm, openTopicFromHome, primaryActionOf, readyResponse, reportDefaultViewBudget, responseText, routes, signIn, refusalCode } from "./support";
 
 const accounts = [
   { handle: "tracer_owner", password: process.env.TRACER_OWNER_PASSWORD },
@@ -135,7 +135,7 @@ test("inaccessible, missing and malformed topics get the same coded refusal", as
       expect(refusal.status).toBe(500);
       expect(JSON.parse(refusal.body).data.ServerError).toEqual(refusalError);
       expect(refusal.title).toBe("IdeaPot");
-      expect(refusal.text).toContain("Topic unavailable");
+      expect(refusalCode(refusal.text)).toEqual("NotFound");
       expect(refusal.text).not.toContain(title);
       expect(refusal.text).not.toContain(topic);
     }

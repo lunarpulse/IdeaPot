@@ -9,7 +9,7 @@ import {
   gitRegistered, goToArea, kinds, live, loseNextResponse, materialAction, movedHint, newerVersion, newerVersionText, noLeaks, notified, onlineFailure, onlineResult, openGitMembers,
   privateCitationRevised, probe, readAgainButton, readyResponse, recordAnchor, refreshButton, refreshOnline, refreshSentences, registerMaterial, reloadWorkbench, replay, responseText, retryAdopting, retryRefreshing,
   reviewedUnavailableLine, sameTextNote, settledTopicText, shownTopicVersion, storedCopyLine, versionDiff, versionDiffDrewMarkup, versionDiffNotice, versionDiffRows, versionDiffTable, workbench,
-  workbenchRoot,
+  workbenchRoot, refusalCode,
 } from "./support";
 import type { AdoptAnswer, AdoptRequest, GitMembers, RefreshAnswer, VersionDiffAnswer, VersionDiffRow } from "./support";
 
@@ -328,7 +328,7 @@ test("a force push that keeps the text, one that changes it and a removed review
     const readsBefore = await fakeGitHits(handbook, path);
     const refused = await replay(owner, back.request, { request: { ...back.payload.request, command_id: randomUUID(), material_id: pinned.id } });
     expect(refused.ok).toBe(false);
-    expect(refused.text).toContain(refreshSentences.pinned);
+    expect(refusalCode(refused.text)).toEqual("GitFixedRef");
     expect(await fakeGitHits(handbook, path)).toBe(readsBefore);
 
     // The branch is force-pushed again, now to different text, and the reviewed commit is removed at the host: the reviewed version is unavailable

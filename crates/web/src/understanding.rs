@@ -26,15 +26,15 @@ fn service(
             state
                 .workbench_read
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state
                 .topic_access
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state
                 .topic_content
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             state.clock_port.clone(),
             state.ai_session_read.clone(),
         ),
@@ -45,14 +45,12 @@ pub async fn read_topic_understanding(
     topic_id: String,
 ) -> Result<TopicUnderstandingWire, ServerFnError> {
     let actor = crate::workbench::principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
-    let topic_id = Uuid::parse_str(&topic_id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .read(actor_id, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 #[server]
 pub async fn read_topic_understanding_reflected(
@@ -60,14 +58,12 @@ pub async fn read_topic_understanding_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<TopicUnderstandingWire>, ServerFnError> {
     let actor = crate::workbench::principal().await?;
-    let actor_id = Uuid::parse_str(&actor.actor.id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
-    let topic_id = Uuid::parse_str(&topic_id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+    let actor_id = Uuid::parse_str(&actor.actor.id).map_err(|_| crate::refusal::not_found())?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .read_reflected(actor_id, topic_id)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 #[server]
@@ -80,16 +76,16 @@ pub async fn submit_understanding(
         state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         ideapot_application::services::understanding::UnderstandingReads {
             reads: state
                 .workbench_read
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             access: state
                 .topic_access
                 .clone()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             sessions: state.ai_session_read.as_deref(),
         },
         state.id_port.as_ref(),
@@ -98,7 +94,7 @@ pub async fn submit_understanding(
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 /// The kinds of change that make the understanding read start again.

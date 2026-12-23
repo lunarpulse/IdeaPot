@@ -4,7 +4,7 @@ import type { Locator, Page, Request } from "@playwright/test";
 import {
   expectExperienceFloor, noSurfaceCodes, agreeOnWording, checkUnderstanding, commandId, conflict, decisionPanel, events, expectTopicVersion, expectTopicVersionOf, form, goToArea, kinds, noLeaks, notificationKeys, officialContent,
   officialize, openOfficialView, openPreview, openUnderstanding, previewOpener, previewRegion, probe, recordAnchor, register, reloadReflected, replay, routes, setupDecisionTopic as setup,
-  stateDecision as state, submitTo, understanding, uuid, workbench, officializeDescription as notVerification,
+  stateDecision as state, submitTo, understanding, uuid, workbench, officializeDescription as notVerification, refusalCode,
 } from "./support";
 import type { OfficializePayload } from "./support";
 
@@ -199,7 +199,7 @@ test("officialization is refused without explicit agreement at the current topic
     }, { times: 1 });
     const refused = await officialize(observer);
     expect(refused.response.ok()).toBe(false);
-    expect(await refused.response.text()).toContain(conflict);
+    expect(refusalCode(await refused.response.text())).toEqual("ContextChanged");
     expect(refused.payload.request).toEqual({ command_id: commandId, topic_id: topic, topic_version: t, wording_version: 1 });
     const error = observer.locator("#officialization-error");
     await expect(error).toHaveText(conflictShown);
@@ -223,10 +223,10 @@ test("officialization is refused without explicit agreement at the current topic
     const stale = { request: { ...refused.payload.request, topic_version: now, command_id: randomUUID() } };
     const notAgreed = await replay(observer, refused.request, stale);
     expect(notAgreed.ok).toBe(false);
-    expect(notAgreed.text).toContain(notConsensus);
+    expect(refusalCode(notAgreed.text)).toEqual("OfficializeNeedsAgreement");
     const unrelated = await replay(consultant, refused.request, stale);
     expect(unrelated.ok).toBe(false);
-    expect(unrelated.text).toContain(onlyRelated);
+    expect(refusalCode(unrelated.text)).toEqual("OfficializeOnlyRelated");
 
     // None of the three refusals notified anyone: a later fence arrives (on the evidence and claims area) without an agreement change.
     await goToArea(consultant, "evidence");

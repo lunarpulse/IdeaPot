@@ -10,6 +10,8 @@
 //! one snapshot and one access recheck, names current members by handle only
 //! and is the same for every current member.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -56,19 +58,42 @@ const D: u128 = 4;
 const OUTSIDER: u128 = 99;
 const MEMBERS: [u128; 4] = [OWNER, B, C, D];
 
-const NOT_HUMAN: &str = "Only a person can record client questions and answers.";
-const NO_SUCH: &str = "There is no such client question in this topic.";
-const SAID_AFTER: &str = "The date the client said it cannot be later than today.";
-const QUESTION_EMPTY: &str = "Enter the question for the client.";
-const QUESTION_CONTROL: &str = "Remove control characters from the question.";
-const QUESTION_LONG: &str = "Keep the question to 1000 characters or fewer.";
-const QUOTE_EMPTY: &str = "Enter the client's words.";
-const QUOTE_CONTROL: &str = "Remove control characters from the client's words.";
-const QUOTE_LONG: &str = "Keep the client's words to 4000 characters or fewer.";
-const SPEAKER_EMPTY: &str = "Enter who said it.";
-const SPEAKER_CONTROL: &str = "Remove control characters and line breaks from who said it.";
-const SPEAKER_LONG: &str = "Keep who said it to 120 characters or fewer.";
-const DATE_FORMAT: &str = "Enter the date the client said it as YYYY-MM-DD.";
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const NO_SUCH: MessageCodeWire = MessageCodeWire::NoSuchClientQuestion;
+const SAID_AFTER: MessageCodeWire = MessageCodeWire::ClientSaidInFuture;
+const QUESTION_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientQuestion,
+};
+const QUESTION_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientQuestion,
+};
+const QUESTION_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ClientQuestion,
+    limit: 1000,
+};
+const QUOTE_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientQuote,
+};
+const QUOTE_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientQuote,
+};
+const QUOTE_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ClientQuote,
+    limit: 4000,
+};
+const SPEAKER_EMPTY: MessageCodeWire = MessageCodeWire::Required {
+    field: RefusalFieldWire::ClientSpeaker,
+};
+const SPEAKER_CONTROL: MessageCodeWire = MessageCodeWire::ControlCharacters {
+    field: RefusalFieldWire::ClientSpeaker,
+};
+const SPEAKER_LONG: MessageCodeWire = MessageCodeWire::TooLong {
+    field: RefusalFieldWire::ClientSpeaker,
+    limit: 120,
+};
+const DATE_FORMAT: MessageCodeWire = MessageCodeWire::DateFormat {
+    field: RefusalFieldWire::ClientSaidOn,
+};
 const FORMER: &str = "a former member";
 
 const QUESTION: &str = "Does the pilot need the finance team's sign-off?";
@@ -94,8 +119,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {

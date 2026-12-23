@@ -55,7 +55,7 @@ pub(crate) const CLIENT_RELAY_SUMMARY_KINDS: &[ChangeKind] =
 async fn principal() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))
+        .map_err(|_| crate::refusal::not_found())
 }
 
 #[cfg(feature = "server")]
@@ -65,15 +65,15 @@ fn service() -> Result<ideapot_application::ClientRelayService, ServerFnError> {
         state
             .workbench_read
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_content
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.clock_port.clone(),
     ))
 }
@@ -83,8 +83,8 @@ fn service() -> Result<ideapot_application::ClientRelayService, ServerFnError> {
 async fn viewer() -> Result<Uuid, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
-    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
+        .map_err(|_| crate::refusal::not_found())?;
+    Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::not_found())
 }
 
 #[cfg(feature = "server")]
@@ -230,7 +230,7 @@ pub async fn pose_client_question(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(result_wire(receipt))
 }
 
@@ -256,7 +256,7 @@ pub async fn record_client_answer(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(result_wire(receipt))
 }
 
@@ -281,7 +281,7 @@ pub async fn record_client_opinion(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(opinion_result_wire(receipt))
 }
 
@@ -308,7 +308,7 @@ pub async fn correct_client_statement(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(correction_result_wire(receipt))
 }
 
@@ -334,7 +334,7 @@ pub async fn supersede_client_statement(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(supersession_result_wire(receipt))
 }
 
@@ -357,7 +357,7 @@ pub async fn record_client_question_relayed(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(relayed_result_wire(receipt))
 }
 
@@ -381,7 +381,7 @@ pub async fn record_client_no_response(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(no_response_result_wire(receipt))
 }
 
@@ -405,7 +405,7 @@ pub async fn record_result_review_relay(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(ResultReviewRelayResultWire {
         result_relay: receipt.result_relay,
         official_version: receipt.official_version,
@@ -461,7 +461,7 @@ pub async fn record_client_review(
         },
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))?;
+    .map_err(crate::refusal::failed)?;
     Ok(ClientReviewResultWire {
         review: receipt.review,
         result_relay: receipt.result_relay,
@@ -475,12 +475,12 @@ pub async fn record_client_review(
 #[cfg(feature = "server")]
 pub async fn read_client_relay(topic_id: String) -> Result<ClientRelayWire, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .read_reflected(viewer, topic)
         .await
         .map(|(value, _)| value)
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// A non-member topic, an unknown one and an unparseable id are the same "not found".
@@ -490,11 +490,11 @@ pub async fn read_client_relay_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<ClientRelayWire>, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .read_reflected(viewer, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 
@@ -505,11 +505,11 @@ pub async fn read_client_relay_summary_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<ClientRelaySummaryWire>, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .summary_reflected(viewer, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 

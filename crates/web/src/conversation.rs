@@ -14,10 +14,12 @@ use crate::controls::{
 use crate::form::{Issue, Issues};
 use crate::i18n::{use_text, Msg};
 use crate::online_material::OnlineMaterial;
+use crate::refusal::Rejection;
 use crate::workbench::utc;
 use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::connector::*;
+use ideapot_wire::MessageCodeWire;
 
 impl Command for ConversationRegisterWire {
     fn command_id(&self) -> Uuid {
@@ -37,12 +39,11 @@ pub async fn conversation_sources(
 ) -> Result<ConversationSourcesWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
-    let topic = Uuid::parse_str(&topic_id)
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     ideapot_application::conversation_sources(&crate::online_material::ports()?, &principal, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// Reads and shows what registering would store; writes nothing.
@@ -52,14 +53,14 @@ pub async fn preview_conversation(
 ) -> Result<ConversationPreviewWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::preview_conversation(
         &crate::online_material::ports()?,
         &principal,
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 #[server]
@@ -68,14 +69,14 @@ pub async fn register_conversation(
 ) -> Result<OnlineMaterialReceiptWire, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new(crate::machine_text::NOT_FOUND))?;
+        .map_err(|_| crate::refusal::not_found())?;
     ideapot_application::register_conversation(
         &crate::online_material::ports()?,
         &principal,
         request,
     )
     .await
-    .map_err(|error| ServerFnError::new(error.to_string()))
+    .map_err(crate::refusal::failed)
 }
 
 // ── The conversation branch of the registration form ──────────────────────
@@ -590,8 +591,8 @@ pub(crate) fn finish_conversation_preview(
         Err(error) => {
             draft.preview = None;
             draft.preview_problem = Some(match failure(&error) {
-                Failure::Rejected(text) => Msg::ServerSentence(text),
-                Failure::Conflict => Msg::ServerSentence(crate::machine_text::CONFLICT.into()),
+                Failure::Rejected(refusal) => Msg::Refused(refusal),
+                Failure::Conflict => Msg::Refused(Rejection::of(MessageCodeWire::ContextChanged)),
                 Failure::Unknown => Msg::OnlinePreviewUnknown,
             });
         }
@@ -929,6 +930,22 @@ pub(crate) fn record_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catalog's English of the browser's own pre-checks.
+    const CONVERSATION_CHOOSE_SOURCE: &str = "Choose a conversation source.";
+    const CONVERSATION_CHOOSE_CHANNEL: &str = "Choose an allowed channel.";
+    const CONVERSATION_CHOOSE_UNIT: &str = "Choose what to import.";
+    const CONVERSATION_LINK_INVALID: &str = "Paste the link to the first message of the thread.";
+    const CONVERSATION_LINK_OTHER_CHANNEL: &str = "The link points to a different channel.";
+    const CONVERSATION_LINK_IS_REPLY: &str =
+        "This link points to a reply. Link the first message of the thread.";
+    const CONVERSATION_WINDOW_FORMAT: &str =
+        "Enter the start and end of the time window as YYYY-MM-DD HH:MM in UTC.";
+    const CONVERSATION_WINDOW_ORDER: &str = "The time window must end after it starts.";
+    const CONVERSATION_DIRECT_REFUSED: &str =
+        "Direct messages and group direct messages cannot be imported.";
+    const ONLINE_TITLE_EMPTY: &str = "Enter a material title.";
+    const ONLINE_TITLE_TOO_LONG: &str = "The material title is too long (200 characters at most).";
     use crate::command::Retry;
     use ideapot_wire::UiLocale;
 
@@ -1256,11 +1273,15 @@ mod tests {
             &mut draft,
             attempt,
             target,
-            Err(ServerFnError::new(CONVERSATION_NOT_ALLOWED)),
+            Err(crate::test_support::coded(
+                MessageCodeWire::ConversationNotAllowed,
+            )),
         );
         assert_eq!(
             draft.preview_problem,
-            Some(Msg::ServerSentence(CONVERSATION_NOT_ALLOWED.into()))
+            Some(Msg::Refused(Rejection::of(
+                MessageCodeWire::ConversationNotAllowed
+            )))
         );
         assert!(draft.preview.is_none());
         let ConversationPreviewStart::Go { target, attempt } =
@@ -1321,12 +1342,12 @@ mod tests {
         assert_eq!(retry.recover(), Some(first.clone()));
         // A refusal that recorded nothing keeps the identity for the same
         // request and a changed title is a new command.
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&Failure::Rejected(Rejection::of(MessageCodeWire::Denied)));
         let same = retry
             .submit(0, |_| draft.register_candidate(TOPIC).unwrap())
             .unwrap();
         assert_eq!(same.command_id, first.command_id);
-        retry.failed(&Failure::Rejected("no".into()));
+        retry.failed(&Failure::Rejected(Rejection::of(MessageCodeWire::Denied)));
         let mut retitled = ready();
         retitled.apply(ConversationEdit::Title("Another".into()));
         let changed = retry

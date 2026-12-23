@@ -24,15 +24,16 @@ enum Asked {
     Failed(Msg),
 }
 
-/// The sentence of a refused or failed ask, from what the server said.
-pub(crate) fn failure_text(message: &str) -> Msg {
-    match message {
-        crate::machine_text::REQUEST_DENIED => Msg::ExpertSuggestNotApproved,
-        crate::machine_text::BUDGET_EXHAUSTED => Msg::ExpertSuggestLimit,
-        crate::machine_text::AI_UNAVAILABLE => Msg::ExpertSuggestUnavailable,
-        other => {
-            crate::machine_text::model_call_failure(other).unwrap_or(Msg::ExpertSuggestUnavailable)
-        }
+/// The sentence of a refused or failed ask, from the refusal the server sent.
+pub(crate) fn failure_text(refusal: crate::refusal::Rejection) -> Msg {
+    use ideapot_wire::MessageCodeWire as C;
+    match refusal.code() {
+        Some(C::Denied) => Msg::ExpertSuggestNotApproved,
+        Some(C::BudgetExhausted) => Msg::ExpertSuggestLimit,
+        Some(C::AiUnavailable) => Msg::ExpertSuggestUnavailable,
+        _ => refusal
+            .model_call_failure()
+            .unwrap_or(Msg::ExpertSuggestUnavailable),
     }
 }
 
@@ -89,8 +90,8 @@ pub(crate) fn ExpertSuggestion(session_id: String, question: String) -> Element 
                     spawn(async move {
                         let outcome = match crate::expert_request::suggest_expert_recipients(request).await {
                             Ok(order) => Asked::Shown { question, order },
-                            Err(ServerFnError::ServerError { message, .. }) => {
-                                Asked::Failed(failure_text(&message))
+                            Err(error @ ServerFnError::ServerError { .. }) => {
+                                Asked::Failed(failure_text(crate::refusal::rejection_of(&error)))
                             }
                             Err(_) => Asked::Failed(Msg::ExpertSuggestUnavailable),
                         };

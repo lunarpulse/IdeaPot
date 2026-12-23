@@ -7,6 +7,9 @@
 //! no identifier or secret rides along.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     adopt_online_material_version,
@@ -36,15 +39,17 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     workbench::{read_topic_workbench, read_workbench_material},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     connector::{
         AdoptOnlineVersionRequestWire, GitDocumentPreviewRequestWire, GitDocumentRegisterWire,
         GitExpectationWire, GitRefKindWire, RefreshOnlineMaterialRequestWire,
-        RefreshOnlineOutcomeWire, GIT_NOT_ALLOWED, ONLINE_ADOPT_SHARED,
+        RefreshOnlineOutcomeWire,
     },
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-git", "kind": "git", "label": "Fake Git host", "network": "private",
@@ -317,7 +322,7 @@ async fn a_git_document_is_the_registrants_and_every_outsider_and_bypass_gets_on
             .await
             .unwrap_err()
             .to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
     assert_eq!(
         preview_git_document(
@@ -328,21 +333,21 @@ async fn a_git_document_is_the_registrants_and_every_outsider_and_bypass_gets_on
         .await
         .unwrap_err()
         .to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
     assert_eq!(
         register(outsider, GUIDE, REPO, previewed.clone())
             .await
             .unwrap_err()
             .to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
     assert_eq!(
         git_sources(&ports(), &actor(owner), Uuid::from_u128(12345))
             .await
             .unwrap_err()
             .to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
 
     // Every path out of the allowed sources is the one sentence, for a
@@ -374,8 +379,16 @@ async fn a_git_document_is_the_registrants_and_every_outsider_and_bypass_gets_on
             .await
             .unwrap_err()
             .to_string();
-        assert_eq!(preview, GIT_NOT_ALLOWED, "{path} {repository}");
-        assert_eq!(registered, GIT_NOT_ALLOWED, "{path} {repository}");
+        assert_eq!(
+            preview,
+            ideapot_wire::refusal_token(MessageCodeWire::GitNotAllowed),
+            "{path} {repository}"
+        );
+        assert_eq!(
+            registered,
+            ideapot_wire::refusal_token(MessageCodeWire::GitNotAllowed),
+            "{path} {repository}"
+        );
     }
     assert_eq!(stub.git_calls().len(), reads, "no bypass reached the port");
     assert_eq!(store.event_count(), events);
@@ -473,7 +486,7 @@ async fn a_git_document_is_the_registrants_and_every_outsider_and_bypass_gets_on
         .await
         .unwrap_err()
         .to_string(),
-        dioxus::prelude::ServerFnError::new("not found").to_string()
+        refusal(MessageCodeWire::NotFound)
     );
 
     // Shared with the observer, who then reads the stored copy without the
@@ -586,7 +599,7 @@ async fn a_git_document_is_the_registrants_and_every_outsider_and_bypass_gets_on
         .await
         .unwrap_err()
         .to_string(),
-        ONLINE_ADOPT_SHARED
+        ideapot_wire::refusal_token(MessageCodeWire::StopSharingFirst)
     );
     assert_eq!(stub.git_track_calls().len(), tracks + 1);
     assert_eq!(store.event_count(), events);

@@ -103,6 +103,27 @@ impl PersistenceHarness for TursoHarness {
         migrate(&database)
             .await
             .expect("turso conformance migrations");
+        // The same handles every backend's fixture accounts carry (the second
+        // principal of the scenarios is 999_999 where the harness has one).
+        for (index, account) in [Uuid::from_u128(1), Uuid::from_u128(999_999)]
+            .into_iter()
+            .enumerate()
+        {
+            connect(&database)
+                .expect("fixture account connection")
+                .execute(
+                    "INSERT INTO accounts (account_id, handle, password_salt, password_hash, created_at) \
+                     VALUES (?, ?, ?, ?, 0)",
+                    vec![
+                        turso::Value::Text(account.to_string()),
+                        turso::Value::Text(format!("conformance-{index}")),
+                        turso::Value::Blob(b"conformance-only".to_vec()),
+                        turso::Value::Blob(b"disabled-conformance-account".to_vec()),
+                    ],
+                )
+                .await
+                .expect("seed fixture account");
+        }
         let commit = TursoCommit::new(database.clone());
         let backend = Arc::new(ActiveBackend {
             database,

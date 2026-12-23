@@ -137,7 +137,7 @@ impl From<WorkbenchError> for ConnectorScopeError {
             WorkbenchError::NotFound => Self::NotFound,
             WorkbenchError::Conflict => Self::Conflict,
             WorkbenchError::Unavailable => Self::Unavailable,
-            WorkbenchError::Invalid(sentence) => Self::Invalid(sentence),
+            WorkbenchError::Invalid(code) => Self::Invalid(ideapot_wire::refusal_token(code)),
         }
     }
 }
@@ -149,7 +149,9 @@ impl ConnectorScopeError {
             Self::NotFound | Self::Denied => WorkbenchError::NotFound,
             Self::Conflict => WorkbenchError::Conflict,
             Self::Unavailable => WorkbenchError::Unavailable,
-            Self::Invalid(sentence) => WorkbenchError::Invalid(sentence.clone()),
+            Self::Invalid(_) => {
+                WorkbenchError::Invalid(ideapot_wire::MessageCodeWire::InvalidRequest)
+            }
         }
     }
 }

@@ -11,6 +11,9 @@
 //! test over one store.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     canonicalize, handle_membership, handle_open_topic, handle_share_items, handle_stop_sharing,
@@ -42,12 +45,14 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     attention::{mark_attention_read, read_attention_reflected},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire, StopSharingWire},
     AttentionCategoryWire, AttentionImportanceWire, AttentionItemWire, AttentionListWire,
     MarkAttentionReadWire, ReflectedReadWire,
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const TOPIC_TITLE: &str = "Connector attention topic";
 const MATERIAL_TITLE: &str = "SECRET connector title";
@@ -64,10 +69,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 async fn attention(who: Option<Uuid>, topic: String) -> Result<AttentionListWire, String> {
@@ -563,7 +564,7 @@ async fn connector_attention_reaches_only_the_members_the_copy_is_shown_to() {
     .await
     .expect_err("a key outside the viewer's list")
     .to_string();
-    assert!(refused.contains("not found"), "{refused}");
+    assert!(refused == refusal(MessageCodeWire::NotFound), "{refused}");
     assert_eq!(store.event_count(), before);
     // A recipient marks its own item and reads it back.
     with_request_principal(
@@ -601,7 +602,7 @@ async fn connector_attention_reaches_only_the_members_the_copy_is_shown_to() {
     assert_eq!(w.items(owner).await.len(), 1);
 
     // Refusals are one `not found`; a removed member reads nothing.
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
     for target in [topic.to_string(), Uuid::now_v7().to_string()] {
         assert_eq!(
             attention(Some(outsider), target)
@@ -614,7 +615,7 @@ async fn connector_attention_reaches_only_the_members_the_copy_is_shown_to() {
         attention(None, topic.to_string())
             .await
             .expect_err("anonymous"),
-        refusal("unauthenticated")
+        refusal(MessageCodeWire::Unauthenticated)
     );
     handle_membership(
         store.as_ref(),

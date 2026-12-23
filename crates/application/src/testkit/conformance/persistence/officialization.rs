@@ -389,7 +389,7 @@ pub(super) async fn decision_officialization(
     assert_eq!(
         officialize_decision(&ports, &human(owner), request(0x51031)).await,
         Err(WorkbenchError::Invalid(
-            AgreementError::AlreadyOfficial.to_string()
+            crate::services::refusal::Refuse::code(&AgreementError::AlreadyOfficial)
         ))
     );
     assert_eq!(p.reader.load_events(official).await.unwrap().len(), 1);
@@ -476,7 +476,7 @@ pub(super) async fn decision_officialization(
         )
         .await,
         Err(WorkbenchError::Invalid(
-            AgreementError::NotConsensus.to_string()
+            crate::services::refusal::Refuse::code(&AgreementError::NotConsensus)
         ))
     );
     assert!(p.reader.load_events(official).await.unwrap().is_empty());

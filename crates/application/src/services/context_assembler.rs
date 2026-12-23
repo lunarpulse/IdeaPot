@@ -27,9 +27,6 @@ pub const WORDING_CLARIFICATION_INSTRUCTIONS: &str = "Using only the text provid
 pub const CLAIM_DRAFT_ASSEMBLY_VERSION: &str = "claim-draft-v1";
 /// Assembler-owned; never derived from participant text.
 pub const CLAIM_DRAFT_INSTRUCTIONS: &str = "Using only the numbered claim sources in the input, propose one claim as a body, and cite each place it rests on by the source ordinal and a nonempty excerpt copied exactly from that source's body that occurs exactly once in it. Do not add facts, do not judge people or imply who agrees, and do not choose a contribution form or an epistemic state: a person decides those.";
-const CLAIM_DRAFT_NO_SOURCE: &str = "Select at least one material for the claim draft.";
-const CLAIM_DRAFT_TOO_LARGE: &str =
-    "The selected materials are too large for one claim draft; select fewer or smaller ones.";
 pub const AUTOMATIC_QUESTION_ASSEMBLY_VERSION: &str = "automatic-question-v1";
 /// Assembler-owned; follows the topic frame and never carries participant text.
 pub const AUTOMATIC_QUESTION_INSTRUCTIONS: &str = "Using only the records provided in the input, propose exactly one next question for the member who will read it, and a short reason that names what in the provided records makes the question worth asking. Fit the question to that member's own recorded perspective and earlier answers when they are provided. Do not name, count or guess at people or records that are not provided. Do not judge people or infer anyone's understanding, position or agreement, and do not treat recorded statements as established facts. Do not decide who the question is for, how widely it is visible, or what any answer means: the reader is the member who asked for these questions, and a person decides everything else.";
@@ -420,9 +417,6 @@ pub const WITHHELD_RECORDS_NOTICE: &str = "Some records were withheld because th
 /// The refusal of a request that would carry material whose source the AI
 /// never receives (a connector copy, or a record or earlier output resting on
 /// one). Nothing was sent, so the requester need not retry.
-pub(crate) const SOURCE_NOT_SENT: &str =
-    "This request used material whose source cannot be sent to the AI.";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssembledContext {
     pub instructions: String,
@@ -1890,7 +1884,9 @@ impl ContextAssembler {
         } = input;
         if sources.is_empty() {
             return Err(super::ai_session::AiSessionCommandError::Invalid(
-                CLAIM_DRAFT_NO_SOURCE.into(),
+                ideapot_wire::MessageCodeWire::Choose {
+                    field: ideapot_wire::RefusalFieldWire::DraftMaterials,
+                },
             ));
         }
         if sources.iter().any(|source| {
@@ -1928,7 +1924,7 @@ impl ContextAssembler {
         }
         if cost > input_budget as usize {
             return Err(super::ai_session::AiSessionCommandError::Invalid(
-                CLAIM_DRAFT_TOO_LARGE.into(),
+                ideapot_wire::MessageCodeWire::TooManyDraftMaterials,
             ));
         }
         Ok(ClaimDraftContext {

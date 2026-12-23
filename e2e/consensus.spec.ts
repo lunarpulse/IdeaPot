@@ -8,7 +8,7 @@ import type { Locator, Page, Request } from "@playwright/test";
 import {
   agreeNeedsAlignment, decisionCommit, decisionPanel as panel, expectActionAllowed, expectAgreeBlocked, form, formOpener, goToArea, keyQuestions, openDecision, openUnderstanding,
   readAgainButton, readAgainReflected, sendStatementDirectly, shownTopicVersion, signIn, submitForm, understanding,
-  answerQuestion, fillCheckReason,
+  answerQuestion, fillCheckReason, refusalCode,
 } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
@@ -103,7 +103,7 @@ test("S-08 requires explicit versioned agreement, protects reasons, and previews
     // The server stays the authority: the app's own Agree request, sent again as a new command in the owner's session, is refused in its words.
     const direct = await sendStatementDirectly(owner, await memberAgree, { position: "Agree", reason: "I agree before checking understanding", audience: "Holder" });
     expect(direct.ok, direct.text).toBe(false);
-    expect(direct.text).toContain(`Agreeing requires your aligned understanding check at Topic v${ownerVersion}.`);
+    expect(refusalCode(direct.text)).toEqual({ AlignRequired: { topic_version: ownerVersion } });
     const privateReason = `Private hold reason ${unique}`;
     const consultantStatement = await form(panel(consultant), "Your statement");
     await fillStatement(consultantStatement, "Hold", "Holder", privateReason);

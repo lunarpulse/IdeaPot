@@ -7,6 +7,7 @@
 //! restoration close, and that nothing of the newer version reaches another
 //! member.
 
+use ideapot_wire::MessageCodeWire;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
@@ -42,7 +43,7 @@ use ideapot_wire::{
     connector::{
         online_could_not_refresh, AdoptOnlineVersionRequestWire, AdoptOnlineVersionWire,
         OnlineExpectationWire, OnlineMaterialRegisterWire, RefreshOnlineMaterialRequestWire,
-        RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire, ONLINE_MATERIAL_UNAVAILABLE,
+        RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire,
     },
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
     workbench::{
@@ -88,18 +89,16 @@ const V3: &str = "# Plan\nversion three\n";
 
 // The fixed sentences and names, written out here independently of the
 // service.
-const NOT_REGISTRANT_REFRESH: &str = "Only the member who registered this material can refresh it.";
-const NOT_REGISTRANT_ADOPT: &str =
-    "Only the member who registered this material can adopt a newer version.";
-const NO_SOURCE: &str = "This material has no online source to refresh.";
-const UNCONFIRMED: &str = "This material's current version is unconfirmed. Use Import again.";
-const SHARED: &str = "Stop sharing this material before revising it";
-const UNAVAILABLE_TO_YOU: &str =
-    "The source is unavailable to you. Refresh it before adopting a newer version.";
-const NO_NEWER: &str = "There is no newer version to adopt.";
-const STALE: &str = "A newer version was found since you reviewed it. Review it before adopting.";
-const SCOPE_REVOKED: &str = "The connector scope for this material was revoked.";
-const WITHDRAWN: &str = "Withdrawn material cannot be revised or withdrawn again";
+const NOT_REGISTRANT_REFRESH: MessageCodeWire = MessageCodeWire::OnlineNotRegistrant;
+const NOT_REGISTRANT_ADOPT: MessageCodeWire = MessageCodeWire::OnlineNotRegistrant;
+const NO_SOURCE: MessageCodeWire = MessageCodeWire::OnlineNoSource;
+const UNCONFIRMED: MessageCodeWire = MessageCodeWire::OnlineRefreshUnconfirmed;
+const SHARED: MessageCodeWire = MessageCodeWire::StopSharingFirst;
+const UNAVAILABLE_TO_YOU: MessageCodeWire = MessageCodeWire::OnlineAdoptUnavailable;
+const NO_NEWER: MessageCodeWire = MessageCodeWire::OnlineNoNewer;
+const STALE: MessageCodeWire = MessageCodeWire::OnlineAdoptStale;
+const SCOPE_REVOKED: MessageCodeWire = MessageCodeWire::OnlineScopeRevoked;
+const WITHDRAWN: MessageCodeWire = MessageCodeWire::MaterialWithdrawn;
 const LOST_REASON: &str = "The source denied access or no longer has this document.";
 const ADOPT_REASON: &str = "Adopted the newer version found at the source.";
 const RESTORED_LINE: &str = "The source answered again when refreshed.";
@@ -117,8 +116,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn sha(text: &str) -> String {
@@ -1144,7 +1143,7 @@ async fn adoption_refuses_without_writing_when_it_is_not_what_the_registrant_rev
     );
     assert_eq!(
         w.adopt(material, 0, &sha(V2)).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(w.tally(), base);
 
@@ -1491,17 +1490,17 @@ async fn refusals_come_before_any_request_and_never_write() {
     assert_eq!(w.refresh(material, 2).await, Err(WorkbenchError::Conflict));
     assert_eq!(
         w.refresh(material, 0).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     // Not visible (another member's unshared material), not there, not a
     // member, not a topic.
     assert_eq!(
         w.refresh_as(MEMBER, w.command(), material, 1).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(
         w.refresh(id(0xDEAD), 1).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(
         w.refresh_as(OUTSIDER, w.command(), material, 1).await,
@@ -1831,7 +1830,7 @@ async fn a_branch_git_material_offers_a_refresh_and_only_its_registrant_may_use_
     // get for any material.
     assert_eq!(
         w.refresh_as(MEMBER, w.command(), git, 1).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(
         w.refresh_as(OUTSIDER, w.command(), git, 1).await,

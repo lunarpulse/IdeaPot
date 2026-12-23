@@ -7,6 +7,9 @@
 //! that no member id, provider identifier or secret rides along.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     connectors_config::ConnectorsConfig,
@@ -36,15 +39,16 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     workbench::{read_topic_workbench, read_workbench_material},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     connector::{
         ConversationPreviewRequestWire, ConversationRegisterWire, ConversationUnitWire,
         OnlineExpectationWire, RefreshOnlineMaterialRequestWire, RefreshOnlineOutcomeWire,
-        CONVERSATION_NOT_ALLOWED,
     },
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
 };
 use std::sync::Arc;
+use support::refusal::refusal;
 
 const CONFIG: &str = r#"{ "version": 4, "basis": "fixture", "connections": [
   { "id": "fake-slack", "kind": "slack", "label": "Fake Slack", "network": "private",
@@ -326,28 +330,28 @@ async fn a_conversation_is_the_registrants_and_every_outsider_and_bypass_gets_on
             .await
             .unwrap_err()
             .to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
     assert_eq!(
         preview_conversation(&ports(), &actor(outsider), preview_request(UNGRANTED, ROOT))
             .await
             .unwrap_err()
             .to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
     assert_eq!(
         register(outsider, CHANNEL, previewed.clone())
             .await
             .unwrap_err()
             .to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
     assert_eq!(
         conversation_sources(&ports(), &actor(owner), Uuid::from_u128(12345))
             .await
             .unwrap_err()
             .to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
 
     // Every path out of the allowed sources is the one sentence for a member,
@@ -367,8 +371,16 @@ async fn a_conversation_is_the_registrants_and_every_outsider_and_bypass_gets_on
             .await
             .unwrap_err()
             .to_string();
-        assert_eq!(preview, CONVERSATION_NOT_ALLOWED, "{channel}");
-        assert_eq!(registered, CONVERSATION_NOT_ALLOWED, "{channel}");
+        assert_eq!(
+            preview,
+            ideapot_wire::refusal_token(MessageCodeWire::ConversationNotAllowed),
+            "{channel}"
+        );
+        assert_eq!(
+            registered,
+            ideapot_wire::refusal_token(MessageCodeWire::ConversationNotAllowed),
+            "{channel}"
+        );
     }
     assert_eq!(
         stub.conversation_calls().len(),
@@ -460,7 +472,7 @@ async fn a_conversation_is_the_registrants_and_every_outsider_and_bypass_gets_on
         .await
         .unwrap_err()
         .to_string(),
-        dioxus::prelude::ServerFnError::new("not found").to_string()
+        refusal(MessageCodeWire::NotFound)
     );
 
     // Shared with the observer, who then reads the stored copy without the

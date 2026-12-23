@@ -320,9 +320,9 @@ async fn upgrade_existing_data(pool: &PgPool) {
     .execute(pool)
     .await
     .unwrap();
-    // 0010 must observe the fixture; 0011-0014 (incl. the 0014 uuid→TEXT
-    // conversion) run here so the current adapter can host on the result.
-    migrate_through(pool, 14).await;
+    // 0010 must observe the fixture; every later migration runs too, because
+    // the current adapter reads tables up to the head schema on its commit path.
+    migrate_through(pool, i64::MAX).await;
 
     // A caught-up checkpoint prevents replay from hiding a missing migration
     // backfill. Set it through the unified projection version store (0015)
@@ -408,8 +408,6 @@ async fn upgrade_existing_data(pool: &PgPool) {
 
     // The current commit path also maintains the 0012 workbench stream index;
     // later migrations add no backfill that could mask a missing 0010 one.
-    // 0012 already ran with the 0014 batch above; re-running a filtered list
-    // that omits applied versions would trip VersionMissing.
 
     // Relating the already-member owner requires optimistic concurrency at version 1,
     // and leaves the other account denied rather than admitting it as a side effect.

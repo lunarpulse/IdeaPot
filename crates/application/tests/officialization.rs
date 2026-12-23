@@ -8,6 +8,7 @@
 //! membership and relatedness checks; reads name current members only and
 //! carry no identifiers; and nothing else in the topic changes.
 
+use ideapot_wire::MessageCodeWire;
 use std::sync::{
     atomic::{AtomicU64, AtomicUsize, Ordering},
     Arc,
@@ -55,11 +56,11 @@ const B: u128 = 3;
 const C: u128 = 4;
 const OUTSIDER: u128 = 99;
 
-const NOT_RELATED: &str = "Only related members can officialize this decision.";
-const NOT_HUMAN: &str = "Only a person can officialize a decision.";
-const NO_DECISION: &str = "There is no decision wording to officialize.";
-const NOT_CONSENSUS: &str = "Officializing requires explicit agreement from every related member on the current wording at the current topic version.";
-const ALREADY_OFFICIAL: &str = "This wording is already official at the current topic version.";
+const NOT_RELATED: MessageCodeWire = MessageCodeWire::OfficializeOnlyRelated;
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const NO_DECISION: MessageCodeWire = MessageCodeWire::NoWordingToOfficialize;
+const NOT_CONSENSUS: MessageCodeWire = MessageCodeWire::OfficializeNeedsAgreement;
+const ALREADY_OFFICIAL: MessageCodeWire = MessageCodeWire::AlreadyOfficial;
 const FORMER: &str = "a former member";
 
 const WORDING: &str = "Run the bounded pilot";
@@ -83,8 +84,8 @@ fn human(n: u128) -> Principal {
     principal(id(n).to_string(), ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn digest(topic: Uuid, topic_version: u64, wording_version: u64) -> [u8; 32] {

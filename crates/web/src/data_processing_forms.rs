@@ -164,8 +164,10 @@ enum Failed {
 fn failed(error: &ServerFnError) -> Failed {
     match classify(error) {
         FormStatus::Unknown => Failed::Unknown,
-        FormStatus::Conflict(_) => Failed::Conflict,
-        FormStatus::Rejected(text) if text == crate::machine_text::DATA_APPROVAL_CONFLICT => {
+        FormStatus::Conflict => Failed::Conflict,
+        FormStatus::Rejected(refusal)
+            if refusal.is(ideapot_wire::MessageCodeWire::DataApprovalConflict) =>
+        {
             Failed::Conflict
         }
         other => Failed::Rejected(other),
@@ -1079,22 +1081,22 @@ mod tests {
     #[test]
     fn a_stale_version_answer_is_a_conflict_and_other_answers_are_not() {
         assert_eq!(
-            failed(&ServerFnError::new(
-                crate::machine_text::DATA_APPROVAL_CONFLICT
+            failed(&crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::DataApprovalConflict
             )),
             Failed::Conflict
         );
         assert_eq!(
-            failed(&ServerFnError::new(
-                "approval criteria abuse_log_note is required"
+            failed(&crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::InvalidRequest
             )),
-            Failed::Rejected(FormStatus::Rejected(
-                "approval criteria abuse_log_note is required".into()
-            ))
+            Failed::Rejected(FormStatus::Rejected(crate::test_support::refusal(
+                ideapot_wire::MessageCodeWire::InvalidRequest
+            )))
         );
         assert_eq!(
-            failed(&ServerFnError::new(
-                crate::machine_text::SERVICE_UNAVAILABLE
+            failed(&crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::Unavailable
             )),
             Failed::Unknown
         );

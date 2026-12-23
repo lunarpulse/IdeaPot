@@ -2,10 +2,15 @@
 //! A server without a configured context input budget must not open AI sessions.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
+use ideapot_wire::MessageCodeWire;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
 };
+use support::refusal::refusal;
 
 use async_trait::async_trait;
 use ideapot_application::testkit::{
@@ -104,7 +109,7 @@ async fn missing_input_budget_denies_session_opening_without_commit_or_model_cal
     let denied = open_topic_ai_session(opened.topic_id.to_string())
         .await
         .expect_err("an unset input budget must deny session opening");
-    assert!(denied.to_string().contains("request denied"), "{denied}");
+    assert_eq!(denied.to_string(), refusal(MessageCodeWire::Denied));
     assert_eq!(store.event_count(), before);
     assert_eq!(model.0.load(Ordering::SeqCst), 0);
 }

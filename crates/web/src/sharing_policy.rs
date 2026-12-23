@@ -14,26 +14,28 @@ fn policy_error(
     error: ideapot_application::services::sharing_policy::SharingPolicyError,
 ) -> ServerFnError {
     use ideapot_application::services::sharing_policy::SharingPolicyError;
-    ServerFnError::new(match error {
-        SharingPolicyError::Unauthenticated | SharingPolicyError::NotFound => "not found".into(),
-        SharingPolicyError::Denied => "denied".into(),
-        SharingPolicyError::Conflict => "conflict".into(),
-        SharingPolicyError::Storage => "unavailable".into(),
-        SharingPolicyError::Invalid(message) => message,
+    crate::refusal::refused(match error {
+        SharingPolicyError::Unauthenticated | SharingPolicyError::NotFound => {
+            ideapot_wire::MessageCodeWire::NotFound
+        }
+        SharingPolicyError::Denied => ideapot_wire::MessageCodeWire::Denied,
+        SharingPolicyError::Conflict => ideapot_wire::MessageCodeWire::RequestConflict,
+        SharingPolicyError::Storage => ideapot_wire::MessageCodeWire::Unavailable,
+        SharingPolicyError::Invalid(code) => code,
     })
 }
 
 #[server(endpoint = "read_sharing_policy")]
 pub async fn read_sharing_policy(topic_id: String) -> Result<SharingPolicyWire, ServerFnError> {
     let principal = crate::workbench::principal().await?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let state = crate::app_state::app_state();
     ideapot_application::services::sharing_policy::read_sharing_policy(
         state.ledger_reader.as_ref(),
         state
             .topic_access
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         &principal,
         topic_id,
     )
@@ -55,10 +57,9 @@ pub async fn read_connector_scopes_reflected(
     use ideapot_application::connectors_config::ConnectorsConfig;
     use ideapot_application::ConnectorScopeError;
     let principal = crate::workbench::principal().await?;
-    let topic_id = Uuid::parse_str(&topic_id)
-        .map_err(|_| crate::routes::topic_refused(crate::machine_text::NOT_FOUND))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::routes::topic_refused())?;
     let state = crate::app_state::app_state();
-    let unavailable = || ServerFnError::new(crate::machine_text::UNAVAILABLE);
+    let unavailable = crate::refusal::unavailable;
     let access = state.topic_access.as_deref().ok_or_else(unavailable)?;
     // The ledger head is read before the scopes, so the answer reflects at
     // least the position it is given.
@@ -66,7 +67,7 @@ pub async fn read_connector_scopes_reflected(
         .topic_access_snapshot(topic_id)
         .await
         .map_err(|_| unavailable())?
-        .ok_or_else(|| crate::routes::topic_refused(crate::machine_text::NOT_FOUND))?
+        .ok_or_else(crate::routes::topic_refused)?
         .authorization_position;
     let empty = ConnectorsConfig::empty();
     let config = state
@@ -84,7 +85,7 @@ pub async fn read_connector_scopes_reflected(
     .await
     .map_err(|error| match error {
         ConnectorScopeError::NotFound | ConnectorScopeError::Denied => {
-            crate::routes::topic_refused(crate::machine_text::NOT_FOUND)
+            crate::routes::topic_refused()
         }
         ConnectorScopeError::Conflict
         | ConnectorScopeError::Unavailable
@@ -109,12 +110,22 @@ fn default_selection(
         "Topic" => SharingScope::Topic {
             topic_id: request.topic_id,
         },
-        _ => return Err(ServerFnError::new("Choose Workspace or Topic.")),
+        _ => return Err(crate::refusal::invalid_request()),
     };
     let audience = match request.audience.as_str() {
         crate::machine_text::AUDIENCE_ONLY_ME => SharingAudience::OnlyMe,
         crate::machine_text::AUDIENCE_TOPIC_MEMBERS => SharingAudience::TopicMembers,
-        _ => return Err(ServerFnError::new("Choose Only me or Topic members.")),
+        _ => {
+            return Err(crate::refusal::refused(
+                ideapot_wire::MessageCodeWire::Choose {
+                    field: if matches!(scope, SharingScope::Workspace) {
+                        ideapot_wire::RefusalFieldWire::WorkspaceAudience
+                    } else {
+                        ideapot_wire::RefusalFieldWire::TopicAudience
+                    },
+                },
+            ))
+        }
     };
     Ok((scope, audience))
 }
@@ -127,7 +138,7 @@ pub async fn set_sharing_default(request: SetSharingDefaultWire) -> Result<(), S
     let access = state
         .topic_access
         .as_deref()
-        .ok_or_else(|| ServerFnError::new("unavailable"))?;
+        .ok_or_else(crate::refusal::unavailable)?;
     // Context membership is enforced by the receipt-aware application command,
     // never before replay/digest checks and never from a client role claim.
     let (scope, audience) = default_selection(&request)?;
@@ -136,7 +147,7 @@ pub async fn set_sharing_default(request: SetSharingDefaultWire) -> Result<(), S
             commit: state
                 .topic_commit
                 .as_deref()
-                .ok_or_else(|| ServerFnError::new("unavailable"))?,
+                .ok_or_else(crate::refusal::unavailable)?,
             ledger: state.ledger_reader.as_ref(),
             ids: state.id_port.as_ref(),
             clock: state.clock_port.as_ref(),

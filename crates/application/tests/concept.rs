@@ -9,6 +9,8 @@
 //! judgement conflict; a private source is never shown to, counted for or
 //! numbered for anyone but its owner.
 
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -56,9 +58,9 @@ const MEMBERS: [u128; 3] = [OWNER, A, B];
 /// 2023-11-14T22:13:20Z.
 const NOW_MS: i64 = 1_700_000_000_000;
 const YESTERDAY: i64 = 1_699_833_600_000_000;
-const NOT_PERSON: &str = "Only a person can record concepts and meanings.";
-const SOURCE_UNAVAILABLE: &str = "The selected source is unavailable.";
-const NO_TARGET: &str = "That concept or meaning is not in this topic.";
+const NOT_PERSON: MessageCodeWire = MessageCodeWire::PersonRequired;
+const SOURCE_UNAVAILABLE: MessageCodeWire = MessageCodeWire::SourceUnavailable;
+const NO_TARGET: MessageCodeWire = MessageCodeWire::ConceptNotInTopic;
 
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -77,8 +79,8 @@ fn human(n: u128) -> Principal {
     principal(n, ActorKind::Human)
 }
 
-fn invalid(reason: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(reason.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn handle_of(member: u128) -> &'static str {
@@ -874,15 +876,36 @@ async fn invalid_text_and_source_lists_are_refused_before_any_port_call() {
         clock: f.clock.as_ref(),
     };
     let chars = |n: usize| "a".repeat(n);
-    let term_empty = "Enter the term.";
-    let term_control = "Remove control characters and line breaks from the term.";
-    let term_long = "Keep the term to 120 characters or fewer.";
-    let text_empty = "Enter the meaning.";
-    let text_control = "Remove control characters from the meaning.";
-    let text_long = "Keep the meaning to 4000 characters or fewer.";
-    let reason_empty = "Enter why the meaning is corrected.";
-    let reason_control = "Remove control characters from the reason.";
-    let reason_long = "Keep the reason to 1000 characters or fewer.";
+    let term_empty = MessageCodeWire::Required {
+        field: RefusalFieldWire::Term,
+    };
+    let term_control = MessageCodeWire::ControlCharacters {
+        field: RefusalFieldWire::Term,
+    };
+    let term_long = MessageCodeWire::TooLong {
+        field: RefusalFieldWire::Term,
+        limit: 120,
+    };
+    let text_empty = MessageCodeWire::Required {
+        field: RefusalFieldWire::Meaning,
+    };
+    let text_control = MessageCodeWire::ControlCharacters {
+        field: RefusalFieldWire::Meaning,
+    };
+    let text_long = MessageCodeWire::TooLong {
+        field: RefusalFieldWire::Meaning,
+        limit: 4000,
+    };
+    let reason_empty = MessageCodeWire::Required {
+        field: RefusalFieldWire::CorrectionReason,
+    };
+    let reason_control = MessageCodeWire::ControlCharacters {
+        field: RefusalFieldWire::CorrectionReason,
+    };
+    let reason_long = MessageCodeWire::TooLong {
+        field: RefusalFieldWire::CorrectionReason,
+        limit: 1000,
+    };
     // A control character is refused on the RAW text, so one at either end
     // (which trimming would remove) is still refused; so is a line feed in a
     // one-line term, while the multi-line fields accept a line feed.
@@ -970,19 +993,19 @@ async fn invalid_text_and_source_lists_are_refused_before_any_port_call() {
     create.sources = eleven.clone();
     assert_eq!(
         create_concept(&ports, &human(A), create).await,
-        Err(invalid("Choose at most 10 sources."))
+        Err(invalid(MessageCodeWire::TooManySources))
     );
     let mut add = f.add_request(1, "Meaning");
     add.sources = vec![statement(1, 1), statement(1, 1)];
     assert_eq!(
         add_meaning(&ports, &human(A), add).await,
-        Err(invalid("Choose each source only once."))
+        Err(invalid(MessageCodeWire::DuplicateSource))
     );
     let mut correct = f.correct_request(1, 1, 1, "New", "Why");
     correct.sources = vec![material(2, 1), material(2, 3)];
     assert_eq!(
         correct_meaning(&ports, &human(A), correct).await,
-        Err(invalid("Choose each source only once."))
+        Err(invalid(MessageCodeWire::DuplicateSource))
     );
     for zero in [
         statement(0, 1),

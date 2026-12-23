@@ -2,6 +2,9 @@
 //! Exercise the delivery boundary with request-scoped identities and real commits.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     handle_membership, handle_open_topic,
@@ -28,10 +31,12 @@ use ideapot_web::{
     workbench::{read_topic_workbench, read_workbench_material, submit_workbench},
 };
 use ideapot_wire::workbench::*;
+use ideapot_wire::MessageCodeWire;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
+use support::refusal::refusal;
 use tokio::sync::Notify;
 
 struct PausedContent {
@@ -267,10 +272,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         )
         .await
         .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            dioxus::prelude::ServerFnError::new("request failed").to_string()
-        );
+        assert_eq!(error.to_string(), refusal(MessageCodeWire::Unavailable));
         assert!(!error.to_string().contains("Workbench topic"));
     }
     let shared = submit(owner, topic, material("Shared memo", "Topic members"))
@@ -418,15 +420,8 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         },
     ];
     // The workbench command refuses a topic the caller cannot reach with the
-    // read's message and the coded `TopicUnavailable` refusal on top of it.
-    let denied_write = dioxus::prelude::ServerFnError::ServerError {
-        message: "not found".into(),
-        code: 500,
-        details: Some(ideapot_wire::refusal_details(
-            ideapot_wire::MessageCodeWire::TopicUnavailable,
-        )),
-    }
-    .to_string();
+    // same code the topic read gives.
+    let denied_write = refusal(MessageCodeWire::TopicUnavailable);
     for action in actions {
         let denied = submit(outsider, topic, action.clone())
             .await
@@ -457,7 +452,7 @@ async fn workbench_delivery_preserves_private_boundaries_validation_and_retry() 
         )
         .await
         .expect_err("denied citation");
-        // The same `not found` as an unreachable topic, coded like it.
+        // The same refusal as an unreachable topic.
         assert_eq!(error.to_string(), denied_write);
     }
     let foreign_claim = submit(

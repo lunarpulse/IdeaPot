@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 fn delivery(
     state: &crate::app_state::AppState,
 ) -> Result<ideapot_application::ExpertRequestDelivery<'_>, ServerFnError> {
-    let unavailable = || ServerFnError::new("session unavailable");
+    let unavailable = crate::refusal::unavailable;
     Ok(ideapot_application::ExpertRequestDelivery {
         sessions: state.ai_session_read.as_deref().ok_or_else(unavailable)?,
         workbench: state.workbench_read.as_deref().ok_or_else(unavailable)?,
@@ -44,7 +44,7 @@ fn exchange_ports(
         commit: state
             .topic_commit
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("session unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         sessions: reads.sessions,
         workbench: reads.workbench,
         content: reads.content,
@@ -57,7 +57,7 @@ fn exchange_ports(
 async fn authenticated() -> Result<ideapot_application::Principal, ServerFnError> {
     crate::routes::request_principal(crate::app_state::app_state().identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))
+        .ok_or_else(crate::refusal::unauthenticated)
 }
 
 /// Topic, request and command ids of a recipient command. Unparseable topic
@@ -68,11 +68,11 @@ fn exchange_ids(
     request_id: &str,
     command_id: &str,
 ) -> Result<(Uuid, Uuid, Uuid), ServerFnError> {
-    let not_found = |_| ServerFnError::new("not found");
+    let not_found = |_| crate::refusal::not_found();
     Ok((
         Uuid::parse_str(topic_id).map_err(not_found)?,
         Uuid::parse_str(request_id).map_err(not_found)?,
-        Uuid::parse_str(command_id).map_err(|_| ServerFnError::new("invalid request"))?,
+        Uuid::parse_str(command_id).map_err(|_| crate::refusal::invalid_request())?,
     ))
 }
 
@@ -134,8 +134,8 @@ pub async fn list_expert_candidates(
     let (state, _) = crate::routes::owned_ai_session(&session_id).await?;
     let principal = crate::routes::request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
-    let session_id = Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
+    let session_id = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
     let candidates = delivery(&state)?
         .candidates(&principal, session_id)
         .await
@@ -162,20 +162,22 @@ pub async fn suggest_expert_recipients(
     let (state, _) = crate::routes::owned_ai_session(&request.session_id).await?;
     let principal = crate::routes::request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
-    let unavailable = || ServerFnError::new("session unavailable");
+        .ok_or_else(crate::refusal::unauthenticated)?;
+    let unavailable = crate::refusal::unavailable;
     let model_id = state
         .ai_model_id
         .as_deref()
         .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| ServerFnError::new("AI response unavailable"))?;
+        .ok_or_else(|| crate::refusal::refused(ideapot_wire::MessageCodeWire::AiUnavailable))?;
     if state.ai_question_limit.is_none() {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
     let session_id =
-        Uuid::parse_str(&request.session_id).map_err(|_| ServerFnError::new("not found"))?;
+        Uuid::parse_str(&request.session_id).map_err(|_| crate::refusal::not_found())?;
     let command_id =
-        Uuid::parse_str(&request.command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+        Uuid::parse_str(&request.command_id).map_err(|_| crate::refusal::invalid_request())?;
     let ports = ideapot_application::AiSessionModelPorts {
         commit: state.topic_commit.as_deref().ok_or_else(unavailable)?,
         reader: state.ai_session_read.as_deref().ok_or_else(unavailable)?,
@@ -184,7 +186,7 @@ pub async fn suggest_expert_recipients(
         model: state
             .ai_model
             .as_deref()
-            .ok_or_else(|| ServerFnError::new("AI response unavailable"))?,
+            .ok_or_else(|| crate::refusal::refused(ideapot_wire::MessageCodeWire::AiUnavailable))?,
         ids: state.id_port.as_ref(),
         clock: state.clock_port.as_ref(),
     };
@@ -223,7 +225,7 @@ pub async fn read_incoming_expert_requests_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<Vec<IncomingExpertRequestWire>>, ServerFnError> {
     let principal = crate::workbench::principal().await?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let state = crate::app_state::app_state();
     let (requests, position) = delivery(state)?
         .incoming_reflected(&principal, topic_id)
@@ -319,15 +321,15 @@ pub async fn withdraw_expert_request(
     let (state, _) = crate::routes::owned_ai_session(&session_id).await?;
     let principal = crate::routes::request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     if state.ai_question_limit.is_none() {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
-    let parsed_session =
-        Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
-    let request_id = Uuid::parse_str(&request_id).map_err(|_| ServerFnError::new("not found"))?;
-    let command_id =
-        Uuid::parse_str(&command_id).map_err(|_| ServerFnError::new("invalid request"))?;
+    let parsed_session = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
+    let request_id = Uuid::parse_str(&request_id).map_err(|_| crate::refusal::not_found())?;
+    let command_id = Uuid::parse_str(&command_id).map_err(|_| crate::refusal::invalid_request())?;
     let sent = ideapot_application::withdraw_expert_request(
         &exchange_ports(&state)?,
         &principal,
@@ -359,12 +361,13 @@ pub async fn read_sent_expert_requests_reflected(
     let (state, view) = crate::routes::owned_ai_session(&session_id).await?;
     let principal = crate::routes::request_principal(state.identity.as_ref())
         .await
-        .ok_or_else(|| ServerFnError::new("unauthenticated"))?;
+        .ok_or_else(crate::refusal::unauthenticated)?;
     if state.ai_question_limit.is_none() {
-        return Err(ServerFnError::new("request denied"));
+        return Err(crate::refusal::refused(
+            ideapot_wire::MessageCodeWire::Denied,
+        ));
     }
-    let parsed_session =
-        Uuid::parse_str(&session_id).map_err(|_| ServerFnError::new("not found"))?;
+    let parsed_session = Uuid::parse_str(&session_id).map_err(|_| crate::refusal::not_found())?;
     let (sent, position) = delivery(&state)?
         .sent_reflected(&principal, parsed_session)
         .await
@@ -403,14 +406,14 @@ pub async fn find_expert_answer_candidates(
     recipient_id: Option<String>,
 ) -> Result<Vec<ExpertAnswerCandidateWire>, ServerFnError> {
     let asker = crate::routes::reuse_asker().await?;
-    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let Some(viewers) = expert_reuse_viewers(asker, recipient_id) else {
         return Ok(Vec::new());
     };
     crate::routes::reuse_service()?
         .find_expert_answers(asker, &viewers, topic_id, &question)
         .await
-        .map_err(|error| crate::routes::persistence_failure(error, "earlier answers"))
+        .map_err(crate::routes::persistence_failure)
 }
 
 /// Fresh read of one earlier expert answer for "Use this answer". Withdrawn,
@@ -432,5 +435,5 @@ pub async fn read_expert_answer_candidate(
     crate::routes::reuse_service()?
         .read_expert_answer(asker, &viewers, topic_id, request_id)
         .await
-        .map_err(|error| crate::routes::persistence_failure(error, "earlier answer"))
+        .map_err(crate::routes::persistence_failure)
 }

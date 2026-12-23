@@ -8,7 +8,7 @@ import {
   impactChange, impactReview, live, markDocument, noLeaks, noSuchTarget, notificationKeys, notMarked, officialContent, officialize, onlyIds, openClientRelay, opened, openImpactReview,
   openOfficialView, openPreview, goToArea, openTopicAttention, poseClientQuestion, probe, readyClientRelay, readyUnderstanding, reconsiderationPanel, reconsiderationRecord,
   recordAnchor, recordClientAnswer, registerExecution, relaySubmit, reloadClientRelay, replay, run, seedTopicAccounts, setupDecisionTopic, statusLine, tooMany, topicRevoked, topicVersion,
-  understanding, understandingSummary, utcDay, utcMidnight, workbench, answerKind,
+  understanding, understandingSummary, utcDay, utcMidnight, workbench, answerKind, expectUnknownTarget, refusalCode,
 } from "./support";
 import type { ClientRelayResult, DecisionFixture } from "./support";
 
@@ -379,13 +379,13 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
     const refuse = (marks: Mark[]) => replay(consultant, recorded.request, freshCommand(recorded.payload, { changes: marks }));
     const many = await refuse(Array.from({ length: 9 }, () => claimMark(randomUUID(), 1)));
     expect(many.ok).toBe(false);
-    expect(many.text).toContain(tooMany);
+    expect(refusalCode(many.text)).toEqual("TooManyClientChanges");
     const twice = await refuse([claimMark(ids.a, 1), claimMark(ids.a, 1)]);
     expect(twice.ok).toBe(false);
-    expect(twice.text).toContain(duplicate);
+    expect(refusalCode(twice.text)).toEqual("DuplicateClientChange");
     const unknown = await refuse([claimMark(randomUUID(), 1)]);
     expect(unknown.ok).toBe(false);
-    expect(unknown.text).toContain(noSuchTarget);
+    expect(refusalCode(unknown.text)).toEqual("UnknownClientChange");
     for (const marks of [[claimMark(ids.outsideClaim, 1)], [claimMark(ids.material, 1)], [claimMark(ids.invariant, 1)], [claimMark(ids.a, 0)]]) {
       const refused = await refuse(marks);
       expect(refused).toEqual(unknown);
@@ -403,7 +403,7 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
     await expect.poll(async () => clientContextBox(await form(clientQuestion(consultant, 1), answerForm(1)), reviewed).count(), cliLive).toBe(1);
     const stale = await refuse([claimMark(ids.a, 1)]);
     expect(stale.ok).toBe(false);
-    expect(stale.text).toContain(conflict);
+    expect(refusalCode(stale.text)).toEqual("ContextChanged");
     const afterStale = await reloadClientRelay<ClientRelayView>(consultant);
     expect(afterStale.topic_version).toBe(a);
     expect(statementsOf(afterStale)).toEqual([1]);
@@ -416,7 +416,7 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
     // The same command with a different mark conflicts and records no third statement.
     const differing = await replay(consultant, second.request, { request: { ...second.payload.request, changes: [claimMark(ids.a, 2), decisionV1] } });
     expect(differing.ok).toBe(false);
-    expect(differing.text).toContain(conflict);
+    expect(refusalCode(differing.text)).toEqual("ContextChanged");
     const kept = await reloadClientRelay<ClientRelayView>(consultant);
     expect(kept.topic_version).toBe(a + 1);
     expect(statementsOf(kept)).toEqual([1, 2]);
@@ -426,7 +426,7 @@ test("an unmarked answer changes nothing, marks outside the topic's claims, inva
     await expect(topicRevoked(consultant)).toBeVisible(cliLive);
     const revoked = await replay(consultant, second.request, second.payload);
     expect(revoked.ok).toBe(false);
-    expect(revoked.text).toContain("not found");
+    expectUnknownTarget(revoked.text);
     await openClientRelay<ClientRelayView>(owner, topic);
     const answers = clientQuestion(owner, 1).locator("ul#client-question-1-answers > li");
     await expect(answers).toHaveCount(2);

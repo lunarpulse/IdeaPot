@@ -45,19 +45,17 @@ use ideapot_domain::source::{
 use ideapot_kernel::hashchain::EventHeader;
 use ideapot_wire::connector::{
     AdoptOnlineVersionRequestWire, AdoptOnlineVersionWire, RefreshOnlineMaterialRequestWire,
-    RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire, GIT_REFRESH_FIXED_REF,
-    ONLINE_ACCESS_LOST_REASON, ONLINE_ADOPT_NOT_HUMAN, ONLINE_ADOPT_NOT_REGISTRANT,
-    ONLINE_ADOPT_NO_NEWER, ONLINE_ADOPT_REASON, ONLINE_ADOPT_SHARED, ONLINE_ADOPT_STALE,
-    ONLINE_ADOPT_UNAVAILABLE, ONLINE_IMPORT_SCOPE_REVOKED, ONLINE_REFRESH_NOT_HUMAN,
-    ONLINE_REFRESH_NOT_REGISTRANT, ONLINE_REFRESH_NO_SOURCE, ONLINE_REFRESH_UNCONFIRMED,
+    RefreshOnlineMaterialWire, RefreshOnlineOutcomeWire, ONLINE_ACCESS_LOST_REASON,
+    ONLINE_ADOPT_REASON,
 };
+use ideapot_wire::MessageCodeWire;
 use std::collections::BTreeMap;
 
 const REFRESH: &str = "RefreshOnlineMaterial";
 const ADOPT: &str = "AdoptOnlineMaterialVersion";
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// What the source answered, whichever connector it came from.
@@ -395,7 +393,7 @@ async fn refresh_inner(
     principal: &Principal,
     request: RefreshOnlineMaterialRequestWire,
 ) -> Result<(RefreshOnlineMaterialWire, bool), WorkbenchError> {
-    let principal_id = person(principal, ONLINE_REFRESH_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     if request.expected_version == 0 {
         return Err(material_unavailable());
     }
@@ -419,7 +417,7 @@ async fn refresh_inner(
         .ok_or_else(material_unavailable)?;
     let registration = &material.registration;
     if registration.registered_by != principal_id {
-        return Err(invalid(ONLINE_REFRESH_NOT_REGISTRANT));
+        return Err(invalid(MessageCodeWire::OnlineNotRegistrant));
     }
     if material.malformed() {
         return Err(WorkbenchError::Unavailable);
@@ -433,7 +431,7 @@ async fn refresh_inner(
         return Err(material_unavailable());
     }
     if registration.connector.is_none() {
-        return Err(invalid(ONLINE_REFRESH_NO_SOURCE));
+        return Err(invalid(MessageCodeWire::OnlineNoSource));
     }
     // Only a branch has later versions; a tag or a commit is fixed.
     if material
@@ -441,7 +439,7 @@ async fn refresh_inner(
         .and_then(|source| source.git.as_ref())
         .is_some_and(|git| !matches!(git.reference, GitReference::Branch(_)))
     {
-        return Err(invalid(GIT_REFRESH_FIXED_REF));
+        return Err(invalid(MessageCodeWire::GitFixedRef));
     }
     let loaded = scopes(ports, topic_id).await?;
     let permitted = loaded.permitted();
@@ -452,9 +450,9 @@ async fn refresh_inner(
                 .grant
                 .is_some_and(|grant| loaded.state.same_scope_is_active(&source.connection, grant))
         })
-        .ok_or_else(|| invalid(ONLINE_IMPORT_SCOPE_REVOKED))?;
+        .ok_or_else(|| invalid(MessageCodeWire::OnlineScopeRevoked))?;
     if material.is_unconfirmed() {
-        return Err(invalid(ONLINE_REFRESH_UNCONFIRMED));
+        return Err(invalid(MessageCodeWire::OnlineRefreshUnconfirmed));
     }
     if material.version != request.expected_version {
         return Err(WorkbenchError::Conflict);
@@ -751,12 +749,12 @@ async fn adopt_inner(
     principal: &Principal,
     request: AdoptOnlineVersionRequestWire,
 ) -> Result<(AdoptOnlineVersionWire, bool), WorkbenchError> {
-    let principal_id = person(principal, ONLINE_ADOPT_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     if request.expected_version == 0 {
         return Err(material_unavailable());
     }
-    let reviewed =
-        ContentDigest::parse(&request.sha256).map_err(|_| invalid(ONLINE_ADOPT_STALE))?;
+    let reviewed = ContentDigest::parse(&request.sha256)
+        .map_err(|_| invalid(MessageCodeWire::OnlineAdoptStale))?;
     let topic_id = request.topic_id;
     let material_id = request.material_id;
     let key = topic_command_key(principal_id, ADOPT, topic_id, request.command_id);
@@ -777,7 +775,7 @@ async fn adopt_inner(
         .ok_or_else(material_unavailable)?;
     let registration = &material.registration;
     if registration.registered_by != principal_id {
-        return Err(invalid(ONLINE_ADOPT_NOT_REGISTRANT));
+        return Err(invalid(MessageCodeWire::OnlineNotRegistrant));
     }
     if material.malformed() {
         return Err(WorkbenchError::Unavailable);
@@ -791,14 +789,14 @@ async fn adopt_inner(
         return Err(material_unavailable());
     }
     if registration.connector.is_none() {
-        return Err(invalid(ONLINE_ADOPT_NO_NEWER));
+        return Err(invalid(MessageCodeWire::OnlineNoNewer));
     }
     // The existing revision rule, stated here because this path builds the
     // revision itself.
     if registration.audience == MaterialAudience::Registrant
         && material_actively_shared(&snapshot, material_id)
     {
-        return Err(invalid(ONLINE_ADOPT_SHARED));
+        return Err(invalid(MessageCodeWire::StopSharingFirst));
     }
     let loaded = scopes(ports, topic_id).await?;
     let active = |source: &ConnectorSource| {
@@ -807,24 +805,24 @@ async fn adopt_inner(
             .is_some_and(|grant| loaded.state.same_scope_is_active(&source.connection, grant))
     };
     if !material.current_connector().is_some_and(active) {
-        return Err(invalid(ONLINE_IMPORT_SCOPE_REVOKED));
+        return Err(invalid(MessageCodeWire::OnlineScopeRevoked));
     }
     if material
         .access_losses
         .iter()
         .any(|loss| loss.by == principal_id)
     {
-        return Err(invalid(ONLINE_ADOPT_UNAVAILABLE));
+        return Err(invalid(MessageCodeWire::OnlineAdoptUnavailable));
     }
     let pending = material
         .pending_upstream
         .as_ref()
-        .ok_or_else(|| invalid(ONLINE_ADOPT_NO_NEWER))?;
+        .ok_or_else(|| invalid(MessageCodeWire::OnlineNoNewer))?;
     if pending.connector.body_sha256 != Some(reviewed) {
-        return Err(invalid(ONLINE_ADOPT_STALE));
+        return Err(invalid(MessageCodeWire::OnlineAdoptStale));
     }
     if !active(&pending.connector) {
-        return Err(invalid(ONLINE_IMPORT_SCOPE_REVOKED));
+        return Err(invalid(MessageCodeWire::OnlineScopeRevoked));
     }
     if material.version != request.expected_version {
         return Err(WorkbenchError::Conflict);

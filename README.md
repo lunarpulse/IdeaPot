@@ -174,16 +174,18 @@ Each server, daemon and CLI process bounds its command-guard PostgreSQL sessions
 to `IDEAPOT_PG_COMMAND_GUARD_CONNECTIONS`, counted on the server: a slot is
 handed out again only after PostgreSQL confirms the previous guard backend has
 exited (a cancelled lock wait's backend can outlive its client's close by up to
-about a second), so `pg_stat_activity` never shows more guard sessions from one
-process than the limit. Unset or empty means four times that
+about a second). The dispatch gate, which orders a model call against a change
+of its data processing approval, is a second pool with the same limit, so
+`pg_stat_activity` never shows more than twice the limit in guard sessions from
+one process. Unset or empty means four times that
 process's main pool size (20 for the server, 8 for the daemon and the CLI); a
 set value must be an integer from 1 to 1000, otherwise every PostgreSQL
 entry point, including `ideapot-cli migrate`, refuses to
 start. A command that finds all guard slots in use waits for one up to the
 main pool's acquire timeout (30 seconds for the server) and then fails with the
 existing storage error, writing nothing; retrying it with the same command id
-is safe. The limit is per process, so the main pools plus the guard pools of
-all running server, daemon and CLI processes must fit within PostgreSQL's
+is safe. The limit is per process, so the main pools plus twice the guard limit
+of all running server, daemon and CLI processes must fit within PostgreSQL's
 `max_connections`. Guard sessions are named `ideapot-command-guard` in
 `pg_stat_activity`.
 

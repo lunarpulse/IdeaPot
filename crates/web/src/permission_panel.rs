@@ -135,7 +135,7 @@ pub(crate) fn who_can_open(audience: &str, online: bool) -> Msg {
         other if other.starts_with(crate::machine_text::AUDIENCE_SHARED_WITH_YOU_PREFIX) => {
             Msg::PermissionSharedWithYou
         }
-        other => Msg::ServerSentence(other.to_owned()),
+        other => Msg::Verbatim(other.to_owned()),
     }
 }
 
@@ -377,7 +377,7 @@ mod tests {
         // Nothing else is guessed: an unknown token is the server's own words.
         assert_eq!(
             who_can_open("Somebody else", false),
-            Msg::ServerSentence("Somebody else".into())
+            Msg::Verbatim("Somebody else".into())
         );
         for audience in [
             "Only me · shared with joon, mina",

@@ -12,7 +12,7 @@ use ideapot_kernel::{
     hashchain::EventHeader,
     sha2::{Digest, Sha256},
 };
-use ideapot_wire::{sharing::*, workbench::OfflineMaterialWire};
+use ideapot_wire::{sharing::*, workbench::OfflineMaterialWire, MessageCodeWire, RefusalFieldWire};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -24,19 +24,24 @@ pub enum SharingError {
     Denied,
     Conflict,
     Unavailable,
-    Invalid(String),
+    /// A definite refusal of the request, as the closed code the screen words.
+    Invalid(MessageCodeWire),
+}
+impl SharingError {
+    /// The closed code of this refusal.
+    pub fn code(&self) -> MessageCodeWire {
+        match self {
+            Self::NotFound => MessageCodeWire::NotFound,
+            Self::Denied => MessageCodeWire::SharingRecipientCannot,
+            Self::Conflict => MessageCodeWire::SharingChanged,
+            Self::Unavailable => MessageCodeWire::SharingUnavailable,
+            Self::Invalid(code) => *code,
+        }
+    }
 }
 impl std::fmt::Display for SharingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::NotFound => "not found",
-            Self::Denied => {
-                "Not shared: a recipient cannot access every input. Review the preview again."
-            }
-            Self::Conflict => "Sharing changed since the preview; review again.",
-            Self::Unavailable => "Sharing unavailable",
-            Self::Invalid(message) => message,
-        })
+        f.write_str(&ideapot_wire::refusal_token(self.code()))
     }
 }
 impl std::error::Error for SharingError {}
@@ -278,9 +283,9 @@ impl SharingService {
         selections: &[ShareSelectionWire],
     ) -> Result<Selection, SharingError> {
         if selections.is_empty() {
-            return Err(SharingError::Invalid(
-                "Select at least one item to share.".into(),
-            ));
+            return Err(SharingError::Invalid(MessageCodeWire::Choose {
+                field: RefusalFieldWire::ShareItems,
+            }));
         }
         let mut expected = versions(snapshot, principal);
         let mut items = Vec::new();
@@ -292,7 +297,7 @@ impl SharingService {
         for selection in selections {
             if !unique.insert(serde_json::to_vec(selection).map_err(|_| SharingError::Unavailable)?)
             {
-                return Err(SharingError::Invalid("Select each item once.".into()));
+                return Err(SharingError::Invalid(MessageCodeWire::DuplicateShareItem));
             }
             let session_id = match selection {
                 ShareSelectionWire::Material { material_id } => {
@@ -331,9 +336,7 @@ impl SharingService {
                             return Err(SharingError::NotFound);
                         }
                         if current.scope_revoked() {
-                            return Err(SharingError::Invalid(
-                                ideapot_wire::connector::ONLINE_IMPORT_SCOPE_REVOKED.into(),
-                            ));
+                            return Err(SharingError::Invalid(MessageCodeWire::OnlineScopeRevoked));
                         }
                         if current.excluded() {
                             return Err(SharingError::NotFound);
@@ -419,9 +422,7 @@ impl SharingService {
                         .find(|(_, item)| item.answer_ref.content_id == *turn_id)
                         .ok_or(SharingError::NotFound)?;
                     if impact.is_stale(turn.answer_ref.content_id) {
-                        return Err(SharingError::Invalid(
-                            "Evidence changed — regenerate stale Q&A before sharing.".into(),
-                        ));
+                        return Err(SharingError::Invalid(MessageCodeWire::EvidenceChanged));
                     }
                     grant_materials.extend(
                         impact.potential_material_dependencies_for(&[turn.answer_ref.content_id]),
@@ -451,9 +452,7 @@ impl SharingService {
                         return Err(SharingError::NotFound);
                     }
                     if impact.is_stale(summary.output.content_id) {
-                        return Err(SharingError::Invalid(
-                            "Evidence changed — regenerate stale summary before sharing.".into(),
-                        ));
+                        return Err(SharingError::Invalid(MessageCodeWire::EvidenceChanged));
                     }
                     grant_materials.extend(
                         impact.potential_material_dependencies_for(&[summary.output.content_id]),

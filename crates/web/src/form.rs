@@ -27,7 +27,7 @@ use ideapot_wire::workbench::{
     MaterialAttachmentWire, TopicWorkbenchWire, WorkbenchActionWire, WorkbenchCommandWire,
 };
 use ideapot_wire::{
-    AiSessionWire, ExpertRequestWire, IncomingExpertRequestWire, JobKindWire,
+    AiSessionWire, ExpertRequestWire, IncomingExpertRequestWire, JobKindWire, MessageCodeWire,
     NotificationDeliveryWire, NotificationSettingsWire, ProgressStageWire, SharingPolicyWire,
 };
 
@@ -35,7 +35,7 @@ use crate::command::{failure, Command, Edited, Failure, Retry};
 use crate::context_header::{ContentView, TopicContext};
 use crate::controls::{ActionControl, ActionKind, FeedbackMessage, Tone};
 use crate::i18n::{use_text, Msg};
-use crate::refusal::topic_read_refusal;
+use crate::refusal::{topic_read_refusal, Rejection};
 use crate::upload::{upload_original, UploadFailure};
 use crate::workbench::{relation_anchor, submit_workbench};
 
@@ -109,14 +109,14 @@ impl<F: Copy + Ord> Issues<F> {
 pub(crate) enum FormStatus {
     /// The client's check found this many problems; nothing was sent.
     Invalid(usize),
-    /// The server refused it, in its own wording.
-    Rejected(String),
+    /// The server refused it; the catalog words its code.
+    Rejected(Rejection),
     /// The server refused it with a token the form says in the catalog's
     /// words (an S-12 sharing default denied to a member who is no
     /// designated sharing administrator).
     Refused(Msg),
     /// The topic or the target changed; an explicit reload discards the draft.
-    Conflict(String),
+    Conflict,
     /// The server may or may not have recorded it.
     Unknown,
     /// The original could not be uploaded, so nothing was committed.
@@ -140,8 +140,9 @@ impl FormStatus {
     pub(crate) fn message(&self) -> Msg {
         match self {
             FormStatus::Invalid(count) => Msg::FormInvalid(*count),
-            FormStatus::Rejected(text) | FormStatus::Conflict(text) => {
-                Msg::FormRejected(text.clone())
+            FormStatus::Rejected(rejection) => Msg::FormRejected(*rejection),
+            FormStatus::Conflict => {
+                Msg::FormRejected(Rejection::of(MessageCodeWire::ContextChanged))
             }
             FormStatus::Unknown => Msg::FormUnknown,
             FormStatus::UploadUnavailable => Msg::FormUploadUnavailable,
@@ -160,8 +161,8 @@ pub(crate) fn classify(error: &ServerFnError) -> FormStatus {
     }
     match failure(error) {
         Failure::Unknown => FormStatus::Unknown,
-        Failure::Conflict => FormStatus::Conflict(crate::machine_text::CONFLICT.into()),
-        Failure::Rejected(text) => FormStatus::Rejected(text),
+        Failure::Conflict => FormStatus::Conflict,
+        Failure::Rejected(rejection) => FormStatus::Rejected(rejection),
     }
 }
 
@@ -1977,14 +1978,14 @@ pub(crate) trait FormSpec: Clone + PartialEq + Debug + 'static {
     fn request(topic_id: Uuid, draft: &Self::Draft) -> Self::Request;
     /// The id of the field's control (the group's, for a group).
     fn field_id(field: Self::Field, base: &str) -> String;
-    /// The field a server refusal's sentence is tied to, among the fields this
-    /// form draws.
-    fn server_field(message: &str) -> Option<Self::Field>;
+    /// The field a server refusal is tied to (the input its code names),
+    /// among the fields this form draws.
+    fn server_field(refusal: Rejection) -> Option<Self::Field>;
     /// The same, among the fields this draft draws (a form with branches
     /// draws different fields in each); the refusal is tied to what is on
     /// the screen.
-    fn server_field_in(_draft: &Self::Draft, message: &str) -> Option<Self::Field> {
-        Self::server_field(message)
+    fn server_field_in(_draft: &Self::Draft, refusal: Rejection) -> Option<Self::Field> {
+        Self::server_field(refusal)
     }
 
     /// The original that still has to be uploaded: chosen, and without the
@@ -1999,9 +2000,9 @@ pub(crate) trait FormSpec: Clone + PartialEq + Debug + 'static {
     }
     /// Keeps the reference an upload returned.
     fn attach(_draft: &mut Self::Draft, _attachment: MaterialAttachmentWire) {}
-    /// What a refusal in the server's wording does to the draft: the stored
-    /// original is gone, so only its reference is dropped.
-    fn after_refusal(_draft: &mut Self::Draft, _message: &str) {}
+    /// What a refusal does to the draft: the stored original is gone, so only
+    /// its reference is dropped.
+    fn after_refusal(_draft: &mut Self::Draft, _refusal: Rejection) {}
     /// Whether a refusal that is final lets the next attempt be a new command
     /// (a request nothing about which was recorded).
     fn forgets_refused() -> bool {
@@ -2199,7 +2200,7 @@ impl<S: FormSpec> FormModel<S> {
         if S::revalidates(field) {
             let current = S::validate(&self.draft);
             self.issues.retain(|issue| {
-                matches!(issue.message, Msg::ServerSentence(_))
+                matches!(issue.message, Msg::Refused(_))
                     || current.message_of(issue.field).is_some()
             });
         }
@@ -2321,7 +2322,7 @@ impl<S: FormSpec> FormModel<S> {
                     .map(|field| {
                         Issues::new(vec![Issue {
                             field,
-                            message: Msg::ServerSentence(reason.clone()),
+                            message: Msg::Refused(reason),
                         }])
                     })
                     .unwrap_or_default();
@@ -2385,27 +2386,26 @@ impl<S: FormSpec> FormModel<S> {
             Err(error) => {
                 self.retry.failed(&failure(&error));
                 let failed = classify(&error);
-                if let FormStatus::Rejected(text) = &failed {
-                    S::after_refusal(&mut self.draft, text);
+                if let FormStatus::Rejected(rejection) = failed {
+                    S::after_refusal(&mut self.draft, rejection);
                     // Keep the command if the outcome is uncertain. An
                     // explicit retry after a settled model failure is new work.
-                    if crate::machine_text::settled_model_failure(text)
+                    if rejection.settled_model_failure()
                         || (S::forgets_refused()
-                            && text != crate::machine_text::UNAVAILABLE
-                            && text != crate::machine_text::MODEL_CALL_INTERRUPTED)
+                            && !rejection.is(MessageCodeWire::NotFound)
+                            && !rejection.is(MessageCodeWire::CallInterrupted))
                     {
                         self.retry.request = None;
                     }
                 }
                 let tied = match &failed {
-                    FormStatus::Rejected(text) => {
-                        S::server_field_in(&self.draft, text).map(|field| {
+                    FormStatus::Rejected(rejection) => S::server_field_in(&self.draft, *rejection)
+                        .map(|field| {
                             Issues::new(vec![Issue {
                                 field,
-                                message: Msg::ServerSentence(text.clone()),
+                                message: Msg::Refused(*rejection),
                             }])
-                        })
-                    }
+                        }),
                     _ => None,
                 }
                 .unwrap_or_default();
@@ -3090,6 +3090,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// The refusal the test forms tie to their text field.
+    fn purpose_required() -> MessageCodeWire {
+        MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::Purpose,
+        }
+    }
+
+    /// The refusal the upload form ties to its file field.
+    fn image_too_large() -> MessageCodeWire {
+        MessageCodeWire::OriginalTooLarge {
+            kind: ideapot_wire::OriginalKindWire::Image,
+        }
+    }
+
     #[test]
     fn classify_reads_the_refusal_code_before_the_message() {
         // The code decides, whatever the message says.
@@ -3101,20 +3115,31 @@ pub(crate) mod tests {
             );
         }
         // No code: the message is never read as a refusal of the topic.
-        assert!(matches!(
+        assert_eq!(
             classify(&plain("not found")),
-            FormStatus::Rejected(_)
-        ));
-        assert_eq!(
-            classify(&plain(crate::machine_text::CONFLICT)),
-            FormStatus::Conflict(crate::machine_text::CONFLICT.into())
+            FormStatus::Rejected(Rejection::unknown())
         );
         assert_eq!(
-            classify(&plain("Claim body is required")),
-            FormStatus::Rejected("Claim body is required".into())
+            classify(&plain(
+                "Context changed since you loaded it; reload to compare"
+            )),
+            FormStatus::Rejected(Rejection::unknown())
+        );
+        // A code decides: the shared conflict, a refusal a screen words, and
+        // an unreachable service (an unknown outcome).
+        assert_eq!(
+            classify(&crate::test_support::coded(MessageCodeWire::ContextChanged)),
+            FormStatus::Conflict
+        );
+        let required = MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::ClaimBody,
+        };
+        assert_eq!(
+            classify(&crate::test_support::coded(required)),
+            FormStatus::Rejected(Rejection::of(required))
         );
         assert_eq!(
-            classify(&plain("Topic workbench unavailable")),
+            classify(&crate::test_support::coded(MessageCodeWire::Unavailable)),
             FormStatus::Unknown
         );
         assert_eq!(
@@ -3137,8 +3162,8 @@ pub(crate) mod tests {
         for status in [
             FormStatus::Unknown,
             FormStatus::Invalid(2),
-            FormStatus::Rejected("no".into()),
-            FormStatus::Conflict(crate::machine_text::CONFLICT.into()),
+            FormStatus::Rejected(Rejection::unknown()),
+            FormStatus::Conflict,
             FormStatus::UnconfirmedEdited,
             FormStatus::TopicUnavailable,
         ] {
@@ -3167,8 +3192,8 @@ pub(crate) mod tests {
         assert_eq!(FormStatus::Invalid(2).message(), Msg::FormInvalid(2));
         assert_eq!(FormStatus::Unknown.message(), Msg::FormUnknown);
         assert_eq!(
-            FormStatus::Conflict(crate::machine_text::CONFLICT.into()).message(),
-            Msg::FormRejected(crate::machine_text::CONFLICT.into())
+            FormStatus::Conflict.message(),
+            Msg::FormRejected(Rejection::of(MessageCodeWire::ContextChanged))
         );
         assert_eq!(FormStatus::UnconfirmedEdited.tone(), Tone::Warning);
         assert_eq!(FormStatus::Unknown.tone(), Tone::Error);
@@ -3268,8 +3293,8 @@ pub(crate) mod tests {
             }
         }
 
-        fn server_field(message: &str) -> Option<NoteField> {
-            (message == "Purpose is required").then_some(NoteField::Text)
+        fn server_field(refusal: Rejection) -> Option<NoteField> {
+            refusal.is(purpose_required()).then_some(NoteField::Text)
         }
     }
 
@@ -3421,11 +3446,7 @@ pub(crate) mod tests {
         touched(&mut model, &read("Mine", 3), "Because");
         sent(&mut model);
         let generation = model.generation;
-        let conflict = ServerFnError::ServerError {
-            message: crate::machine_text::CONFLICT.into(),
-            code: 500,
-            details: None,
-        };
+        let conflict = crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged);
         let _ = model.settle(generation, Err(conflict));
         assert!(model.retry.conflicted);
         // A live refresh of the same read changes nothing.
@@ -3496,8 +3517,8 @@ pub(crate) mod tests {
         for (result, status) in [
             (Ok(Uuid::from_u128(1)), None),
             (
-                Err(plain("Purpose is required")),
-                Some(FormStatus::Rejected("Purpose is required".into())),
+                Err(crate::test_support::coded(purpose_required())),
+                Some(FormStatus::Rejected(Rejection::of(purpose_required()))),
             ),
             (Err(lost()), Some(FormStatus::Unknown)),
         ] {
@@ -3544,7 +3565,7 @@ pub(crate) mod tests {
         touched(&mut model, &read("Mine", 3), "Because");
         sent(&mut model);
         let generation = model.generation;
-        let refusal = crate::routes::topic_refused("not found");
+        let refusal = crate::routes::topic_refused();
         let (settled, focus) = model
             .settle(generation, Err(refusal))
             .expect("a current request");
@@ -3568,12 +3589,15 @@ pub(crate) mod tests {
         sent(&mut model);
         let generation = model.generation;
         let (_, focus) = model
-            .settle(generation, Err(plain("Purpose is required")))
+            .settle(
+                generation,
+                Err(crate::test_support::coded(purpose_required())),
+            )
             .expect("current");
         assert_eq!(focus, Some(NoteField::Text));
         assert_eq!(
             model.issues.message_of(NoteField::Text),
-            Some(&Msg::ServerSentence("Purpose is required".into()))
+            Some(&Msg::Refused(Rejection::of(purpose_required())))
         );
         // Editing the field the sentence is on clears it.
         model.edit(NoteEdit::Text("Other".into()));
@@ -6524,8 +6548,8 @@ pub(crate) mod tests {
             }
         }
 
-        fn server_field(message: &str) -> Option<DocField> {
-            (message == "The image exceeds the input size limit").then_some(DocField::File)
+        fn server_field(refusal: Rejection) -> Option<DocField> {
+            refusal.is(image_too_large()).then_some(DocField::File)
         }
 
         fn upload(draft: &DocDraft) -> Option<PendingUpload> {
@@ -6540,8 +6564,8 @@ pub(crate) mod tests {
             draft.attachment = Some(attachment);
         }
 
-        fn after_refusal(draft: &mut DocDraft, message: &str) {
-            if message.ends_with("upload the file again") {
+        fn after_refusal(draft: &mut DocDraft, refusal: Rejection) {
+            if refusal.is(MessageCodeWire::OriginalExpired) {
                 draft.attachment = None;
             }
         }
@@ -6685,9 +6709,7 @@ pub(crate) mod tests {
         let generation = model.generation;
         let _ = model.settle(
             generation,
-            Err(plain(
-                "The uploaded original expired; upload the file again",
-            )),
+            Err(crate::test_support::coded(MessageCodeWire::OriginalExpired)),
         );
         assert_eq!(model.draft.attachment, None, "the reference is gone");
         assert_eq!(model.draft.file, Some(pdf()), "the file stays");
@@ -6700,7 +6722,7 @@ pub(crate) mod tests {
         let generation = model.generation;
         let _ = model.settle(
             generation,
-            Err(plain("The image exceeds the input size limit")),
+            Err(crate::test_support::coded(image_too_large())),
         );
         assert_eq!(model.draft.attachment, Some(sample_attachment()));
     }
@@ -6709,8 +6731,8 @@ pub(crate) mod tests {
     fn upload_failures_keep_the_draft_and_say_why() {
         for (failure, status, focus) in [
             (
-                UploadFailure::Rejected("The image exceeds the input size limit".into()),
-                FormStatus::Rejected("The image exceeds the input size limit".into()),
+                UploadFailure::Rejected(Rejection::of(image_too_large())),
+                FormStatus::Rejected(Rejection::of(image_too_large())),
                 Some(DocField::File),
             ),
             (UploadFailure::NotFound, FormStatus::TopicUnavailable, None),
@@ -6777,11 +6799,7 @@ pub(crate) mod tests {
         model.observe_reload(1);
         let _ = doc_uploaded_and_sent(&mut model);
         let generation = model.generation;
-        let conflict = ServerFnError::ServerError {
-            message: crate::machine_text::CONFLICT.into(),
-            code: 500,
-            details: None,
-        };
+        let conflict = crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged);
         let _ = model.settle(generation, Err(conflict));
         assert!(model.retry.conflicted);
         // A live refresh of the same read changes nothing.
@@ -6816,11 +6834,7 @@ pub(crate) mod tests {
         touched(&mut note, &read("Mine", 3), "Because");
         sent(&mut note);
         let generation = note.generation;
-        let conflict = ServerFnError::ServerError {
-            message: crate::machine_text::CONFLICT.into(),
-            code: 500,
-            details: None,
-        };
+        let conflict = crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged);
         let _ = note.settle(generation, Err(conflict));
         note.observe_reload(2);
         assert_eq!(note.shown(&read("Theirs", 4)).text, "Theirs");
@@ -6832,21 +6846,20 @@ pub(crate) mod tests {
         let mut model = doc_ready();
         let first = doc_uploaded_and_sent(&mut model);
         let generation = model.generation;
-        let _ = model.settle(generation, Err(plain("The document changed")));
+        let _ = model.settle(
+            generation,
+            Err(crate::test_support::coded(MessageCodeWire::Denied)),
+        );
         assert_eq!(model.retry.request, None);
         let second = doc_sent(&mut model);
         assert_ne!(second.command_id, first.command_id);
 
         // An unreachable topic, an unknown outcome and a conflict keep it.
         for error in [
-            plain("not found"),
+            crate::test_support::coded(MessageCodeWire::NotFound),
             lost(),
-            ServerFnError::ServerError {
-                message: crate::machine_text::CONFLICT.into(),
-                code: 500,
-                details: None,
-            },
-            crate::routes::topic_refused("not found"),
+            crate::test_support::coded(ideapot_wire::MessageCodeWire::ContextChanged),
+            crate::routes::topic_refused(),
         ] {
             let mut model = doc_ready();
             let first = doc_uploaded_and_sent(&mut model);
@@ -6861,7 +6874,10 @@ pub(crate) mod tests {
         touched(&mut note, &read("Mine", 3), "Because");
         let first = sent(&mut note);
         let generation = note.generation;
-        let _ = note.settle(generation, Err(plain("Purpose is required")));
+        let _ = note.settle(
+            generation,
+            Err(crate::test_support::coded(purpose_required())),
+        );
         assert_eq!(note.retry.request, Some(first.clone()));
         assert_eq!(sent(&mut note), first);
     }
@@ -7252,7 +7268,7 @@ pub(crate) mod tests {
             base.to_owned()
         }
 
-        fn server_field(_: &str) -> Option<NoteField> {
+        fn server_field(_: Rejection) -> Option<NoteField> {
             None
         }
     }

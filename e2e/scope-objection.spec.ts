@@ -8,7 +8,7 @@ import {
   officialize, officialTopic, opened, openImpactReview, openOfficialView, openPreview, previewOpener, probe, raiseScopeObjection, readAgainReflected,
   reconsiderationRecord, refusedTopicRead, registerExecution, reofficializedLine, replay, routes, run, scopeJudgedLine,
   scopeObjection, scopeRaisedLine, seedTopicAccounts, signInMembers, stateDecision, statusLine, uuid,
-  goToArea, itemByKey, openMembersFixture, openTopic, openTopicAttention, relatedMembers, impactAt,
+  goToArea, itemByKey, openMembersFixture, openTopic, openTopicAttention, relatedMembers, impactAt, refusalCode, expectUnknownTarget,
 } from "./support";
 import type { JudgeScopeObjectionRequest, MembersFixture, RaiseScopeObjectionRequest, ScopeObjectionResult } from "./support";
 
@@ -450,18 +450,18 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
     const fresh = (body: { request: object }, change: object = {}) => ({ request: { ...body.request, command_id: randomUUID(), ...change } });
     const open2 = await replay(consultant, lost!.request, fresh(raiseBody));
     expect(open2.ok).toBe(false);
-    expect(open2.text).toContain(alreadyOpen);
+    expect(refusalCode(open2.text)).toEqual("ScopeObjectionOpen");
     const ownRelated = await replay(owner, lost!.request, fresh(raiseBody));
     expect(ownRelated.ok).toBe(false);
-    expect(ownRelated.text).toContain(alreadyRelated);
+    expect(refusalCode(ownRelated.text)).toEqual("ScopeAlreadyRelated");
     await expect(scopeObjection(observer, 2)).toHaveAttribute("data-objection-status", "reviewing", live);
     const latest = await reloadImpact(observer);
     const decidedAgain = await replay(observer, observerRejected.request, fresh(observerRejected.payload, { version: objection(latest, 1).version }));
     expect(decidedAgain.ok).toBe(false);
-    expect(decidedAgain.text).toContain(alreadyDecided);
+    expect(refusalCode(decidedAgain.text)).toEqual("ScopeObjectionDecided");
     const stale = await replay(observer, observerRejected.request, fresh(observerRejected.payload, { objection: 2, version: 1 }));
     expect(stale.ok).toBe(false);
-    expect(stale.text).toContain(conflict);
+    expect(refusalCode(stale.text)).toEqual("ContextChanged");
     const unchanged = await reloadImpact(observer);
     expect(objection(unchanged, 2)).toMatchObject({ version: 2, status: "reviewing", stated: 1 });
     expect(objection(unchanged, 1)).toMatchObject({ version: objection(latest, 1).version, status: "rejected" });
@@ -474,7 +474,7 @@ test("a rejected objection leaves the scope and topic as they were, a lost raise
     const foreign = await replay(consultant, lost!.request, fresh(raiseBody, { topic_id: outside }));
     const unknown = await replay(consultant, lost!.request, fresh(raiseBody, { topic_id: randomUUID() }));
     expect(foreign.ok).toBe(false);
-    expect(foreign.text).toContain("not found");
+    expectUnknownTarget(foreign.text);
     expect(foreign).toEqual(unknown);
     expect(foreign.text).not.toContain(outside);
     const outsideAnswer = await unavailable(consultant, outside);

@@ -6,6 +6,9 @@
 //! member reads the same S-11 and S-09 apart from their own fields.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     handle_membership, handle_open_topic,
     ports::identity::{with_request_principal, RequestIdentity},
@@ -33,6 +36,7 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
     execution::{ExecutionStateWire, RegisterExecutionWire, ReversibilityWire},
@@ -46,6 +50,7 @@ use ideapot_wire::{
     RecordClientAnswerWire,
 };
 use std::{collections::BTreeSet, sync::Arc};
+use support::refusal::refusal;
 
 const NOW: i64 = 1_762_214_400_000_000;
 const DAY: i64 = 86_400_000_000;
@@ -57,8 +62,7 @@ const CLAIM_B: &str = "The pilot lasts two weeks";
 const FOREIGN_CLAIM: &str = "Foreign pilot claim";
 const INVARIANT: &str = "Never touch production data";
 const WORDING: &str = "Run a bounded pilot";
-const NO_SUCH_TARGET: &str =
-    "Choose what the client's words change from this topic's claims, invariants and decision.";
+const NO_SUCH_TARGET: MessageCodeWire = MessageCodeWire::UnknownClientChange;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -67,10 +71,6 @@ fn actor(id: Uuid) -> Principal {
             id: id.to_string(),
         },
     }
-}
-
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
 }
 
 fn keys_of<T: serde::Serialize>(value: &T) -> Vec<String> {
@@ -354,7 +354,7 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
         )),
         connector: None,
     });
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // Two claims and an invariant here, a claim C knows in the other topic.
     let claim_a = workbench(owner, topic, claim(CLAIM_A)).await;
@@ -514,7 +514,7 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
             answer_request(topic, vec![claim_mark(claim_a, 1); 9])
         )
         .await,
-        Err(refusal("Mark at most 8 records the client's words change."))
+        Err(refusal(MessageCodeWire::TooManyClientChanges))
     );
     assert_eq!(
         answer(
@@ -522,9 +522,7 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
             answer_request(topic, vec![claim_mark(claim_a, 1), claim_mark(claim_a, 1)])
         )
         .await,
-        Err(refusal(
-            "Mark each claim, invariant or the decision only once."
-        ))
+        Err(refusal(MessageCodeWire::DuplicateClientChange))
     );
     assert_eq!(store.event_count(), before, "every refusal writes nothing");
     assert_eq!(version(owner, topic).await, t0);
@@ -563,9 +561,7 @@ async fn marked_client_answers_are_member_recorded_refused_alike_and_read_alike(
     });
     assert_eq!(
         answer(Some(consultant), changed).await,
-        Err(refusal(
-            "Context changed since you loaded it; reload to compare"
-        )),
+        Err(refusal(MessageCodeWire::ContextChanged)),
         "the same command with other marks is a conflict"
     );
     assert_eq!(store.event_count(), committed);

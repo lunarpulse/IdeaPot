@@ -5,11 +5,11 @@ use super::super::topic_command::{member_snapshot, person, raw_line, topic_comma
 use super::super::workbench::WorkbenchError;
 use super::context::collect;
 use super::digest::generate_digest;
-use super::kind::{parse, with_article, with_article_capitalized};
+use super::kind::{draft_kind, parse};
 use super::render::{render_draft, Bodies};
 use super::{
     fold_generated, ArtifactPorts, GenerateArtifactReceipt, GenerateArtifactRequest, StoredReceipt,
-    COMMAND_TYPE, KIND_MESSAGES, NOT_HUMAN, SERVICE,
+    COMMAND_TYPE, SERVICE,
 };
 use crate::{
     CommitBatch, CommitReceipt, ContentRef, ContentStorePort, ContentWrite, DomainEvent,
@@ -19,14 +19,15 @@ use crate::{
 };
 use ideapot_domain::agreement::official_stream_id;
 use ideapot_kernel::hashchain::EventHeader;
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 use std::collections::BTreeMap;
 
 /// The kind a request names: control characters are refused on the raw text
 /// before trimming, then exactly one of `prd`, `ux`, `architecture`, `epic`
 /// and `story`.
 pub(super) fn checked_kind(kind: &str) -> Result<GeneratedArtifactKind, WorkbenchError> {
-    let text = raw_line(kind, 16, KIND_MESSAGES)?;
-    parse(text).ok_or_else(|| WorkbenchError::Invalid(KIND_MESSAGES[2].into()))
+    let text = raw_line(kind, 16, RefusalFieldWire::DraftKind)?;
+    parse(text).ok_or(WorkbenchError::Invalid(MessageCodeWire::UnknownDraftKind))
 }
 
 /// The commit batch of a draft command: the topic, official and generated
@@ -102,13 +103,20 @@ pub(super) fn generated_error(
 ) -> WorkbenchError {
     match error {
         GeneratedArtifactError::NotMember => WorkbenchError::NotFound,
-        GeneratedArtifactError::NoOfficial => WorkbenchError::Invalid(format!(
-            "Official content is required before generating {} draft.",
-            with_article(kind)
-        )),
-        GeneratedArtifactError::NotRelated
-        | GeneratedArtifactError::NoSuchVersion
-        | GeneratedArtifactError::AlreadyMarked => WorkbenchError::Invalid(error.to_string()),
+        GeneratedArtifactError::NoOfficial => {
+            WorkbenchError::Invalid(MessageCodeWire::DraftNeedsOfficial {
+                kind: draft_kind(kind),
+            })
+        }
+        GeneratedArtifactError::NotRelated => {
+            WorkbenchError::Invalid(MessageCodeWire::ArtifactNotRelated)
+        }
+        GeneratedArtifactError::NoSuchVersion => {
+            WorkbenchError::Invalid(MessageCodeWire::ArtifactVersionMissing)
+        }
+        GeneratedArtifactError::AlreadyMarked => {
+            WorkbenchError::Invalid(MessageCodeWire::ArtifactAlreadyMarked)
+        }
         // The newest draft moved on since the member read: reload and review.
         GeneratedArtifactError::NotLatest => WorkbenchError::Conflict,
         // The same input always fails the same way: a definite refusal, not an
@@ -121,10 +129,9 @@ pub(super) fn generated_error(
 
 /// The one safe sentence for a draft the current topic input cannot produce.
 pub(super) fn cannot_compose(kind: GeneratedArtifactKind) -> WorkbenchError {
-    WorkbenchError::Invalid(format!(
-        "{} draft cannot be composed from the current topic input.",
-        with_article_capitalized(kind)
-    ))
+    WorkbenchError::Invalid(MessageCodeWire::DraftCannotBeComposed {
+        kind: draft_kind(kind),
+    })
 }
 
 /// The stored receipt's version and the commit's newest cursor token.
@@ -203,7 +210,7 @@ async fn generate_inner(
     principal: &Principal,
     request: GenerateArtifactRequest,
 ) -> Result<(GenerateArtifactReceipt, bool), WorkbenchError> {
-    let principal_id = person(principal, NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let kind = checked_kind(&request.kind)?;
     let topic_id = request.topic_id;
     let key = topic_command_key(principal_id, COMMAND_TYPE, topic_id, request.command_id);
@@ -305,6 +312,7 @@ async fn generate_inner(
 mod tests {
     use super::*;
     use crate::GENERATED_ARTIFACT_KINDS;
+    use ideapot_wire::DraftKindWire;
 
     #[test]
     fn deterministic_failures_are_definite_and_carry_no_detail() {
@@ -322,37 +330,35 @@ mod tests {
         );
         assert_eq!(
             generated_error(prd, GeneratedArtifactError::NoOfficial),
-            WorkbenchError::Invalid(
-                "Official content is required before generating a PRD draft.".into()
-            )
+            WorkbenchError::Invalid(MessageCodeWire::DraftNeedsOfficial {
+                kind: DraftKindWire::Prd
+            })
         );
         assert_eq!(
-            cannot_compose(prd).to_string(),
-            "A PRD draft cannot be composed from the current topic input."
+            cannot_compose(prd),
+            WorkbenchError::Invalid(MessageCodeWire::DraftCannotBeComposed {
+                kind: DraftKindWire::Prd
+            })
         );
     }
 
     #[test]
     fn every_kind_names_itself_in_its_own_refusals() {
-        let words = [
-            ("a PRD", "A PRD"),
-            ("a UX", "A UX"),
-            ("an Architecture", "An Architecture"),
-            ("an Epic", "An Epic"),
-            ("a Story", "A Story"),
+        let names = [
+            DraftKindWire::Prd,
+            DraftKindWire::Ux,
+            DraftKindWire::Architecture,
+            DraftKindWire::Epic,
+            DraftKindWire::Story,
         ];
-        for (kind, (lower, upper)) in GENERATED_ARTIFACT_KINDS.into_iter().zip(words) {
+        for (kind, name) in GENERATED_ARTIFACT_KINDS.into_iter().zip(names) {
             assert_eq!(
                 generated_error(kind, GeneratedArtifactError::NoOfficial),
-                WorkbenchError::Invalid(format!(
-                    "Official content is required before generating {lower} draft."
-                ))
+                WorkbenchError::Invalid(MessageCodeWire::DraftNeedsOfficial { kind: name })
             );
             assert_eq!(
                 cannot_compose(kind),
-                WorkbenchError::Invalid(format!(
-                    "{upper} draft cannot be composed from the current topic input."
-                ))
+                WorkbenchError::Invalid(MessageCodeWire::DraftCannotBeComposed { kind: name })
             );
         }
     }
@@ -370,12 +376,14 @@ mod tests {
         }
         assert_eq!(
             checked_kind(""),
-            Err(WorkbenchError::Invalid(KIND_MESSAGES[0].into()))
+            Err(WorkbenchError::Invalid(MessageCodeWire::Required {
+                field: RefusalFieldWire::DraftKind
+            }))
         );
         for text in ["PRD", "Ux", "design", "prd ux", "stories", "tasks"] {
             assert_eq!(
                 checked_kind(text),
-                Err(WorkbenchError::Invalid(KIND_MESSAGES[2].into())),
+                Err(WorkbenchError::Invalid(MessageCodeWire::UnknownDraftKind)),
                 "{text:?}"
             );
         }
@@ -383,7 +391,11 @@ mod tests {
         for text in ["prd\n", "\tux", "epic\u{7f}", "story\0"] {
             assert_eq!(
                 checked_kind(text),
-                Err(WorkbenchError::Invalid(KIND_MESSAGES[1].into())),
+                Err(WorkbenchError::Invalid(
+                    MessageCodeWire::ControlCharacters {
+                        field: RefusalFieldWire::DraftKind
+                    }
+                )),
                 "{text:?}"
             );
         }

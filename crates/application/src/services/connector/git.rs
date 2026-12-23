@@ -43,28 +43,25 @@ use crate::{
 use async_trait::async_trait;
 use ideapot_domain::connector::connector_scope_stream_id;
 use ideapot_wire::connector::{
-    git_ref_name_is_valid, online_refetch_failed, GitDocumentPreviewRequestWire,
-    GitDocumentPreviewWire, GitDocumentRegisterWire, GitExpectationWire, GitRefKindWire,
-    GitRepositoryWire, GitSourceWire, GitSourcesWire, ImportOnlineMaterialAgainWire,
-    OnlineMaterialReceiptWire, GIT_CHOOSE_REPOSITORY, GIT_CHOOSE_SOURCE, GIT_MAX_PATH_CHARS,
-    GIT_NOT_ALLOWED, GIT_NOT_HUMAN, GIT_PATH_CONTROL, GIT_PATH_EMPTY, GIT_PATH_TOO_LONG,
-    GIT_PREVIEW_FIRST, GIT_REF_COMMIT_INVALID, GIT_REF_CONTROL, GIT_REF_EMPTY,
-    GIT_REF_NAME_INVALID, ONLINE_CHANGED, ONLINE_IMPORT_AGAIN_REASON, ONLINE_NOW_FETCHABLE,
-    ONLINE_TITLE_CONTROL, ONLINE_TITLE_EMPTY, ONLINE_TITLE_MAX_CHARS, ONLINE_TITLE_TOO_LONG,
+    git_ref_name_is_valid, GitDocumentPreviewRequestWire, GitDocumentPreviewWire,
+    GitDocumentRegisterWire, GitExpectationWire, GitRefKindWire, GitRepositoryWire, GitSourceWire,
+    GitSourcesWire, ImportOnlineMaterialAgainWire, OnlineMaterialReceiptWire, GIT_MAX_PATH_CHARS,
+    ONLINE_IMPORT_AGAIN_REASON, ONLINE_TITLE_MAX_CHARS,
 };
+use ideapot_wire::{MessageCodeWire, RefusalFieldWire};
 
 const SOURCES: &str = "GitSources";
 const PREVIEW: &str = "PreviewGitDocument";
 const REGISTER: &str = "RegisterGitDocument";
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// The one refusal of a connection, repository or path outside what the
 /// operator and the topic allow, whether or not the target exists.
 fn not_allowed() -> WorkbenchError {
-    invalid(GIT_NOT_ALLOWED)
+    invalid(MessageCodeWire::GitNotAllowed)
 }
 
 impl Judged for GitFetchOutcome {
@@ -89,23 +86,27 @@ impl Requested {
     /// the kind's own syntax; a commit is the full id only.
     fn parse(kind: GitRefKindWire, raw: &str) -> Result<Self, WorkbenchError> {
         if ideapot_wire::client_text_has_controls(raw, false) {
-            return Err(invalid(GIT_REF_CONTROL));
+            return Err(invalid(MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::GitRef,
+            }));
         }
         let text = raw.trim();
         if text.is_empty() {
-            return Err(invalid(GIT_REF_EMPTY));
+            return Err(invalid(MessageCodeWire::Required {
+                field: RefusalFieldWire::GitRef,
+            }));
         }
         let name = |text: &str| {
             git_ref_name_is_valid(text)
                 .then(|| text.to_owned())
-                .ok_or_else(|| invalid(GIT_REF_NAME_INVALID))
+                .ok_or_else(|| invalid(MessageCodeWire::GitRefNameInvalid))
         };
         match kind {
             GitRefKindWire::Branch => name(text).map(Self::Branch),
             GitRefKindWire::Tag => name(text).map(Self::Tag),
             GitRefKindWire::Commit => GitObjectId::parse(text)
                 .map(Self::Commit)
-                .ok_or_else(|| invalid(GIT_REF_COMMIT_INVALID)),
+                .ok_or_else(|| invalid(MessageCodeWire::GitRefCommitInvalid)),
         }
     }
 
@@ -515,16 +516,16 @@ fn chosen<'a>(
     path: &'a str,
 ) -> Result<&'a str, WorkbenchError> {
     if connection.is_empty() {
-        return Err(invalid(GIT_CHOOSE_SOURCE));
+        return Err(invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::GitSource,
+        }));
     }
     if repository.trim().is_empty() {
-        return Err(invalid(GIT_CHOOSE_REPOSITORY));
+        return Err(invalid(MessageCodeWire::Choose {
+            field: RefusalFieldWire::GitRepository,
+        }));
     }
-    raw_line(
-        path,
-        GIT_MAX_PATH_CHARS,
-        [GIT_PATH_EMPTY, GIT_PATH_CONTROL, GIT_PATH_TOO_LONG],
-    )
+    raw_line(path, GIT_MAX_PATH_CHARS, RefusalFieldWire::GitPath)
 }
 
 /// The Git connections a member of the topic may read from: only those with
@@ -537,7 +538,7 @@ pub async fn git_sources(
     topic_id: Uuid,
 ) -> Result<GitSourcesWire, WorkbenchError> {
     observe::command(SERVICE, SOURCES, topic_id, async {
-        let principal_id = person(principal, GIT_NOT_HUMAN)?;
+        let principal_id = person(principal)?;
         authorize(ports, principal_id, topic_id).await?;
         let loaded = scopes(ports, topic_id).await?;
         // A member removed while the bodies were read gets nothing.
@@ -586,7 +587,7 @@ pub async fn preview_git_document(
 ) -> Result<GitDocumentPreviewWire, WorkbenchError> {
     let topic_id = request.topic_id;
     observe::command(SERVICE, PREVIEW, topic_id, async {
-        let principal_id = person(principal, GIT_NOT_HUMAN)?;
+        let principal_id = person(principal)?;
         let path = chosen(&request.connection, &request.repository, &request.path)?;
         let requested = Requested::parse(request.ref_kind, &request.reference)?;
         authorize(ports, principal_id, topic_id).await?;
@@ -678,23 +679,19 @@ async fn register_inner(
     principal: &Principal,
     request: GitDocumentRegisterWire,
 ) -> Result<(OnlineMaterialReceiptWire, bool), WorkbenchError> {
-    let principal_id = person(principal, GIT_NOT_HUMAN)?;
+    let principal_id = person(principal)?;
     let path = chosen(&request.connection, &request.repository, &request.path)?;
     let requested = Requested::parse(request.ref_kind, &request.reference)?;
     let title = raw_line(
         &request.title,
         ONLINE_TITLE_MAX_CHARS,
-        [
-            ONLINE_TITLE_EMPTY,
-            ONLINE_TITLE_CONTROL,
-            ONLINE_TITLE_TOO_LONG,
-        ],
+        RefusalFieldWire::MaterialTitle,
     )?;
     let expectation = match &request.expectation {
         GitExpectationWire::Fetched { sha256, commit } => {
             match (ContentDigest::parse(sha256), GitObjectId::parse(commit)) {
                 (Ok(sha256), Some(commit)) => GitExpectation::Fetched { sha256, commit },
-                _ => return Err(invalid(GIT_PREVIEW_FIRST)),
+                _ => return Err(invalid(MessageCodeWire::GitPreviewFirst)),
             }
         }
         GitExpectationWire::Unconfirmed => GitExpectation::Unconfirmed,
@@ -736,7 +733,7 @@ async fn register_inner(
             // The reference may now resolve to another commit even when the
             // document is the same: what was reviewed is the pinned commit.
             if document.sha256 != sha256 || document.commit != commit {
-                return Err(invalid(ONLINE_CHANGED));
+                return Err(invalid(MessageCodeWire::OnlineChanged));
             }
             let revision = content(&mut writes, ports.ids, document.commit.as_str().to_owned());
             let pin = GitPin {
@@ -755,10 +752,12 @@ async fn register_inner(
             )
         }
         (GitExpectation::Fetched { .. }, GitAttempt::Failed(issue)) => {
-            return Err(invalid(&online_refetch_failed(issue.describe())));
+            return Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+                issue: super::issue_wire(issue),
+            }));
         }
         (GitExpectation::Unconfirmed, GitAttempt::Fetched(_)) => {
-            return Err(invalid(ONLINE_NOW_FETCHABLE));
+            return Err(invalid(MessageCodeWire::OnlineNowFetchable));
         }
         (GitExpectation::Unconfirmed, GitAttempt::Failed(issue)) => (
             content(&mut writes, ports.ids, String::new()),

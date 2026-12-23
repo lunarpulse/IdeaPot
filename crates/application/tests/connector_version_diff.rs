@@ -5,6 +5,7 @@
 //! and that a comparison reads one snapshot and the two stored texts and
 //! nothing else (no fetch, no event, no content write, no receipt).
 
+use ideapot_wire::MessageCodeWire;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
@@ -39,7 +40,7 @@ use ideapot_wire::{
         AdoptOnlineVersionRequestWire, DiffComparisonWire, DiffRowWire, GitDocumentRegisterWire,
         GitExpectationWire, GitRefKindWire, OnlineExpectationWire, OnlineMaterialRegisterWire,
         OnlineVersionDiffRequestWire, OnlineVersionDiffWire, RefreshOnlineMaterialRequestWire,
-        RefreshOnlineOutcomeWire, ONLINE_MATERIAL_UNAVAILABLE,
+        RefreshOnlineOutcomeWire,
     },
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
@@ -68,11 +69,10 @@ const REPO: &str = "team/handbook";
 const GUIDE: &str = "docs/guide.md";
 
 // The fixed sentences, written out here independently of the service.
-const NOT_REGISTRANT: &str =
-    "Only the member who registered this material can compare its versions.";
-const NO_NEWER: &str = "There is no newer version to compare.";
-const NOT_HUMAN: &str = "Only a person can compare online versions.";
-const WITHDRAWN: &str = "Withdrawn material cannot be revised or withdrawn again";
+const NOT_REGISTRANT: MessageCodeWire = MessageCodeWire::OnlineNotRegistrant;
+const NO_NEWER: MessageCodeWire = MessageCodeWire::OnlineNoNewer;
+const NOT_HUMAN: MessageCodeWire = MessageCodeWire::PersonRequired;
+const WITHDRAWN: MessageCodeWire = MessageCodeWire::MaterialWithdrawn;
 
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -87,8 +87,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 fn sha(text: &str) -> String {
@@ -890,11 +890,11 @@ async fn only_the_registrant_compares_and_nothing_is_read_for_anyone_else() {
     // A member who cannot see the material gets the uniform unavailable sentence.
     assert_eq!(
         w.compare_as(MEMBER, material).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(
         w.compare(id(0xBEEF)).await,
-        Err(invalid(ONLINE_MATERIAL_UNAVAILABLE))
+        Err(invalid(MessageCodeWire::OnlineMaterialUnavailable))
     );
     assert_eq!(w.gets(), gets);
     // A recipient of a share gets the registrant sentence, whether or not a

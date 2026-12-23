@@ -36,11 +36,11 @@ use ideapot_web::{
     app_state::{init_app_state, AppState},
     workbench::{read_topic_workbench, read_workbench_material},
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     connector::{
         GitDocumentPreviewRequestWire, GitDocumentRegisterWire, GitExpectationWire, GitRefKindWire,
         RefreshOnlineMaterialRequestWire, RefreshOnlineOutcomeWire, ReviewedAtSourceWire,
-        GIT_REFRESH_FIXED_REF, ONLINE_REFRESH_NOT_REGISTRANT,
     },
     sharing::{ShareItemsWire, ShareSelectionWire, SharingPreviewRequestWire},
 };
@@ -502,15 +502,15 @@ async fn the_reviewed_and_latest_commits_stay_with_the_registrant_and_a_fixed_re
     let events = store.event_count();
     assert_eq!(
         refresh(observer, material).await.unwrap_err().to_string(),
-        ONLINE_REFRESH_NOT_REGISTRANT
+        ideapot_wire::refusal_token(MessageCodeWire::OnlineNotRegistrant)
     );
     assert_eq!(
         refresh(outsider, material).await.unwrap_err().to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
     assert_eq!(
         refresh(outsider, pinned).await.unwrap_err().to_string(),
-        "not found"
+        ideapot_wire::refusal_token(MessageCodeWire::NotFound)
     );
 
     // A document registered at a tag is not tracked: the registrant's row says
@@ -528,7 +528,7 @@ async fn the_reviewed_and_latest_commits_stay_with_the_registrant_and_a_fixed_re
     assert!(!json(git).contains("reviewed_at_source"));
     assert_eq!(
         refresh(owner, pinned).await.unwrap_err().to_string(),
-        GIT_REFRESH_FIXED_REF
+        ideapot_wire::refusal_token(MessageCodeWire::GitFixedRef)
     );
     assert_eq!(stub.git_track_calls().len(), tracks);
     assert_eq!(store.event_count(), events);

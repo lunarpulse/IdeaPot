@@ -31,6 +31,7 @@ use crate::form::{
 use crate::i18n::{use_text, Msg, Text};
 use crate::material_forms::{audience_label, source_label};
 use crate::permission_panel::{PanelRow, PermissionPanel};
+use crate::refusal::Rejection;
 use crate::sharing_policy::RegistrationKind;
 use crate::topic_frame::TopicFrameState;
 use crate::workbench::server_field_name;
@@ -146,8 +147,8 @@ impl FormSpec for KeyQuestionSpec {
         format!("{base}-question")
     }
 
-    fn server_field(message: &str) -> Option<KeyQuestionField> {
-        server_field_name(message, |name| name == crate::machine_text::KEY_QUESTION)
+    fn server_field(refusal: Rejection) -> Option<KeyQuestionField> {
+        server_field_name(refusal, |name| name == crate::machine_text::KEY_QUESTION)
             .map(|_| KeyQuestionField::Question)
     }
 }
@@ -372,8 +373,8 @@ impl FormSpec for CheckSpec {
         }
     }
 
-    fn server_field(message: &str) -> Option<CheckField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<CheckField> {
+        server_field_name(refusal, |name| {
             name == crate::machine_text::ALIGNMENT_REASON
         })
         .map(|_| CheckField::Reason)
@@ -548,8 +549,8 @@ impl FormSpec for StanceSpec {
         format!("{base}-{}", field.slug())
     }
 
-    fn server_field(message: &str) -> Option<StanceField> {
-        server_field_name(message, |name| {
+    fn server_field(refusal: Rejection) -> Option<StanceField> {
+        server_field_name(refusal, |name| {
             StanceField::from_server_name(name).is_some()
         })
         .and_then(StanceField::from_server_name)
@@ -1249,6 +1250,7 @@ pub(crate) fn StanceForm(
 #[cfg(all(test, feature = "server"))]
 pub(crate) mod tests {
     use super::*;
+    use ideapot_wire::MessageCodeWire;
 
     use crate::form::{FormModel, Submission};
 
@@ -1320,10 +1322,21 @@ pub(crate) mod tests {
         .is_empty());
         // The server's sentence is tied to the field.
         assert_eq!(
-            KeyQuestionSpec::server_field("Key question is required"),
+            KeyQuestionSpec::server_field(crate::test_support::refusal(
+                ideapot_wire::MessageCodeWire::Required {
+                    field: ideapot_wire::RefusalFieldWire::KeyQuestion
+                }
+            )),
             Some(KeyQuestionField::Question)
         );
-        assert_eq!(KeyQuestionSpec::server_field("Reason is required"), None);
+        assert_eq!(
+            KeyQuestionSpec::server_field(crate::test_support::refusal(
+                ideapot_wire::MessageCodeWire::Required {
+                    field: ideapot_wire::RefusalFieldWire::Reason
+                }
+            )),
+            None
+        );
     }
 
     fn fields(issues: &Issues<StanceField>) -> Vec<StanceField> {
@@ -1518,7 +1531,9 @@ pub(crate) mod tests {
         let generation = model.generation;
         let _ = model.settle(
             generation,
-            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::ContextChanged,
+            )),
         );
         assert!(model.retry.conflicted);
         // The header's read again keeps what the member wrote and drops what
@@ -1573,7 +1588,9 @@ pub(crate) mod tests {
         let generation = stance.generation;
         let _ = stance.settle(
             generation,
-            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::ContextChanged,
+            )),
         );
         stance.observe_reload(1);
         assert_eq!(stance.draft.reason, "Because");
@@ -1606,7 +1623,9 @@ pub(crate) mod tests {
         let generation = model.generation;
         let _ = model.settle(
             generation,
-            Err(ServerFnError::new(crate::machine_text::CONFLICT)),
+            Err(crate::test_support::coded(
+                ideapot_wire::MessageCodeWire::ContextChanged,
+            )),
         );
         model.observe_reload(1);
         assert_eq!(model.draft, KeyQuestionDraft::default());
@@ -1949,17 +1968,20 @@ pub(crate) mod tests {
         }
     }
 
-    /// For each rendered form that maps `message`: whether it shows it on
+    /// For each rendered form that maps `code`: whether it shows it on
     /// the field's control. `None` where the form does not map it.
-    fn linked_per_form(message: &str) -> [Option<bool>; 3] {
-        let key = KeyQuestionSpec::server_field(message).map(|field| {
+    fn linked_per_form(code: MessageCodeWire) -> [Option<bool>; 3] {
+        let refusal = crate::test_support::refusal(code);
+        let message = crate::test_support::said(code);
+        let message = message.as_str();
+        let key = KeyQuestionSpec::server_field(refusal).map(|field| {
             let html = render(
                 KeyHarness,
                 KeyHarnessProps {
                     shown: KeyShown {
                         issues: vec![Issue {
                             field,
-                            message: Msg::ServerSentence(message.into()),
+                            message: Msg::Refused(refusal),
                         }],
                     },
                 },
@@ -1970,14 +1992,14 @@ pub(crate) mod tests {
                 message,
             )
         });
-        let check = CheckSpec::server_field(message).map(|field| {
+        let check = CheckSpec::server_field(refusal).map(|field| {
             let html = render(
                 CheckHarness,
                 CheckHarnessProps {
                     shown: CheckShown {
                         issues: vec![Issue {
                             field,
-                            message: Msg::ServerSentence(message.into()),
+                            message: Msg::Refused(refusal),
                         }],
                     },
                 },
@@ -1988,11 +2010,11 @@ pub(crate) mod tests {
                 message,
             )
         });
-        let stance = StanceSpec::server_field(message).map(|field| {
+        let stance = StanceSpec::server_field(refusal).map(|field| {
             let mut shown = stance_shown();
             shown.issues = vec![Issue {
                 field,
-                message: Msg::ServerSentence(message.into()),
+                message: Msg::Refused(refusal),
             }];
             let html = stance_html(shown);
             linked(
@@ -2004,46 +2026,60 @@ pub(crate) mod tests {
         [key, check, stance]
     }
 
-    /// Whether the server's `message` shows on every rendered S-07 form that
+    /// Whether the refusal of `code` shows on every rendered S-07 form that
     /// maps it, and on at least one.
-    pub(crate) fn server_message_is_linked(message: &str) -> bool {
-        let found = linked_per_form(message);
+    pub(crate) fn server_code_is_linked(code: MessageCodeWire) -> bool {
+        let found = linked_per_form(code);
         found.iter().flatten().any(|linked| *linked) && found.iter().flatten().all(|linked| *linked)
     }
 
-    /// A server sentence and the field each S-07 form puts it on (`None`:
-    /// that form does not map it).
+    /// A refusal and the field each S-07 form puts it on (`None`: that form
+    /// does not map it).
     struct Mapping {
-        message: &'static str,
+        code: MessageCodeWire,
         key: Option<KeyQuestionField>,
         check: Option<CheckField>,
         stance: Option<StanceField>,
     }
 
-    /// Every server sentence an S-07 form maps.
+    /// Every refusal an S-07 form maps.
     fn expected_mappings() -> [Mapping; 4] {
-        let row = |message, key, check, stance| Mapping {
-            message,
+        use ideapot_wire::RefusalFieldWire as F;
+        let row = |code, key, check, stance| Mapping {
+            code,
             key,
             check,
             stance,
         };
         [
             row(
-                "Key question is required",
+                MessageCodeWire::Required {
+                    field: F::KeyQuestion,
+                },
                 Some(KeyQuestionField::Question),
                 None,
                 None,
             ),
             row(
-                "Reason is required",
+                MessageCodeWire::Required {
+                    field: F::AlignmentReason,
+                },
                 None,
                 Some(CheckField::Reason),
                 Some(StanceField::Reason),
             ),
-            row("Choose a position", None, None, Some(StanceField::Position)),
             row(
-                "Choose who can see your stance",
+                MessageCodeWire::Choose {
+                    field: F::StancePosition,
+                },
+                None,
+                None,
+                Some(StanceField::Position),
+            ),
+            row(
+                MessageCodeWire::Choose {
+                    field: F::Visibility,
+                },
                 None,
                 None,
                 Some(StanceField::Visibility),
@@ -2052,54 +2088,46 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_mapped_understanding_message_is_linked_on_each_rendered_form() {
+    fn every_mapped_understanding_refusal_is_linked_on_each_rendered_form() {
         for Mapping {
-            message,
+            code,
             key,
             check,
             stance,
         } in expected_mappings()
         {
-            // The sentence is a row of the one table, and each form maps it
-            // to exactly its field (or to nothing).
-            assert!(
-                crate::machine_text::SERVER_FIELD_ERRORS
-                    .iter()
-                    .any(|(row, _)| *row == message),
-                "{message} is not a SERVER_FIELD_ERRORS row"
-            );
+            let refusal = crate::test_support::refusal(code);
+            // Each form maps the code to exactly its field (or to nothing).
             assert_eq!(
-                KeyQuestionSpec::server_field(message),
+                KeyQuestionSpec::server_field(refusal),
                 key,
-                "key question: {message}"
+                "key question: {code:?}"
             );
-            assert_eq!(CheckSpec::server_field(message), check, "check: {message}");
+            assert_eq!(CheckSpec::server_field(refusal), check, "check: {code:?}");
             assert_eq!(
-                StanceSpec::server_field(message),
+                StanceSpec::server_field(refusal),
                 stance,
-                "stance: {message}"
+                "stance: {code:?}"
             );
             // And the rendered control of each mapping form shows it.
             assert_eq!(
-                linked_per_form(message),
+                linked_per_form(code),
                 [key.map(|_| true), check.map(|_| true), stance.map(|_| true)],
-                "{message}"
+                "{code:?}"
             );
         }
-        // Completeness: no other sentence of the table is mapped by an S-07
-        // form (a mapping added without its entry above fails here).
-        for (message, _) in crate::machine_text::SERVER_FIELD_ERRORS {
-            if expected_mappings()
-                .iter()
-                .any(|row| row.message == *message)
-            {
+        // Completeness: no other closed code is mapped by an S-07 form (a
+        // mapping added without its entry above fails here).
+        for code in MessageCodeWire::SAMPLES {
+            if code.field() == Some(ideapot_wire::RefusalFieldWire::KeyQuestion) {
+                // The refusals of the key question's own limits.
+                assert_eq!(linked_per_form(*code), [Some(true), None, None], "{code:?}");
                 continue;
             }
-            assert_eq!(linked_per_form(message), [None, None, None], "{message}");
+            assert_eq!(linked_per_form(*code), [None, None, None], "{code:?}");
         }
         // Negative controls: the check detects a control that does not show
-        // the sentence, and sentences that are not exactly the server's are
-        // tied to nothing.
+        // the sentence, and codes of other forms' fields are tied to nothing.
         let without = render(
             CheckHarness,
             CheckHarnessProps {
@@ -2109,10 +2137,13 @@ pub(crate) mod tests {
         assert!(!linked(
             &without,
             "check-understanding-reason",
-            "Reason is required"
+            &crate::test_support::said(MessageCodeWire::Required {
+                field: ideapot_wire::RefusalFieldWire::AlignmentReason
+            })
         ));
-        assert!(!server_message_is_linked("Reason is required."));
-        assert!(!server_message_is_linked("Decision wording is required"));
+        assert!(!server_code_is_linked(MessageCodeWire::Required {
+            field: ideapot_wire::RefusalFieldWire::DecisionWording
+        }));
     }
 
     #[test]

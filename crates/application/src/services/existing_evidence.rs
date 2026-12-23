@@ -153,6 +153,15 @@ pub(crate) fn offers(owner: Uuid, snapshot: &WorkbenchSnapshot, fold: &Fold) -> 
                 .iter()
                 .filter_map(|answer| answer.answer.clone()),
         );
+        // The owner's own private key-question answers are part of the check.
+        if let Some(personal) = &check.personal {
+            refs.extend(
+                personal
+                    .answers
+                    .iter()
+                    .filter_map(|answer| answer.answer.clone()),
+            );
+        }
         result.push(EvidenceOffer {
             handle: handle(&evidence),
             evidence,

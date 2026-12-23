@@ -5,6 +5,9 @@
 //! commit, registrant-only audience, unconfirmed materials, malformed stored
 //! sources and every refusal making no port call or no write.
 
+use ideapot_wire::ConnectorIssueWire;
+use ideapot_wire::MessageCodeWire;
+use ideapot_wire::RefusalFieldWire;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -37,11 +40,7 @@ use ideapot_kernel::sha2::{Digest, Sha256};
 use ideapot_wire::{
     connector::{
         OnlineExpectationWire, OnlineMaterialPreviewRequestWire, OnlineMaterialPreviewWire,
-        OnlineMaterialReceiptWire, OnlineMaterialRegisterWire, ONLINE_ADDRESS_CONTROL,
-        ONLINE_ADDRESS_EMPTY, ONLINE_ADDRESS_NOT_ABSOLUTE, ONLINE_ADDRESS_NOT_ALLOWED,
-        ONLINE_ADDRESS_QUERY, ONLINE_ADDRESS_TOO_LONG, ONLINE_ADDRESS_USERINFO, ONLINE_CHANGED,
-        ONLINE_CHOOSE_SOURCE, ONLINE_NOT_HUMAN, ONLINE_NOW_FETCHABLE, ONLINE_PREVIEW_FIRST,
-        ONLINE_TITLE_CONTROL, ONLINE_TITLE_EMPTY, ONLINE_TITLE_TOO_LONG,
+        OnlineMaterialReceiptWire, OnlineMaterialRegisterWire,
     },
     workbench::{WorkbenchActionWire, WorkbenchCommandWire},
 };
@@ -78,8 +77,8 @@ fn human(n: u128) -> Principal {
     }
 }
 
-fn invalid(sentence: &str) -> WorkbenchError {
-    WorkbenchError::Invalid(sentence.into())
+fn invalid(code: MessageCodeWire) -> WorkbenchError {
+    WorkbenchError::Invalid(code)
 }
 
 /// SHA-256 hex computed here, independent of the application's digest code.
@@ -566,72 +565,121 @@ async fn refusals_make_no_fetch_and_say_the_same_thing() {
     let w = World::new().await;
     w.stub.script(DOC, fetched(DOC, RAW_BODY, Some(ETAG)));
     let long = format!("http://connector-fake:8090/{}", "a".repeat(2048));
-    let cases: Vec<(&str, String, &str)> = vec![
-        ("", DOC.into(), ONLINE_CHOOSE_SOURCE),
-        ("fake-docs", String::new(), ONLINE_ADDRESS_EMPTY),
-        ("fake-docs", "   ".into(), ONLINE_ADDRESS_EMPTY),
-        ("fake-docs", format!("{DOC}\u{7}"), ONLINE_ADDRESS_CONTROL),
-        ("fake-docs", format!(" {DOC}\n"), ONLINE_ADDRESS_CONTROL),
-        ("fake-docs", long, ONLINE_ADDRESS_TOO_LONG),
+    let cases: Vec<(&str, String, MessageCodeWire)> = vec![
+        (
+            "",
+            DOC.into(),
+            MessageCodeWire::Choose {
+                field: RefusalFieldWire::OnlineSource,
+            },
+        ),
+        (
+            "fake-docs",
+            String::new(),
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::OnlineAddress,
+            },
+        ),
+        (
+            "fake-docs",
+            "   ".into(),
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::OnlineAddress,
+            },
+        ),
+        (
+            "fake-docs",
+            format!("{DOC}\u{7}"),
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::OnlineAddress,
+            },
+        ),
+        (
+            "fake-docs",
+            format!(" {DOC}\n"),
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::OnlineAddress,
+            },
+        ),
+        (
+            "fake-docs",
+            long,
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::OnlineAddress,
+                limit: 2048,
+            },
+        ),
         (
             "fake-docs",
             "docs/tracer.md".into(),
-            ONLINE_ADDRESS_NOT_ABSOLUTE,
+            MessageCodeWire::OnlineAddressNotAbsolute,
         ),
         (
             "fake-docs",
             "/docs/tracer.md".into(),
-            ONLINE_ADDRESS_NOT_ABSOLUTE,
+            MessageCodeWire::OnlineAddressNotAbsolute,
         ),
         (
             "fake-docs",
             "http://u:p@connector-fake:8090/x".into(),
-            ONLINE_ADDRESS_USERINFO,
+            MessageCodeWire::OnlineAddressUserinfo,
         ),
         (
             "fake-docs",
             format!("{DOC}?token=SECRET"),
-            ONLINE_ADDRESS_QUERY,
+            MessageCodeWire::OnlineAddressQuery,
         ),
         // Policy refusals all say the same thing.
         (
             "fake-docs",
             "http://other.test:8090/x".into(),
-            ONLINE_ADDRESS_NOT_ALLOWED,
+            MessageCodeWire::OnlineAddressNotAllowed,
         ),
         (
             "fake-docs",
             "ftp://connector-fake:8090/x".into(),
-            ONLINE_ADDRESS_NOT_ALLOWED,
+            MessageCodeWire::OnlineAddressNotAllowed,
         ),
         (
             "fake-docs",
             "file:///etc/passwd".into(),
-            ONLINE_ADDRESS_NOT_ALLOWED,
+            MessageCodeWire::OnlineAddressNotAllowed,
         ),
         (
             "fake-docs",
             "http://127.0.0.1:8090/x".into(),
-            ONLINE_ADDRESS_NOT_ALLOWED,
+            MessageCodeWire::OnlineAddressNotAllowed,
         ),
         (
             "fake-docs",
             "http://169.254.169.254/latest/meta-data/".into(),
-            ONLINE_ADDRESS_NOT_ALLOWED,
+            MessageCodeWire::OnlineAddressNotAllowed,
         ),
         (
             "fake-docs",
             "http://connector-fake:8091/x".into(),
-            ONLINE_ADDRESS_NOT_ALLOWED,
+            MessageCodeWire::OnlineAddressNotAllowed,
         ),
         (
             "fake-docs",
             "https://connector-fake:8090/x".into(),
-            ONLINE_ADDRESS_NOT_ALLOWED,
+            MessageCodeWire::OnlineAddressNotAllowed,
         ),
-        ("fake-public", DOC.into(), ONLINE_ADDRESS_NOT_ALLOWED),
-        ("missing", DOC.into(), ONLINE_ADDRESS_NOT_ALLOWED),
-        ("FAKE-DOCS", DOC.into(), ONLINE_ADDRESS_NOT_ALLOWED),
+        (
+            "fake-public",
+            DOC.into(),
+            MessageCodeWire::OnlineAddressNotAllowed,
+        ),
+        (
+            "missing",
+            DOC.into(),
+            MessageCodeWire::OnlineAddressNotAllowed,
+        ),
+        (
+            "FAKE-DOCS",
+            DOC.into(),
+            MessageCodeWire::OnlineAddressNotAllowed,
+        ),
     ];
     for (connection, address, sentence) in cases {
         let shown = w
@@ -672,7 +720,7 @@ async fn a_port_refusal_is_the_policy_sentence_and_never_unconfirmed() {
     w.stub.script(DOC, WebFetchOutcome::Refused);
     assert_eq!(
         w.preview(human(OWNER), "fake-docs", DOC).await,
-        Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED))
+        Err(invalid(MessageCodeWire::OnlineAddressNotAllowed))
     );
     for expectation in [
         OnlineExpectationWire::Unconfirmed,
@@ -684,7 +732,7 @@ async fn a_port_refusal_is_the_policy_sentence_and_never_unconfirmed() {
                 w.request(w.command(), DOC, "Title", expectation)
             )
             .await,
-            Err(invalid(ONLINE_ADDRESS_NOT_ALLOWED))
+            Err(invalid(MessageCodeWire::OnlineAddressNotAllowed))
         );
     }
     assert!(w.batches().is_empty());
@@ -756,7 +804,7 @@ async fn nobody_outside_the_topic_triggers_a_fetch() {
     };
     assert_eq!(
         w.preview(service.clone(), "fake-docs", DOC).await,
-        Err(invalid(ONLINE_NOT_HUMAN))
+        Err(invalid(MessageCodeWire::PersonRequired))
     );
     assert_eq!(
         w.register(
@@ -764,7 +812,7 @@ async fn nobody_outside_the_topic_triggers_a_fetch() {
             w.request(w.command(), DOC, "Title", expectation(&sha256_hex("x")))
         )
         .await,
-        Err(invalid(ONLINE_NOT_HUMAN))
+        Err(invalid(MessageCodeWire::PersonRequired))
     );
     assert_eq!(w.port_calls(), calls);
     assert_eq!(w.fetches(), 0);
@@ -774,34 +822,45 @@ async fn nobody_outside_the_topic_triggers_a_fetch() {
 async fn invalid_inputs_make_no_port_call() {
     let w = World::new().await;
     let good = expectation(&sha256_hex(STORED_BODY));
-    let cases: Vec<(OnlineMaterialRegisterWire, &str)> = vec![
+    let cases: Vec<(OnlineMaterialRegisterWire, MessageCodeWire)> = vec![
         (
             w.request(w.command(), DOC, "", good.clone()),
-            ONLINE_TITLE_EMPTY,
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::MaterialTitle,
+            },
         ),
         (
             w.request(w.command(), DOC, "   ", good.clone()),
-            ONLINE_TITLE_EMPTY,
+            MessageCodeWire::Required {
+                field: RefusalFieldWire::MaterialTitle,
+            },
         ),
         (
             w.request(w.command(), DOC, "T\u{7}", good.clone()),
-            ONLINE_TITLE_CONTROL,
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::MaterialTitle,
+            },
         ),
         (
             w.request(w.command(), DOC, " T\n", good.clone()),
-            ONLINE_TITLE_CONTROL,
+            MessageCodeWire::ControlCharacters {
+                field: RefusalFieldWire::MaterialTitle,
+            },
         ),
         (
             w.request(w.command(), DOC, &"t".repeat(201), good.clone()),
-            ONLINE_TITLE_TOO_LONG,
+            MessageCodeWire::TooLong {
+                field: RefusalFieldWire::MaterialTitle,
+                limit: 200,
+            },
         ),
         (
             w.request(w.command(), DOC, "T", expectation("")),
-            ONLINE_PREVIEW_FIRST,
+            MessageCodeWire::OnlinePreviewFirst,
         ),
         (
             w.request(w.command(), DOC, "T", expectation("ABC")),
-            ONLINE_PREVIEW_FIRST,
+            MessageCodeWire::OnlinePreviewFirst,
         ),
         (
             w.request(
@@ -810,7 +869,7 @@ async fn invalid_inputs_make_no_port_call() {
                 "T",
                 expectation(&sha256_hex("x").to_uppercase()),
             ),
-            ONLINE_PREVIEW_FIRST,
+            MessageCodeWire::OnlinePreviewFirst,
         ),
         (
             w.request(
@@ -819,14 +878,14 @@ async fn invalid_inputs_make_no_port_call() {
                 "T",
                 expectation(&format!("{}0", sha256_hex("x"))),
             ),
-            ONLINE_PREVIEW_FIRST,
+            MessageCodeWire::OnlinePreviewFirst,
         ),
     ];
     for (request, sentence) in cases {
         assert_eq!(
             w.register(human(OWNER), request).await,
             Err(invalid(sentence)),
-            "{sentence}"
+            "{sentence:?}"
         );
     }
     assert_eq!(w.port_calls(), 0, "input refusals make no port call");
@@ -1133,7 +1192,7 @@ async fn a_changed_document_is_refused_and_writes_nothing() {
             w.request(w.command(), DOC, "Tracer doc", expectation(&previewed))
         )
         .await,
-        Err(invalid(ONLINE_CHANGED))
+        Err(invalid(MessageCodeWire::OnlineChanged))
     );
     // The source now fails.
     w.stub
@@ -1144,9 +1203,9 @@ async fn a_changed_document_is_refused_and_writes_nothing() {
             w.request(w.command(), DOC, "Tracer doc", expectation(&previewed))
         )
         .await,
-        Err(invalid(
-            "The document could not be fetched again: The source asked to slow down. Preview it again."
-        ))
+        Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+            issue: ConnectorIssueWire::RateLimited
+        }))
     );
     // A body that cannot be normalized counts as a failed fetch.
     w.stub.script(DOC, fetched(DOC, b"a\x00", None));
@@ -1156,9 +1215,9 @@ async fn a_changed_document_is_refused_and_writes_nothing() {
             w.request(w.command(), DOC, "Tracer doc", expectation(&previewed))
         )
         .await,
-        Err(invalid(
-            "The document could not be fetched again: The document is not plain text or Markdown. Preview it again."
-        ))
+        Err(invalid(MessageCodeWire::OnlineRefetchFailed {
+            issue: ConnectorIssueWire::UnsupportedFormat
+        }))
     );
     assert_eq!(w.fetches(), 4);
     assert!(w.batches().is_empty());
@@ -1235,12 +1294,7 @@ async fn an_unconfirmed_registration_records_the_reason_at_registration_time() {
         },
     )
     .await;
-    assert_eq!(
-        claim,
-        Err(invalid(
-            "Online material whose source was not fetched cannot be cited as evidence"
-        ))
-    );
+    assert_eq!(claim, Err(invalid(MessageCodeWire::EvidenceNotFetched)));
 }
 
 #[tokio::test]
@@ -1258,7 +1312,7 @@ async fn an_unconfirmed_registration_is_refused_once_the_document_is_available()
             )
         )
         .await,
-        Err(invalid(ONLINE_NOW_FETCHABLE))
+        Err(invalid(MessageCodeWire::OnlineNowFetchable))
     );
     assert!(w.batches().is_empty());
     assert!(w.material_events().is_empty());
@@ -1361,7 +1415,7 @@ async fn online_material_is_never_revised() {
     .await;
     assert_eq!(
         revised,
-        Err(invalid("Online material changes only through its source"))
+        Err(invalid(MessageCodeWire::OnlineChangesThroughSource))
     );
 }
 

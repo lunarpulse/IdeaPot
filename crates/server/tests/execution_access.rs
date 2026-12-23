@@ -4,6 +4,9 @@
 //! no identifiers and differ between members only in their own permissions.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use ideapot_application::{
     execution_stream_id, handle_membership, handle_open_topic,
     ports::{
@@ -35,6 +38,7 @@ use ideapot_web::{
     official::officialize_decision,
     understanding::submit_understanding,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
     execution::*,
@@ -45,6 +49,7 @@ use ideapot_wire::{
 };
 use serde::de::IgnoredAny;
 use std::{collections::BTreeMap, sync::Arc};
+use support::refusal::refusal;
 
 fn actor(id: Uuid) -> Principal {
     Principal {
@@ -56,10 +61,6 @@ fn actor(id: Uuid) -> Principal {
 }
 
 /// The server function's error text for `message`.
-fn refusal(message: &str) -> String {
-    dioxus::prelude::ServerFnError::new(message).to_string()
-}
-
 /// The read without the read time and the viewer's own permissions, so
 /// members compare on the records they all see.
 fn shared(mut read: ExecutionsWire) -> String {
@@ -253,7 +254,7 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
         connector: None,
     });
     let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);
-    let not_found = refusal("not found");
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // Before the decision is official, a related member cannot register.
     let before_official = store.event_count();
@@ -265,7 +266,7 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
         .await
         .expect_err("registration before officialization")
         .to_string(),
-        refusal("Register executions after the decision is official.")
+        refusal(MessageCodeWire::ExecutionNeedsOfficial)
     );
     assert_eq!(store.event_count(), before_official);
 
@@ -397,7 +398,7 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
         .await
         .expect_err("agent registration")
         .to_string(),
-        refusal("Only a person can record executions.")
+        refusal(MessageCodeWire::PersonRequired)
     );
     assert_eq!(store.event_count(), before);
 
@@ -410,7 +411,7 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
         .await
         .expect_err("non-related registration")
         .to_string(),
-        refusal("Only related members can register executions.")
+        refusal(MessageCodeWire::ExecutionNotRelated)
     );
     assert_eq!(store.event_count(), before);
 
@@ -468,7 +469,7 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
         .await
         .expect_err("non-related progress")
         .to_string(),
-        refusal("Only related members and the assignee can record progress.")
+        refusal(MessageCodeWire::ExecutionNotRecorder)
     );
     assert_eq!(
         with_request_principal(
@@ -478,7 +479,7 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
         .await
         .expect_err("non-related judgment")
         .to_string(),
-        refusal("Only the topic owner and related members can state a judgment on an execution.")
+        refusal(MessageCodeWire::ExecutionNotJudge)
     );
     assert_eq!(store.event_count(), before);
 
@@ -515,10 +516,10 @@ async fn executions_are_recorded_by_related_members_and_read_alike_by_every_memb
             Some(actor(related)),
             record_execution_progress(progress(topic, 5))
         )
-            .await
-            .expect_err("progress while stopped")
-            .to_string(),
-        refusal("This execution is stopped. Progress and completion are recorded again only after every required judge states Resume.")
+        .await
+        .expect_err("progress while stopped")
+        .to_string(),
+        refusal(MessageCodeWire::ExecutionStopped)
     );
     assert_eq!(store.event_count(), before + 4);
 

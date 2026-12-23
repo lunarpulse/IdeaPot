@@ -126,28 +126,50 @@ fn fixed_wording_is_the_plans() {
     ] {
         assert_eq!(en.get(message), english);
     }
-    // The server's refusals of the choice are the table's rows for its
-    // three fields: exactly these, in the server's words.
-    let mut refusals: Vec<&str> = crate::machine_text::SERVER_FIELD_ERRORS
-        .iter()
-        .filter_map(|(text, _)| preview_refusal(text))
-        .collect();
-    refusals.sort_unstable();
-    let mut expected = vec![
-        "Enter the external target.",
-        "The external target must be one line without control characters.",
-        "The external target is too long (200 characters at most).",
-        "Enter the purpose.",
-        "The purpose can't contain control characters.",
-        "The purpose is too long (2000 characters at most).",
-        "Choose at least one item.",
-        "Choose at most 32 items.",
-        "Each item can be chosen once.",
-        "The selection changed. Reload the handoff and choose again.",
-        "The bundle is too large. Choose fewer items.",
-    ];
-    expected.sort_unstable();
-    assert_eq!(refusals, expected);
+    // The server's refusals of the choice are the codes of its three fields.
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
+    for code in [
+        C::Required {
+            field: F::HandoffTarget,
+        },
+        C::OneLine {
+            field: F::HandoffTarget,
+        },
+        C::TooLong {
+            field: F::HandoffTarget,
+            limit: 200,
+        },
+        C::Required {
+            field: F::HandoffPurpose,
+        },
+        C::ControlCharacters {
+            field: F::HandoffPurpose,
+        },
+        C::TooLong {
+            field: F::HandoffPurpose,
+            limit: 2000,
+        },
+        C::Required {
+            field: F::HandoffItems,
+        },
+        C::TooManyHandoffItems,
+        C::DuplicateHandoffItem,
+        C::HandoffSelectionChanged,
+        C::HandoffTooLarge,
+    ] {
+        assert!(preview_refusal(code), "{code:?}");
+    }
+    for code in [
+        C::Required {
+            field: F::DeliveryDate,
+        },
+        C::ConfirmDelivery,
+        C::HandoffBundleChanged,
+        C::AlreadyDelivered,
+        C::NotFound,
+    ] {
+        assert!(!preview_refusal(code), "{code:?}");
+    }
     assert_eq!(
         HANDOFF_KINDS,
         &[
@@ -178,16 +200,16 @@ fn the_route_is_under_the_topic() {
 
 #[test]
 fn target_is_one_line_checked_before_trimming() {
-    assert_eq!(check_target(""), Err(HANDOFF_TARGET_MESSAGES[0]));
-    assert_eq!(check_target("   "), Err(HANDOFF_TARGET_MESSAGES[0]));
-    assert_eq!(check_target("agent\nnext"), Err(HANDOFF_TARGET_MESSAGES[1]));
-    assert_eq!(check_target("agent\t"), Err(HANDOFF_TARGET_MESSAGES[1]));
+    assert_eq!(check_target(""), Err(Msg::HandoffTargetRequired));
+    assert_eq!(check_target("   "), Err(Msg::HandoffTargetRequired));
+    assert_eq!(check_target("agent\nnext"), Err(Msg::HandoffTargetOneLine));
+    assert_eq!(check_target("agent\t"), Err(Msg::HandoffTargetOneLine));
     // A trailing line break is a control character in what was typed, even
     // though trimming would remove it.
-    assert_eq!(check_target("agent\n"), Err(HANDOFF_TARGET_MESSAGES[1]));
+    assert_eq!(check_target("agent\n"), Err(Msg::HandoffTargetOneLine));
     assert_eq!(
         check_target(&"a".repeat(201)),
-        Err(HANDOFF_TARGET_MESSAGES[2])
+        Err(Msg::HandoffTargetTooLong)
     );
     assert_eq!(check_target(&format!("  {}  ", "é".repeat(200))), Ok(()));
     assert_eq!(check_target("Implementation agent"), Ok(()));
@@ -195,42 +217,42 @@ fn target_is_one_line_checked_before_trimming() {
 
 #[test]
 fn purpose_keeps_line_breaks_and_counts_characters() {
-    assert_eq!(check_purpose(" \n "), Err(HANDOFF_PURPOSE_MESSAGES[0]));
+    assert_eq!(check_purpose(" \n "), Err(Msg::HandoffPurposeRequired));
     assert_eq!(check_purpose("Plan\nthe pilot"), Ok(()));
     assert_eq!(
         check_purpose("Plan\r\nthe pilot"),
-        Err(HANDOFF_PURPOSE_MESSAGES[1])
+        Err(Msg::HandoffPurposeControl)
     );
-    assert_eq!(check_purpose("Plan\u{7}"), Err(HANDOFF_PURPOSE_MESSAGES[1]));
+    assert_eq!(check_purpose("Plan\u{7}"), Err(Msg::HandoffPurposeControl));
     assert_eq!(check_purpose(&"ü".repeat(2000)), Ok(()));
     assert_eq!(
         check_purpose(&"ü".repeat(2001)),
-        Err(HANDOFF_PURPOSE_MESSAGES[2])
+        Err(Msg::HandoffPurposeTooLong)
     );
 }
 
 #[test]
 fn items_are_one_to_thirty_two_each_once() {
-    assert_eq!(check_items(&[]), Err(HANDOFF_NO_ITEMS));
+    assert_eq!(check_items(&[]), Err(Msg::HandoffNoItems));
     let many: Vec<_> = (1..=33)
         .map(|n| selection(concept(n, &[(n, 1)]), true))
         .collect();
-    assert_eq!(check_items(&many), Err(HANDOFF_TOO_MANY_ITEMS));
+    assert_eq!(check_items(&many), Err(Msg::HandoffTooManyItems));
     assert_eq!(check_items(&many[..32]), Ok(()));
     assert_eq!(
         check_items(&[
             selection(concept(1, &[(1, 1)]), true),
             selection(concept(1, &[(1, 2)]), false),
         ]),
-        Err(HANDOFF_DUPLICATE_ITEM)
+        Err(Msg::HandoffDuplicateItem)
     );
     assert_eq!(
         check_items(&[selection(official(1), true), selection(official(2), true)]),
-        Err(HANDOFF_DUPLICATE_ITEM)
+        Err(Msg::HandoffDuplicateItem)
     );
     assert_eq!(
         check_items(&[selection(prd(1), true), selection(prd(2), true)]),
-        Err(HANDOFF_DUPLICATE_ITEM),
+        Err(Msg::HandoffDuplicateItem),
         "a draft is keyed by its kind, as the server keys it"
     );
 }
@@ -361,51 +383,93 @@ fn an_unchanged_read_keeps_the_selection() {
 // ── Failures ───────────────────────────────────────────────────────────────
 
 #[test]
-fn preview_failures_show_only_known_wording() {
+fn preview_failures_are_told_by_their_codes() {
+    use ideapot_wire::{MessageCodeWire as C, RefusalFieldWire as F};
     assert_eq!(
-        preview_failure(&ServerFnError::new("not found")),
+        preview_failure(&crate::test_support::coded(C::NotFound)),
         PreviewFailure::Lost
     );
     assert_eq!(
-        preview_failure(&ServerFnError::new(crate::machine_text::CONFLICT)),
+        preview_failure(&crate::test_support::coded(C::ContextChanged)),
         PreviewFailure::Conflict
     );
     // The server's refusals of the choice, each on its own field.
-    for (text, field) in [
-        (HANDOFF_TARGET_MESSAGES[0], HandoffField::Target),
-        (HANDOFF_TARGET_MESSAGES[1], HandoffField::Target),
-        (HANDOFF_TARGET_MESSAGES[2], HandoffField::Target),
-        (HANDOFF_PURPOSE_MESSAGES[0], HandoffField::Purpose),
-        (HANDOFF_PURPOSE_MESSAGES[1], HandoffField::Purpose),
-        (HANDOFF_PURPOSE_MESSAGES[2], HandoffField::Purpose),
-        (HANDOFF_NO_ITEMS, HandoffField::Items),
-        (HANDOFF_TOO_MANY_ITEMS, HandoffField::Items),
-        (HANDOFF_DUPLICATE_ITEM, HandoffField::Items),
-        (HANDOFF_SELECTION_CHANGED, HandoffField::Items),
-        (HANDOFF_TOO_LARGE, HandoffField::Items),
+    for (code, field) in [
+        (
+            C::Required {
+                field: F::HandoffTarget,
+            },
+            HandoffField::Target,
+        ),
+        (
+            C::OneLine {
+                field: F::HandoffTarget,
+            },
+            HandoffField::Target,
+        ),
+        (
+            C::TooLong {
+                field: F::HandoffTarget,
+                limit: 200,
+            },
+            HandoffField::Target,
+        ),
+        (
+            C::Required {
+                field: F::HandoffPurpose,
+            },
+            HandoffField::Purpose,
+        ),
+        (
+            C::ControlCharacters {
+                field: F::HandoffPurpose,
+            },
+            HandoffField::Purpose,
+        ),
+        (
+            C::TooLong {
+                field: F::HandoffPurpose,
+                limit: 2000,
+            },
+            HandoffField::Purpose,
+        ),
+        (
+            C::Required {
+                field: F::HandoffItems,
+            },
+            HandoffField::Items,
+        ),
+        (C::TooManyHandoffItems, HandoffField::Items),
+        (C::DuplicateHandoffItem, HandoffField::Items),
+        (C::HandoffSelectionChanged, HandoffField::Items),
+        (C::HandoffTooLarge, HandoffField::Items),
     ] {
         assert_eq!(
-            preview_failure(&ServerFnError::new(text)),
+            preview_failure(&crate::test_support::coded(code)),
             PreviewFailure::Refused {
                 field,
-                text: text.to_owned()
+                refusal: crate::test_support::refusal(code)
             },
-            "{text}"
+            "{code:?}"
         );
     }
+    // A re-delivery refusal names an export number the catalog words.
+    let redelivery = C::RedeliveredAs { export: 1, by: 2 };
+    assert_eq!(
+        preview_failure(&crate::test_support::coded(redelivery)),
+        PreviewFailure::Redelivery(crate::test_support::refusal(redelivery))
+    );
     for other in [
-        "Topic workbench unavailable",
-        "unavailable",
-        "request failed",
+        crate::test_support::coded(C::Unavailable),
         // Another form's refusal is no refusal of the choice.
-        HANDOFF_ENTER_DELIVERY_DATE,
-        "Enter the purpose",
+        crate::test_support::coded(C::Required {
+            field: F::DeliveryDate,
+        }),
+        // A bare message is never read as a refusal.
+        ServerFnError::new("not found"),
+        ServerFnError::new("request failed"),
     ] {
-        assert_eq!(
-            preview_failure(&ServerFnError::new(other)),
-            PreviewFailure::Failed,
-            "{other}"
-        );
+        assert_eq!(preview_failure(&other), PreviewFailure::Failed, "{other:?}");
     }
     assert_eq!(
         preview_failure(&ServerFnError::Request(

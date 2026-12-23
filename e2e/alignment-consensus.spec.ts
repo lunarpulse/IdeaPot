@@ -7,7 +7,7 @@ import type { Browser, Locator, Page, Request } from "@playwright/test";
 import {
   agreeNeedsAlignment, areaStatus, checkUnderstanding, consensusLine, decisionPanel, expectAgreeBlocked, expectExperienceFloor, form, formOpener, formUnconfirmedEdited, formUnknown,
   goToArea, limitLine, loseNextResponse, memberRow, noLeaks, openUnderstanding, readAgainButton, readAgainReflected, seedTopic, sendStatementDirectly, shownTopicVersion, signIn,
-  stateCell, submitForm, topicCommit, topicVersion, understanding, answerQuestion, fillCheckReason, toLastQuestion,
+  stateCell, submitForm, topicCommit, topicVersion, understanding, answerQuestion, fillCheckReason, toLastQuestion, refusalCode,
 } from "./support";
 import type { LostResponse } from "./support";
 
@@ -321,7 +321,7 @@ test("decision forms follow the conventions and the table shows each statement",
     // The server stays the authority: the same Agree, sent directly in the observer's session, is refused in the server's own words.
     const direct = await sendStatementDirectly(observer, agreeSent, { position: "Agree", reason: observerReason, audience: "Holder" });
     expect(direct.ok, direct.text).toBe(false);
-    expect(direct.text).toContain(`Agreeing requires your aligned understanding check at Topic v${observerVersion}.`);
+    expect(refusalCode(direct.text)).toEqual({ AlignRequired: { topic_version: observerVersion } });
     await expect(refused.getByRole("combobox", { name: "Statement on this decision", exact: true })).toHaveAccessibleDescription(agreeNeedsAlignment(observerVersion));
 
     // The overview says only each member's own state and the counts.

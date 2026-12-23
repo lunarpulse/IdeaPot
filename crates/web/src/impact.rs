@@ -36,15 +36,15 @@ fn service() -> Result<ideapot_application::ImpactReviewService, ServerFnError> 
         state
             .workbench_read
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_access
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state
             .topic_content
             .clone()
-            .ok_or_else(|| ServerFnError::new("unavailable"))?,
+            .ok_or_else(crate::refusal::unavailable)?,
         state.clock_port.clone(),
     ))
 }
@@ -54,20 +54,20 @@ fn service() -> Result<ideapot_application::ImpactReviewService, ServerFnError> 
 async fn viewer() -> Result<Uuid, ServerFnError> {
     let principal = crate::workbench::principal()
         .await
-        .map_err(|_| ServerFnError::new("not found"))?;
-    Uuid::parse_str(&principal.actor.id).map_err(|_| ServerFnError::new("not found"))
+        .map_err(|_| crate::refusal::not_found())?;
+    Uuid::parse_str(&principal.actor.id).map_err(|_| crate::refusal::not_found())
 }
 
 /// Unreflected read for server tests.
 #[cfg(feature = "server")]
 pub async fn read_impact_review(topic_id: String) -> Result<ImpactReviewWire, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     service()?
         .read_reflected(viewer, topic)
         .await
         .map(|(value, _)| value)
-        .map_err(|error| ServerFnError::new(error.to_string()))
+        .map_err(crate::refusal::failed)
 }
 
 /// A non-member topic, an unknown one and an unparseable id are the same "not found".
@@ -77,11 +77,11 @@ pub async fn read_impact_review_reflected(
     minimum: Option<String>,
 ) -> Result<ideapot_wire::ReflectedReadWire<ImpactReviewWire>, ServerFnError> {
     let viewer = viewer().await?;
-    let topic = Uuid::parse_str(&topic_id).map_err(|_| ServerFnError::new("not found"))?;
+    let topic = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let (value, position) = service()?
         .read_reflected(viewer, topic)
         .await
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
+        .map_err(crate::refusal::failed)?;
     crate::live_updates::reflected(value, position, minimum)
 }
 

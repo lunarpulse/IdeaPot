@@ -6,6 +6,9 @@
 //! that one read takes one snapshot, one access re-check and each body once.
 #![cfg(feature = "server")]
 
+mod support {
+    pub mod refusal;
+}
 use async_trait::async_trait;
 use ideapot_application::{
     handle_membership, handle_open_topic,
@@ -38,6 +41,7 @@ use ideapot_web::{
     understanding::submit_understanding,
     workbench::submit_workbench,
 };
+use ideapot_wire::MessageCodeWire;
 use ideapot_wire::{
     agreement::{AgreementActionWire, AgreementCommandWire, OfficializeDecisionWire},
     execution::{
@@ -57,6 +61,7 @@ use std::{
         Arc, Mutex,
     },
 };
+use support::refusal::refusal;
 
 const PRIVATE_TITLE: &str = "SECRET_ONLY_ME_TITLE";
 
@@ -420,7 +425,7 @@ async fn impact_review_is_read_alike_by_members_and_not_at_all_by_anyone_else() 
         connector: None,
     });
     let codec = ideapot_adapters::cursor::ChaChaCursorToken::new([1; 32]);
-    let not_found = dioxus::prelude::ServerFnError::new("not found").to_string();
+    let not_found = refusal(MessageCodeWire::NotFound);
 
     // A Topic members material, a claim citing it and one that does not, the
     // observer's objection, and B's Only-me material.
