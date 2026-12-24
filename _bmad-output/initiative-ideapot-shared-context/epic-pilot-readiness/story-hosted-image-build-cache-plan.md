@@ -116,6 +116,14 @@ Pass 1 (reviewer, 2026-12-24), plus the byte comparison.
 | `d4d7a923`, CI 51641745156 | Rust change | 28.6 | 31.2 (38) | 106.8 (95), over |
 | `aadc1462`, CI 51650910988 | browser tests only | 1.3 | 4.1 (10) | 71.8 (67), over |
 
+**Hosted verification, PostgreSQL in two shards.** The time runs to the end of the slower shard:
+
+| Commit | Input | Image job | Turso smoke (limit) | PostgreSQL full (limit) |
+|---|---|---:|---:|---:|
+| `161dfebb`, CI 51678887240 | Rust change | 29.7 | 32.0 (38) | 66.4 (95) |
+
+The shards passed 196 and 195 tests, together the 391 of the unsharded run.
+
 In every run both browser jobs loaded and verified the images of their own commit in 21 to 57 seconds and compiled nothing. On the documents-only run all 23 and 18 build steps came from the cache and both image IDs equalled those of the run before. The first run had no cache to read and built normally.
 
 ## Design Notes

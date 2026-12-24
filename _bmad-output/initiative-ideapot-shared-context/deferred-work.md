@@ -1208,7 +1208,7 @@
 ## 13.8 Hosted browser jobs spend most of their time building images: deferred item (2026-12-24)
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-turso-dev-cost/story-turso-smoke-set-and-the-scheduled-full-turso-suite-plan.md`
-  summary: On the hosted runner the Turso smoke job takes 56 minutes for about one minute of tests, and the PostgreSQL job 105 minutes for 58 minutes of tests; the rest is the image build, which starts from nothing each time.
+  summary: (Resolved by 13.27, 2026-12-24) On the hosted runner the Turso smoke job takes 56 minutes for about one minute of tests, and the PostgreSQL job 105 minutes for 58 minutes of tests; the rest is the image build, which starts from nothing each time.
   evidence: CI run 51588962934: `turso-smoke` 3,365 s with "5 passed (51.2s)" and "1 passed (13.2s)"; `pg-playwright` 6,306 s with "388 passed (58.5m)".
   location: `.github/workflows/ci.yml` (the e2e jobs), `e2e/Dockerfile.gate`; a build cache between runs is the first thing to try
   severity: medium
