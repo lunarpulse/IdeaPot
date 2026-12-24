@@ -214,6 +214,8 @@ backup into a fresh project (see Backups and Restore below).
 - Span redaction: before spans leave the process, the attributes `authorization`, `cookie`, `url.query` and
   `url.full` are removed from every span. Span events and span links are filtered the same way. Limits: log records and resource attributes are not
   touched, so do not put those values there.
+- Do not enable TRACE for `hyper_util` or `reqwest` on a pilot host. Their transport diagnostics can write destination
+  hosts and ports to stdout. Span redaction and the OTLP log filter do not cover stdout, whether export is on or off.
 - `/health` is liveness only (see Promote).
 
 ## Alert criterion

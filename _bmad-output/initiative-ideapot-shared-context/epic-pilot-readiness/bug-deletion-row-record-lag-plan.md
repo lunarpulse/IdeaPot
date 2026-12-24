@@ -3,7 +3,7 @@ title: '13.26 The deletion row reads again while the recovery record lags'
 type: 'bugfix'
 ticket: '26'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: '3405b8b6'
 route: 'one-shot'
 route_source: 'auto'

@@ -216,15 +216,14 @@ Replaying an **unchanged** fixture is idempotent (the approval command id is der
 
 ## Smoke
 
-The browser-only smoke reads `demo/fixture.json` and signs in as the demo owner. Run it from the machine that has Node.js. Playwright loads every spec module named by `e2e/playwright.config.ts` before it
-filters by file name, and those modules throw at load when `IDEAPOT_CLI` or the three `TRACER_*` account variables are unset (the README sentence that no CLI or tracer variable is needed is out of date).
-The smoke itself uses none of them: the block loads `.env` through `iu_env` (it holds the demo owner's password), points `IDEAPOT_CLI` at any executable, and **explicitly supplies the three `TRACER_*` values as smoke-only placeholders** when `.env` does not define them (never real passwords; the loop writes `NAME=value` through a variable so no password literal appears in this document). `IU_HOST` is the address from the start check:
+The browser-only smoke reads `demo/fixture.json` and signs in as the demo owner. Run it from the machine that has Node.js. Keep `--no-deps`: without it Playwright also loads the other spec
+modules named by `e2e/playwright.config.ts`, and those throw at load when their own passwords and settings are unset.
+The smoke itself needs only the demo owner's password, which `iu_env` loads from `.env`. `IU_HOST` is the address from the start check:
 
 ```bash
 iu_check_env && iu_env && [ -n "${IU_HOST:-}" ] && ( cd e2e \
-  && for v in TRACER_OWNER_PASSWORD TRACER_OBSERVER_PASSWORD TRACER_CONSULTANT_PASSWORD; do export "$v=${!v:-smoke-only}"; done \
-  && IDEAPOT_CLI=/bin/true PLAYWRIGHT_BASE_URL="http://${IU_HOST}:8080" \
-     npx playwright test e2e/smoke.spec.ts --reporter=list --output=/tmp/iu1-pw-out )     # 1 passed
+  && PLAYWRIGHT_BASE_URL="http://${IU_HOST}:8080" \
+     npx playwright test e2e/smoke.spec.ts --no-deps --reporter=list --output=/tmp/iu1-pw-out )     # 1 passed
 ```
 
 `--reporter=list --output=…` keep the run from writing `e2e/test-results/` (a Compose run leaves that directory root-owned, and the experience reporter would try to rewrite it).

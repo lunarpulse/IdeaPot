@@ -3,7 +3,7 @@ title: '13.25 The AI marker follows the screen language'
 type: 'bugfix'
 ticket: '25'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: '3405b8b6'
 route: 'one-shot'
 route_source: 'auto'
