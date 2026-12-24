@@ -1,7 +1,7 @@
 # tickets.toml — epic-pilot-readiness의 엔트리 (에픽 13 인셉션, 사용자 승인 2026-11-12, change-ux-conformance-pilot-first §4.4 E-6·부록 C)
 # 표의 순서가 build 순서다. id는 순서가 아니다.
 # 엔트리 21은 2026-12-23에 epic-pilot-run 엔트리 3으로 옮겼다. 21은 다시 쓰지 않는다.
-next_id = 28
+next_id = 30
 
 [[entry]]
 id = 1
@@ -290,6 +290,30 @@ after = [22]
 hitl = false
 risk = "high"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
+
+[[entry]]
+id = 28
+type = "bug"
+title = "The deletion row loses the keyboard focus when it confirms by itself"
+description = "The rest of 13.23. When an automatic read finds a deletion confirmed while the keyboard focus is on the check button, the button goes away and the focus falls back to the page. The row then shows the confirmed notice and moves the focus to it, as a press on the button already does. An automatic read never moves the focus from anywhere else."
+verify = "A browser test on both backends keeps the focus on the check button, lets the row confirm by itself and finds the focus on the notice. A control shows that a focus elsewhere stays where it is."
+covers = []
+after = [26]
+hitl = false
+risk = "low"
+severity = "P3"
+
+[[entry]]
+id = 29
+type = "bug"
+title = "Topic area addresses do not send a signed-out visitor to sign-in"
+description = "A visitor without a session who opens `/topics/{id}/impact` or another area of a topic sees an empty signed-out frame with failed reads. `/topic/{id}` already goes to the sign-in page. The areas now do the same. No content leaked before: the server checks every read."
+verify = "The unit test of the protected paths covers a topic area, and a browser test opens one without a session and lands on the sign-in page."
+covers = []
+after = []
+hitl = false
+risk = "low"
+severity = "P3"
 
 [[entry]]
 id = 10
