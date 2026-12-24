@@ -80,11 +80,22 @@ Sharded runs of 2026-12-24 with 4 shards. Every run covered 377 `existing` tests
 | Turso, second (quiet machine) | 1,003 s | 374 | `material-deletion:330`, `offline-records:254`, `work-mode:94` |
 | PostgreSQL | 875 s | 374 | `offline-records:254`, `understanding-journey:268`, `work-mode:94` |
 
-- `offline-records:254` also fails alone on PostgreSQL: a product defect, ticket 13.23. The `material-deletion` failures show the same state and wait on the same row.
+- `material-deletion`: the deletion row reads its progress once and too early, a product defect, ticket 13.23.
+- `offline-records:254` also fails alone: it relied on an earlier spec to bind the ledger to the file store. The missing setup step was added with 13.23.
 - `work-mode:94` passes alone and fails in every shard 4: it depends on suite order, ticket 17.7.
 - `understanding-journey` lost one click in two of the three runs; the README lists this class as unresolved.
 
-This ticket waits on 13.23 and 17.7, because the acceptance needs a green sharded run and this plan forbids changing a spec.
+This ticket waited on 13.23 and 17.7, because the acceptance needs a green sharded run and this plan forbids changing a spec.
+
+Sharded runs after both fixes (2026-12-24; 13.23 added 3 tests, so the total is 384):
+
+| Run | Wall time | Passed | Failed |
+|---|---|---|---|
+| Turso | 897 s | 383 | `deletion-dependents:244` (a lost click, ticket 17.8; passes alone) |
+| PostgreSQL | 907 s | 384 | none |
+| Turso, repeated | 940 s | 384 | none |
+
+No container or volume of the runs was left.
 
 ## Plan Change Log
 
