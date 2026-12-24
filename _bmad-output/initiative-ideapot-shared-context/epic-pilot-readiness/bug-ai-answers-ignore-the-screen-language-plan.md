@@ -3,7 +3,7 @@ title: '13.24 AI output follows the screen language'
 type: 'bugfix'
 ticket: '24'
 created: '2026-12-24'
-status: 'in-review'
+status: 'built'
 baseline_revision: '96c8ba1'
 route: 'full'
 route_source: 'auto'
@@ -80,6 +80,14 @@ Pass 1 (quick lens, 2026-12-24).
 | medium | patch | the three-step test ran one order of languages only | both orders, with equal data |
 | low | reject | a command that dies between steps and is repeated from a screen in the other language finishes in that language | needs a crash and a language switch; costs one text in the other language; storing it would change the receipts of three stores |
 | high | patch (from verification) | the application crate used the screen locale, which only the web layer may know | an answer-language type of its own, mapped once in the web layer |
+
+## Auto Run Result
+
+**Summary.** Every AI request names the language of the screen it came from. Data, permissions, digests and context versions do not depend on it.
+
+**Verification (2026-12-24; exit status 0).** `cargo test --workspace`: 5,322 passed; workspace and wasm clippy; `cargo xtask conformance`: all 3 backends passed, transcripts identical; `cargo xtask verify`: `ALL GUARDS PASSED`; full browser suite on PostgreSQL (384 passed) and on Turso (384 passed, serial).
+
+**Real model, once each, no resend (`gpt-6-luna`, code `f1ce5c7`, English screen, Korean material, run by an agent).** Private question: the answer was in English. AI claim draft: the draft was in English. Two model calls. Before the change the same kinds of output came in Korean (13.20). The other AI purposes were not observed with the real model.
 
 ## Design Notes
 
