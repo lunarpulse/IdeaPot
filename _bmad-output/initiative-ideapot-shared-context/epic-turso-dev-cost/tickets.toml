@@ -75,14 +75,13 @@ references = ["README.md"]
 id = 8
 type = "bug"
 title = "A Share click is lost when the sharing preview reads again at that moment"
-description = "Toward T3: in one of three final sharded Turso runs, `deletion-dependents.spec.ts:244` pressed Share just as the preview read again after a live update; the button was briefly disabled, no request was sent and the page said nothing. 12.39 fixed the same race for one spec's helper only. Decide whether the page should keep the press or the remaining specs should wait, then do that."
+description = "Toward T3: in one of the two final sharded Turso runs, `deletion-dependents.spec.ts:244` pressed Share just as the preview read again after a live update; the button was briefly disabled, no request was sent and the page said nothing. 12.39 fixed the same race for one spec's helper only. The page keeps the press when the preview is unchanged and otherwise says that it changed."
 verify = "A test that holds the preview's read around the press fails before the change and passes after it, and `deletion-dependents.spec.ts` passes on both backends."
 covers = ["T3"]
 after = []
 hitl = false
 risk = "medium"
 severity = "P3"
-refine = true
 
 [[entry]]
 id = 6
