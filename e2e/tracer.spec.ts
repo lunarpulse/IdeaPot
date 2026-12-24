@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { randomUUID } from "node:crypto";
 import { applicationNotifications, captureSources, openHome, openTopicForm, openTopicFromHome, ownCursor, pin, routes, signIn } from "./support";
 
 const accounts = [
@@ -174,8 +175,11 @@ test("anonymous OpenTopic uses its registered endpoint and cannot persist", asyn
   const origin = new URL(baseUrl).origin;
   const owner = await browser.newContext();
   try {
-    await page.goto(routes.home());
-    await expect(page).toHaveURL(/\/login$/);
+    // An area of a topic sends a visitor without a session to the sign-in page, as the topic's own address and the home do.
+    for (const address of [routes.topic(randomUUID()), routes.impact(randomUUID()), routes.home()]) {
+      await page.goto(address);
+      await expect(page).toHaveURL(/\/login$/);
+    }
     await page.getByRole("textbox", { name: "Account handle" }).fill(ownerAccount.handle);
     await page.getByLabel("Password").fill("incorrect-tracer-password");
     await page.getByRole("button", { name: "Sign in" }).click();

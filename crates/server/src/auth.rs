@@ -206,6 +206,7 @@ fn is_protected_path(path: &str) -> bool {
     path == "/"
         || path.starts_with("/session/")
         || path.starts_with("/topic/")
+        || path.starts_with("/topics/")
         || (path.starts_with("/api/")
             && path != "/api/login"
             && path != "/api/logout"
@@ -299,6 +300,9 @@ mod tests {
     fn protected_pages_and_server_functions_require_a_session() {
         assert!(is_protected_path("/"));
         assert!(is_protected_path("/session/topic"));
+        assert!(is_protected_path("/topic/x"));
+        assert!(is_protected_path("/topics/x/impact"));
+        assert!(!is_protected_path("/topics-elsewhere"));
         assert!(is_protected_path("/api/open_topic"));
         assert!(is_protected_path(crate::sse::SSE_PATH));
         assert!(!is_protected_path("/login"));

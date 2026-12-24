@@ -3,14 +3,14 @@ title: '13.29 Topic area addresses do not send a signed-out visitor to sign-in'
 type: 'bug'
 ticket: '29'
 created: '2026-12-24'
-status: 'in-progress'
+status: 'built'
 baseline_revision: '49ca382edeb67f07492ddcec7a996b672931223e'
 route: 'one-shot'
 route_source: 'auto'
 risk: 'low'
 review: 'quick'
 review_source: 'pinned'
-lenses_ran: []
+lenses_ran: ['quick']
 ---
 
 ## Intent
@@ -25,9 +25,13 @@ No change to what a signed-in member sees, to the read checks or to the API answ
 
 ## Tasks
 
-- [ ] Add `/topics/` to `is_protected_path` and rows to its unit test.
-- [ ] A browser test opens a topic area without a session and lands on the sign-in page.
+- [x] Add `/topics/` to `is_protected_path` and rows to its unit test.
+- [x] A browser test opens a topic area without a session and lands on the sign-in page.
 
 ## Review Triage Log
 
+Pass 1 (quick, 2026-12-24): no findings. Checked: no asset, form post, locale or sign-out request lives under `/topics/`; no other test opens a topic area without a session.
+
 ## Auto Run Result
+
+**Verification (2026-12-24).** The unit test covers a topic area and a near miss. `tracer.spec.ts` opens a topic, one of its areas and the home without a session and lands on the sign-in page each time. Full browser suites in 4 shards: 391 passed on PostgreSQL and on Turso. Clippy (workspace and wasm), server and web tests (1,693 passed), `cargo xtask verify`: exit 0.
