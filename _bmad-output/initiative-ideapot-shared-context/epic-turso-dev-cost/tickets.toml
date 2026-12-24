@@ -84,6 +84,18 @@ risk = "medium"
 severity = "P3"
 
 [[entry]]
+id = 9
+type = "bug"
+title = "A press on Check understanding is sometimes lost right after paging"
+description = "Toward T3: in 3 of 10 full browser runs (twice on Turso, once on PostgreSQL) `understanding-journey.spec.ts` pressed Check understanding right after paging and no request was sent. The likely cause, not proven, is the focus move that paging schedules for later. Reproduce it first, then let a late move give up when the person has gone on."
+verify = "A test that holds the scheduled focus move fails before the change and passes after it, and `understanding-journey.spec.ts` passes ten times in a row on each backend."
+covers = ["T3"]
+after = []
+hitl = false
+risk = "medium"
+severity = "P2"
+
+[[entry]]
 id = 6
 type = "story"
 title = "Refactor sweep"

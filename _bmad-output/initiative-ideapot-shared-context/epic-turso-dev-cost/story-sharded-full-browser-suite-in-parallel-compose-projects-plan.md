@@ -3,7 +3,7 @@ title: '17.5 Sharded full browser suite in parallel Compose projects'
 type: 'feature'
 ticket: '5'
 created: '2026-12-23'
-status: 'in-review'
+status: 'built'
 baseline_revision: '7e03d8f39c4b2a519a60c03b0ba1513535d66a6a'
 route: 'full'
 route_source: 'auto'
@@ -60,10 +60,10 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `e2e/compose-gate-override.yml` -- reset the `postgres` host port for gate runs.
-- [ ] `e2e/compose-e2e.sh` -- `--shard i/N`: run `existing` with `--project=existing --shard=i/N`, and in shard N also `sharing-defaults --no-deps` after it; reuse the shared readiness shell; extend `--dry-run` and `self_test`.
-- [ ] `scripts/verify-browser.sh` -- `--shards N`: build the images once, copy `e2e/` (without `node_modules` and `test-results`), `demo/` and `config/` per shard under the evidence directory, run the shards in parallel with their own project names, wait for all, write shard rows and the total row, tear every project down also on interrupt; extend `self_test`.
-- [ ] `README.md` -- the option, its memory cost, and that a failure is still classified by rerunning the spec alone.
+- [x] `e2e/compose-gate-override.yml` -- reset the `postgres` host port for gate runs.
+- [x] `e2e/compose-e2e.sh` -- `--shard i/N`: run `existing` with `--project=existing --shard=i/N`, and in shard N also `sharing-defaults --no-deps` after it; reuse the shared readiness shell; extend `--dry-run` and `self_test`.
+- [x] `scripts/verify-browser.sh` -- `--shards N`: build the images once, copy `e2e/` (without `node_modules` and `test-results`), `demo/` and `config/` per shard under the evidence directory, run the shards in parallel with their own project names, wait for all, write shard rows and the total row, tear every project down also on interrupt; extend `self_test`.
+- [x] `README.md` -- the option, its memory cost, and that a failure is still classified by rerunning the spec alone.
 
 **Acceptance Criteria:**
 - Given the same revision, when the suite runs serially and with 4 shards on a backend, then both pass with the same total of passed tests.
@@ -96,6 +96,21 @@ Sharded runs after both fixes (2026-12-24; 13.23 added 3 tests, so the total is 
 | Turso, repeated | 940 s | 384 | none |
 
 No container or volume of the runs was left.
+
+## Auto Run Result
+
+**Summary.** The local runner splits the full browser suite into shards that run at the same time. Four shards take 15 to 16 minutes on either backend.
+
+**Serial against sharded (2026-12-24).** The same 384 tests on both backends:
+
+| Backend | Serial | 4 shards |
+|---|---|---|
+| PostgreSQL | 384 passed in 3,514 s at `02d98f0`, while a second full suite ran | 384 passed in 907 s |
+| Turso | 384 passed in 2,637 s on a quiet machine, at the code of 17.8 | 384 passed in 940 s |
+
+An earlier serial Turso run at `02d98f0` failed one test (`progress-all-jobs:731`): one read took 15 s while a second full suite and a cargo build ran. It did not come back in the quiet run.
+
+**Verification (exit status 0).** Both self-tests; `cargo xtask verify`: `ALL GUARDS PASSED`; the runs above.
 
 ## Plan Change Log
 

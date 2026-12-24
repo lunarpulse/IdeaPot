@@ -1,7 +1,7 @@
 # Hosted CI evidence
 
 Pre-run checklist and result record for ticket 13.8. `CI` and `Determinism Guards` are run on the hosted repository and
-their results read. Decision D81 (2026-12-16): hosted CI is a **private GitHub repository with GitHub Actions**; a result
+their results read. Decision D81 (2026-12-16; public since 2026-12-24): hosted CI is a **public GitHub repository with GitHub Actions**; a result
 from any other remote (for example the earlier Gitea runs) is not evidence for it.
 
 This sheet is an **unfilled template**. Nothing here is a pass: a run counts only when its job states below are read from
@@ -13,7 +13,7 @@ the hosted run page for the target SHA, and the record is signed by the user onc
   artifacts and fix a failure that occurs only on the hosted runner. The agent pushes only after the user has approved
   that push and its run; reading an existing run needs no approval. The administrator may do it instead; the record says
   which with `run-by` (`agent` or `operator`).
-- The user supplies first: push access and Actions read access to the private GitHub repository.
+- The user supplies first: push access and Actions read access to the GitHub repository.
 - The user signs the record once: `user-signed` is an ISO date, not in the future. An agent never fills it. A record
   without it is complete as a run and is not a pass.
 - The e2e jobs' browser results are read from the job log and artifact of a run in a real browser engine; an HTTP client
@@ -32,7 +32,7 @@ the hosted run page for the target SHA, and the record is signed by the user onc
 
 ## 1. Remote and permissions (before pushing)
 
-- [ ] Remote (the private GitHub repository): `<administrator>`. The main branch of `git@github.com:lunarpulse/IdeaPot.git`
+- [ ] Remote (the public GitHub repository): `<administrator>`. The main branch of `git@github.com:lunarpulse/IdeaPot.git`
   already received pushes on 2026-12-16; its existing runs may be checked first, but only a run whose target SHA equals the
   one recorded below counts.
 - [ ] Settings → Actions → General allows Actions for the repository and the pinned actions used by the workflows

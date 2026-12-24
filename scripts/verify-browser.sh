@@ -210,6 +210,8 @@ STUB
   done
   grep -Fq 'SHARD_SHELL' "$(dirname "$0")/../e2e/compose-e2e.sh" || { echo "self-test: shared shard script" >&2; return 1; }
   grep -Fq 'npm run test:smoke' "$(dirname "$0")/../e2e/compose-e2e.sh" || { echo "self-test: shared smoke script" >&2; return 1; }
+  # The single-spec run takes its readiness steps from READY_SHELL, not from a copy.
+  [[ $(grep -Fc 'npm ci --no-audit' "$0") == 1 ]] && grep -Fq '"$READY_SHELL"' "$0" || { echo "self-test: single-spec run must use READY_SHELL" >&2; return 1; }
   echo "verify-browser self-test ok"
 }
 
@@ -291,13 +293,8 @@ for backend in $([[ $which == both ]] && echo pg turso || echo "$which"); do
   elif (($# == 0)); then
     docker compose --profile "$profile" run --rm --build "$service" > "$evidence/$backend.log" 2>&1 || status=$?
   else
-    docker compose --profile "$profile" run --rm --build "$service" /bin/sh -ec '
-      npm ci --no-audit --no-fund
-      npm run check:helpers
-      npm run typecheck
-      node -e '\''(async()=>{const until=Date.now()+90000; while(Date.now()<until){try{const r=await fetch(process.env.PLAYWRIGHT_BASE_URL,{signal:AbortSignal.timeout(1500)}); if(r.status<500){await r.body?.cancel(); return;}}catch{} await new Promise(r=>setTimeout(r,250));} throw Error("App not ready")})().catch(e=>{console.error(e);process.exitCode=1})'\''
-      exec npx --no-install playwright test "$@" --retries=0 --trace=retain-on-failure --output="test-results/$0"
-    ' "$backend" "$@" > "$evidence/$backend.log" 2>&1 || status=$?
+    # The readiness steps are the shared text; $0 is the backend and "$@" the Playwright arguments.
+    docker compose --profile "$profile" run --rm --build "$service" /bin/sh -ec "$READY_SHELL"$'\n''exec npx --no-install playwright test "$@" --retries=0 --trace=retain-on-failure --output="test-results/$0"' "$backend" "$@" > "$evidence/$backend.log" 2>&1 || status=$?
   fi
   printf '%s\t%s\t%ss\t%s\n' "$label" "$status" "$((SECONDS - start))" "$evidence/$label.log" | tee -a "$summary"
   docker compose --profile "$profile" logs --no-color > "$evidence/$backend-service.log" 2>&1 || true

@@ -588,6 +588,8 @@
 - OTel span 속성 거부 processor는 epic-pilot-readiness 엔트리 11에 넣습니다. hosted CI는 GitHub 비공개 저장소와 GitHub Actions입니다.
 - 출처: U71의 `https: internal_ca`, `ops: minimal_single_host`, `restore: tombstone_log`, `rustfs: at_deploy`, `k3d of the host will have it. not yet installed yet.`, `otel: in_13`, `ci: github_private`
 - 변경(사용자 결정, 2026-11-30): 13.8의 hosted CI는 자체 호스팅 Gitea의 `myoungki/IdeaPot`과 Gitea Actions를 사용합니다. 사용자는 이 저장소의 Gitea 공개 설정을 승인했습니다. 비공개 GitHub 저장소는 사용하지 않습니다.
+- 변경(사용자 결정, 2026-12-16): hosted CI는 다시 GitHub Actions입니다(epic-pilot-readiness 13.8 계획).
+- 변경(사용자 결정, 2026-12-24): GitHub 저장소 `lunarpulse/IdeaPot`은 공개로 둡니다. 코드와 계획 문서가 공개됨을 알고 정했습니다. 실자료, secret, 운영 데이터는 계속 저장소에 넣지 않습니다.
 
 ### D82 — 실제 팀 자료의 데이터·정책 (DF-3, OQ-1, OQ-3, OQ-4, OQ-5, OQ-7, UX-1, UX-2, 13.1)
 

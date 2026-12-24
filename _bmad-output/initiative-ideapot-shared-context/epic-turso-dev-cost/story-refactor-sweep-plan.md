@@ -3,8 +3,8 @@ title: '17.6 Refactor sweep'
 type: 'chore'
 ticket: '6'
 created: '2026-12-24'
-status: 'draft'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '96c8ba1'
 route: 'full'
 route_source: 'auto'
 risk: 'low'
@@ -27,7 +27,7 @@ context: []
 
 **Always:** Every command keeps its behavior, arguments, exit codes, retries and output directory. The closing PostgreSQL run must pass. The closing Turso run is recorded, and a failure becomes a bug ticket.
 
-**Decision asked of the user:** the closing full runs use 4 shards on both backends, because entry 5 shows the same tests and totals as the serial run.
+**Decision (user, 2026-12-24):** the closing full runs use 4 shards on both backends, because entry 5 shows the same tests and totals as the serial run.
 
 **Never:** No deferred product item of entries 1 to 8 is fixed here: each stays in deferred-work.
 
@@ -48,8 +48,8 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `scripts/verify-browser.sh` -- build the single-spec script from `READY_SHELL`; extend the self-test if it can see the difference.
-- [ ] run the closing checks below and record them in the epic's Notes.
+- [x] `scripts/verify-browser.sh` -- build the single-spec script from `READY_SHELL`; extend the self-test if it can see the difference.
+- [x] run the closing checks below and record them in the epic's Notes.
 
 **Acceptance Criteria:**
 - Given a named spec, when the runner runs it on each backend, then it passes with the same steps as before.
@@ -57,9 +57,32 @@ context: []
 
 ## Implementation Notes
 
+- Execution item 1: the single-spec branch of `scripts/verify-browser.sh` now builds its script as `"$READY_SHELL"` + newline + `exec npx --no-install playwright test "$@" --retries=0 --trace=retain-on-failure --output="test-results/$0"`; `$0` stays the backend and `"$@"` the Playwright arguments. The inline copy of install, helper check, typecheck and app wait is gone. The self-test now fails if a second `npm ci --no-audit` copy appears or the branch stops using `READY_SHELL`.
+- Checks run: `e2e/compose-e2e.sh --self-test` and `scripts/verify-browser.sh --self-test`, both ok. The browser stack and the closing runs were not run here.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+No separate review: the change replaces a copied text by the shared one, and the single-spec run on both backends exercises it.
+
+## Auto Run Result
+
+**Summary.** The single-spec browser run uses the shared readiness steps. The epic's closing checks ran on the code of 13.24, 17.6 and 17.8.
+
+**Closing checks (2026-12-24; exit status 0 unless said).**
+
+- `cargo test --workspace`: 5,322 passed, 0 failed, 98 ignored
+- `cargo xtask conformance`: all 3 backends passed, transcripts identical
+- `cargo xtask verify`: `ALL GUARDS PASSED` (it first failed on 13.24's use of the screen locale in the application crate; fixed)
+- both runner self-tests; `tracer.spec.ts` alone: 12 passed on each backend
+- PostgreSQL full suite, 4 shards: 384 passed in 852 s
+- Turso full suite, 4 shards: exit 1, 379 passed, `understanding-journey:268` failed and the 4 `sharing-defaults` tests did not run; filed as ticket 17.9
+- Turso full suite, serial: 384 passed in 2,637 s
+
+After the full runs, 13.24 renamed one type without a change of behavior; workspace tests, clippy, guards, conformance and 26 browser tests on each backend passed again.
+
+**Effect of 17.4.** In the quiet serial Turso run 5 of 1,887 home attention reads took 1 s or more (longest 1.3 s), against 31 of 1,904 (longest 3.4 s) before.
 
 ## Design Notes
 

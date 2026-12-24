@@ -1203,3 +1203,11 @@
   evidence: read from the code in the 13.23 review. It needs the operator to attest the copy inventory within the 15 seconds of automatic reads.
   location: `crates/web/src/materials.rs` (`PendingDeletionRecord`)
   severity: low
+
+## 17.5 Turso server stall under heavy host load: deferred item (2026-12-24)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-turso-dev-cost/story-sharded-full-browser-suite-in-parallel-compose-projects-plan.md`
+  summary: In one serial Turso run the server answered nothing for 15 seconds: `load_topic_ai_reflected` took 14.98 s and the page's other reads waited with it.
+  evidence: `progress-all-jobs.spec.ts:731` at `02d98f0`, 2026-12-24 05:57:36 to 05:57:51 UTC, no warning in the server log. A second full suite and a cargo build ran at the same time. The quiet run after it had one call of 3.0 s and none longer.
+  location: not known; the Turso port calls on the blocking pool (12.41) are the first place to look if it comes back on a quiet machine
+  severity: low
