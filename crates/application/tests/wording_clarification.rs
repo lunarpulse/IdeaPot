@@ -515,6 +515,7 @@ struct Attempt<'a> {
     topic_version: u64,
     wording_version: u64,
     budget: Option<u32>,
+    answer_language: ideapot_application::AnswerLanguage,
 }
 
 struct World {
@@ -1022,6 +1023,7 @@ impl World {
             topic_version: self.version().await,
             wording_version: self.wording_version(),
             budget: Some(BUDGET),
+            answer_language: ideapot_application::AnswerLanguage::English,
         }
     }
 
@@ -1030,6 +1032,7 @@ impl World {
             &self.ports(attempt.reader, attempt.workbench),
             &attempt.principal,
             SuggestWordingClarificationRequest {
+                answer_language: attempt.answer_language,
                 session_id: attempt.session,
                 command_id: attempt.command,
                 topic_version: attempt.topic_version,
@@ -1056,6 +1059,7 @@ impl World {
             },
             &attempt.principal,
             SuggestWordingClarificationRequest {
+                answer_language: attempt.answer_language,
                 session_id: attempt.session,
                 command_id: attempt.command,
                 topic_version: attempt.topic_version,
@@ -1078,6 +1082,7 @@ impl World {
             &self.ports(self.store.as_ref(), self.store.as_ref()),
             &human(REQUESTER),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session,
                 command_id: self.command(),
                 question: question.into(),
@@ -1457,7 +1462,13 @@ async fn the_prompt_carries_only_the_stored_wording_and_premises_in_the_owned_fr
     assert_eq!(request.purpose, WORDING_CLARIFICATION_PURPOSE);
     assert_eq!(request.model_id, MODEL);
     assert_eq!(request.topic_id, w.topic);
-    assert_eq!(request.instructions, WORDING_CLARIFICATION_INSTRUCTIONS);
+    assert_eq!(
+        request.instructions,
+        format!(
+            "{WORDING_CLARIFICATION_INSTRUCTIONS}\n{}\n",
+            ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN
+        )
+    );
     assert_eq!(
         request.data,
         format!(
@@ -1557,9 +1568,10 @@ async fn premises_over_the_budget_are_omitted_after_the_first_that_does_not_fit(
     };
     w.run(attempt).await.expect("suggestion");
     let request = w.model.last();
-    assert!(request
-        .instructions
-        .ends_with("예산 때문에 빠진 전제: 2개. 전제 전체를 본 것처럼 답하지 말 것.\n"));
+    assert!(request.instructions.ends_with(&format!(
+        "예산 때문에 빠진 전제: 2개. 전제 전체를 본 것처럼 답하지 말 것.\n{}\n",
+        ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN
+    )));
     let prompt = request.data;
     assert!(prompt.starts_with(&format!(
         "{WORDING_CLARIFICATION_PROMPT_PREFIX}1 premise(s), "
@@ -2205,6 +2217,7 @@ async fn a_replay_is_served_only_while_the_requester_is_still_a_related_owner() 
             topic_version,
             wording_version: 1,
             budget: Some(BUDGET),
+            answer_language: ideapot_application::AnswerLanguage::English,
         }
     }
     // Removed and admitted again: a member, no longer related.
@@ -2260,6 +2273,7 @@ async fn a_suggestion_cannot_be_shared_summarized_cited_or_reused() {
             &w.ports(w.store.as_ref(), w.store.as_ref()),
             &human(REQUESTER),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: w.session,
                 command_id: w.command(),
                 turn_ids: vec![turn_id],
@@ -2400,6 +2414,7 @@ async fn the_question_summary_and_check_paths_drop_a_returned_clarification() {
         &w.ports(w.store.as_ref(), w.store.as_ref()),
         &human(REQUESTER),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: w.session,
             command_id: w.command(),
             turn_ids: vec![turn.answer_ref.content_id],
@@ -2414,6 +2429,7 @@ async fn the_question_summary_and_check_paths_drop_a_returned_clarification() {
         &w.ports(w.store.as_ref(), w.store.as_ref()),
         &human(REQUESTER),
         ideapot_application::CheckBreadthDepthRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: w.session,
             command_id: w.command(),
             areas: Vec::new(),
@@ -3515,4 +3531,46 @@ async fn a_dependency_that_gains_a_connector_citation_before_the_model_call_refu
     );
     assert_eq!(w.model.calls(), 0);
     assert_eq!(w.session_events().len(), events, "no charge, no record");
+}
+
+#[tokio::test]
+async fn a_suggestion_names_the_screen_language_once_and_a_replay_ignores_a_switch() {
+    use ideapot_application::AnswerLanguage;
+    let w = World::new(4).await;
+    w.model.set(Reply::Same);
+    let en = w.attempt().await;
+    let command = en.command;
+    let first = w.run(en).await.expect("English suggestion");
+    let ko = Attempt {
+        answer_language: AnswerLanguage::Korean,
+        ..w.attempt().await
+    };
+    w.run(ko).await.expect("Korean suggestion");
+    let replay = Attempt {
+        command,
+        answer_language: AnswerLanguage::Korean,
+        ..w.attempt().await
+    };
+    let replayed = w.run(replay).await.expect("replay after a switch");
+    assert_eq!(replayed, first);
+    let requests = w.model.requests.lock().clone();
+    assert_eq!(requests.len(), 2);
+    let count = |text: &str, sentence: &str| text.matches(sentence).count();
+    for (request, en, ko) in [(&requests[0], 1, 0), (&requests[1], 0, 1)] {
+        assert_eq!(
+            count(
+                &request.instructions,
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN
+            ),
+            en
+        );
+        assert_eq!(
+            count(
+                &request.instructions,
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO
+            ),
+            ko
+        );
+    }
+    assert_eq!(requests[0].data, requests[1].data);
 }

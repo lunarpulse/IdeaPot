@@ -984,6 +984,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::Shared => "Shared.".into(),
         Msg::ShareItemGone => "The item you were sharing is no longer available to share. Nothing was shared.".into(),
         Msg::ShareFailStale => "Evidence changed — regenerate before use. Ask the question again or generate a new summary using current inputs.".into(),
+        Msg::PreviewPressChanged => "The preview changed while you pressed Share, so nothing was shared. Review the updated preview and press Share again.".into(),
         Msg::ShareFailChanged => "This preview changed after another update in the topic. Review the updated preview and share again.".into(),
         Msg::ShareFailDenied => "Not shared: a recipient cannot access every input. Review the preview again.".into(),
         Msg::ShareFailUnknown => "Sharing could not be confirmed. Your selections are retained; retry to confirm the same request.".into(),

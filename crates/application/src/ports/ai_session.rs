@@ -14,6 +14,16 @@ use ideapot_domain::expert_exchange::{
     ExpertExchangeStatus,
 };
 
+/// The language the requester wants the model to write in. The caller picks
+/// it when a command starts; it only selects one product sentence in the
+/// instructions and never reaches the data, digests or stored content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AnswerLanguage {
+    #[default]
+    English,
+    Korean,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequest {
     pub model_id: String,

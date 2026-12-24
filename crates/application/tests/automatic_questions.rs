@@ -450,10 +450,21 @@ impl World {
     }
 
     async fn start_as(&self, who: u128, command: Uuid) -> Result<AiSessionResult, Error> {
+        self.start_in(ideapot_application::AnswerLanguage::English, who, command)
+            .await
+    }
+
+    async fn start_in(
+        &self,
+        answer_language: ideapot_application::AnswerLanguage,
+        who: u128,
+        command: Uuid,
+    ) -> Result<AiSessionResult, Error> {
         start_automatic_questions_with_progress(
             &self.ports(),
             &human(who),
             StartAutomaticQuestionsRequest {
+                answer_language,
                 session_id: self.session,
                 command_id: command,
                 model_id: MODEL,
@@ -487,10 +498,31 @@ impl World {
         text: &str,
         input_budget: u32,
     ) -> Result<AiSessionResult, Error> {
+        self.answer_in(
+            ideapot_application::AnswerLanguage::English,
+            command,
+            run,
+            question,
+            text,
+            input_budget,
+        )
+        .await
+    }
+
+    async fn answer_in(
+        &self,
+        answer_language: ideapot_application::AnswerLanguage,
+        command: Uuid,
+        run: Uuid,
+        question: Uuid,
+        text: &str,
+        input_budget: u32,
+    ) -> Result<AiSessionResult, Error> {
         answer_automatic_question_with_progress(
             &self.ports(),
             &human(OWNER),
             AnswerAutomaticQuestionRequest {
+                answer_language,
                 session_id: self.session,
                 run_id: run,
                 question_id: question,
@@ -686,6 +718,7 @@ impl World {
             &ports.model,
             &human(OWNER),
             AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session,
                 command_id: self.command(),
                 question: text.into(),
@@ -885,6 +918,7 @@ async fn refusals_before_admission_write_and_charge_nothing() {
         &approved.ports(),
         &human(OWNER),
         StartAutomaticQuestionsRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: approved.session,
             command_id: approved.command(),
             model_id: MODEL,
@@ -905,6 +939,7 @@ async fn refusals_before_admission_write_and_charge_nothing() {
         &approved.ports(),
         &agent,
         StartAutomaticQuestionsRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: approved.session,
             command_id: approved.command(),
             model_id: MODEL,
@@ -1646,6 +1681,7 @@ async fn an_answer_without_an_input_budget_is_saved_and_closes_the_run() {
         &w.ports(),
         &human(OWNER),
         AnswerAutomaticQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: w.session,
             run_id: run,
             question_id: question,
@@ -3038,6 +3074,7 @@ impl World {
                     },
                     &human(OWNER),
                     AskQuestionRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id: session,
                         command_id: command,
                         question: "race question".into(),
@@ -3253,4 +3290,83 @@ async fn a_run_exhausted_by_the_race_continues_at_the_review_after_the_limit_is_
     assert_eq!(shown.len(), 2);
     assert_eq!(shown[0].next_check, Some(CheckStepWire::AnswerReview));
     assert_eq!(shown[1].continued, Some(CheckStepWire::AnswerReview));
+}
+
+/// One run in which the start command comes from `first` and the answer
+/// command (three steps) from `second`; the four requests the model got.
+async fn run_in_languages(
+    first: ideapot_application::AnswerLanguage,
+    second: ideapot_application::AnswerLanguage,
+) -> Vec<ModelRequest> {
+    use ideapot_application::AnswerLanguage;
+    let w = World::new(true, 5).await;
+    let start = w.command();
+    let started = w.start_in(first, OWNER, start).await.expect("start");
+    let (run, question, _) = w.run().await;
+    let answer = format!("서울 answer {MARKER}");
+    let command = w.command();
+    let answered = w
+        .answer_in(second, command, run, question, &answer, BUDGET)
+        .await
+        .expect("answer");
+    let calls = w.model.calls();
+    let used = w.used().await;
+    let other = |answer_language: AnswerLanguage| match answer_language {
+        AnswerLanguage::English => AnswerLanguage::Korean,
+        AnswerLanguage::Korean => AnswerLanguage::English,
+    };
+    // A repeat from the other screen language returns the first result, with
+    // no call and no debit.
+    let again = w
+        .answer_in(other(second), command, run, question, &answer, BUDGET)
+        .await
+        .expect("repeat");
+    assert_eq!(again.remaining, answered.remaining);
+    let restart = w
+        .start_in(other(first), OWNER, start)
+        .await
+        .expect("restart");
+    assert_eq!(restart.remaining, started.remaining);
+    assert_eq!(w.model.calls(), calls);
+    assert_eq!(w.used().await, used);
+    let requests = w.model.requests.lock().clone();
+    assert_eq!(requests.len(), 4);
+    for (index, request) in requests.iter().enumerate() {
+        let want = if index == 0 { first } else { second };
+        let (want, other) = match want {
+            AnswerLanguage::English => (
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN,
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO,
+            ),
+            AnswerLanguage::Korean => (
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO,
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN,
+            ),
+        };
+        assert_eq!(
+            request.instructions.matches(want).count(),
+            1,
+            "step {index}"
+        );
+        assert_eq!(
+            request.instructions.matches(other).count(),
+            0,
+            "step {index}"
+        );
+        assert!(!request.data.contains(want), "never in the data part");
+    }
+    requests
+}
+
+#[tokio::test]
+async fn every_step_of_an_automatic_run_names_the_language_of_its_command() {
+    use ideapot_application::AnswerLanguage::{English as En, Korean as Ko};
+    let ko_en = run_in_languages(Ko, En).await;
+    let en_ko = run_in_languages(En, Ko).await;
+    // Each step names its own command's language in both orders, and the
+    // matching steps carry the same data whichever language was asked for.
+    for (step, (a, b)) in ko_en.iter().zip(&en_ko).enumerate() {
+        assert_eq!(a.data, b.data, "step {step}");
+        assert_eq!(a.purpose, b.purpose, "step {step}");
+    }
 }

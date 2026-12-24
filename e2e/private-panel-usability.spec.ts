@@ -27,6 +27,7 @@ const questionHint = "Other members see it only if you share it.";
 const providerNotice = "Asking sends your questions and the claims, conditions and objections you can see to OpenAI under this topic's data-processing approval.";
 const allCanAccess = "All recipients can access every input of the selected content.";
 const previewUpdating = "The topic changed; this preview is being updated before you can share.";
+const previewPressChanged = "The preview changed while you pressed Share, so nothing was shared. Review the updated preview and press Share again.";
 const unconfirmed = "Sharing could not be confirmed. Your selections are retained; retry to confirm the same request.";
 // Report-only targets (the ticket's verify reading): a question and a share each in at most 3 actions, at most 6 controls on opening the panel.
 const actionTarget = 3;
@@ -263,7 +264,7 @@ test("another member's write refreshes an open preview so the first Share goes t
       await expect(sharingReason(preview)).toHaveText(previewUpdating);
       await expect(share).toHaveAttribute("aria-disabled", "true");
       await expect(share).toHaveAttribute("aria-describedby", "sharing-reason");
-      // The handler holds a press while the read is open: nothing is sent, not right away and not a moment later.
+      // The press is kept while the read is open: nothing is sent, not right away and not a moment later.
       await share.dispatchEvent("click");
       const pressed = Date.now();
       await expect.poll(() => (shares() === 0 ? Date.now() - pressed : -1), { intervals: [100], timeout: 10_000 }).toBeGreaterThanOrEqual(1_000);
@@ -275,9 +276,12 @@ test("another member's write refreshes an open preview so the first Share goes t
     await page.unroute("**/*preview_sharing*");
     await expect(sharingReason(preview)).toHaveText(allCanAccess);
     await expect(share).not.toHaveAttribute("aria-disabled");
+    // The write changed what the preview rests on, so the kept press shared nothing and says so (once); the next press shares what is shown now.
+    await expect(preview.getByRole("alert").filter({ hasText: previewPressChanged })).toHaveCount(1);
+    expect(shares()).toBe(0);
     await expect(page.getByRole("heading", { name: secondClaim, exact: true })).toBeVisible();
 
-    // The first Share after the write goes through: one request, no failure line, and the panel and the draft are as they were.
+    // The Share pressed again goes through: one request, no failure line, and the panel and the draft are as they were.
     await expect(sharingFailure(preview)).toHaveCount(0);
     const committed = page.waitForResponse(response => response.request().method() === "POST" && response.url().includes("share_selected_items"));
     await share.click();

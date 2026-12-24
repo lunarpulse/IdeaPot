@@ -174,13 +174,13 @@ pub use ports::acquisition::{
 pub use ports::ai_session::{
     fold_expert_exchange, fold_expert_request, fold_key_question_set, split_breadth_depth_checks,
     split_wording_clarifications, AdoptedKeyQuestionRecord, AiSessionReadPort, AiSessionView,
-    AreaImportance, BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea, ClarifiedField,
-    CoverageFinding, CoverageLevel, ExpertExchangeEntry, ExpertExchangeRecord, ExpertRequestRecord,
-    FollowUpQuestion, KeyQuestionSetRecord, MeaningChangePoint, MissingPerspective, ModelAnswer,
-    ModelError, ModelPort, ModelRequest, PartialPerspective, ParticipantExpertExchanges,
-    PerspectiveKind, PerspectiveTarget, ProposedKeyQuestion, RecordsUsed, SessionInsight,
-    SessionProvenance, SessionSummary, SessionTurn, TopicAiContext, WordingClarificationOutput,
-    WordingClarificationProposal, WordingClarificationRequest,
+    AnswerLanguage, AreaImportance, BreadthDepthCheckOutput, BreadthDepthCheckRequest, CheckArea,
+    ClarifiedField, CoverageFinding, CoverageLevel, ExpertExchangeEntry, ExpertExchangeRecord,
+    ExpertRequestRecord, FollowUpQuestion, KeyQuestionSetRecord, MeaningChangePoint,
+    MissingPerspective, ModelAnswer, ModelError, ModelPort, ModelRequest, PartialPerspective,
+    ParticipantExpertExchanges, PerspectiveKind, PerspectiveTarget, ProposedKeyQuestion,
+    RecordsUsed, SessionInsight, SessionProvenance, SessionSummary, SessionTurn, TopicAiContext,
+    WordingClarificationOutput, WordingClarificationProposal, WordingClarificationRequest,
 };
 pub use ports::ai_session::{
     split_automatic_question_outputs, split_automatic_step_outputs, split_claim_drafts,
@@ -306,9 +306,9 @@ pub use services::content_erasure::{
     erase_requested, ErasureReport, TargetErasure, TargetState, Unconfirmed,
 };
 pub use services::context_assembler::{
-    BREADTH_DEPTH_ASSEMBLY_VERSION, BREADTH_DEPTH_PROMPT_PREFIX,
-    WORDING_CLARIFICATION_ASSEMBLY_VERSION, WORDING_CLARIFICATION_INSTRUCTIONS,
-    WORDING_CLARIFICATION_PROMPT_PREFIX,
+    ANSWER_LANGUAGE_INSTRUCTION_EN, ANSWER_LANGUAGE_INSTRUCTION_KO, BREADTH_DEPTH_ASSEMBLY_VERSION,
+    BREADTH_DEPTH_PROMPT_PREFIX, WORDING_CLARIFICATION_ASSEMBLY_VERSION,
+    WORDING_CLARIFICATION_INSTRUCTIONS, WORDING_CLARIFICATION_PROMPT_PREFIX,
 };
 pub use services::data_processing::{
     approve_data_processing, preview_data_processing, read_data_processing, revoke_data_processing,

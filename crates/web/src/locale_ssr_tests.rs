@@ -330,7 +330,10 @@ fn PreviewScreen(
         let mut recipients = frame.sharing.recipients;
         recipients.set(vec![observer]);
     });
-    let is_ready = use_callback(|_: ()| true);
+    let live_read = use_callback(|_: ()| crate::sharing_preview::LiveRead {
+        ready: true,
+        shown: None,
+    });
     let value = SharingPreviewWire {
         content: if titles {
             let content = |kind: &str, title: &str, body: &str| SharingContentWire {
@@ -398,7 +401,7 @@ fn PreviewScreen(
             },
             value,
             loaded: !updating,
-            is_ready,
+            live_read,
             onfollow: |_: String| {},
         }
     }

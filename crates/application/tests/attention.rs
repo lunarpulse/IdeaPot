@@ -712,6 +712,7 @@ impl World {
             },
             &human(OWNER),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: world.session,
                 command_id: world.command(),
                 question: "first question".into(),

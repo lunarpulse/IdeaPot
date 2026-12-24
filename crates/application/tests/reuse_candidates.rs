@@ -211,6 +211,7 @@ impl Fixture {
             },
             &principal(self.author),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session,
                 command_id: self.ids.next_uuid(),
                 question: question.into(),

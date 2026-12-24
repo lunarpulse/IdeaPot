@@ -42,6 +42,7 @@ use super::model_admission::{call_model, charged, ModelCallSlot};
 use super::reuse_candidates::{normalize_question, ReuseCandidates};
 use super::workbench::Fold;
 use crate::ports::ai_session::{AutomaticAnswerReview, AutomaticContextCheck};
+use crate::AnswerLanguage;
 use crate::{
     ports::{
         AccessReadPort, AiSessionReadPort, CommitBatch, ContentWrite, ExpectedStreamVersion,
@@ -95,6 +96,9 @@ pub struct StartAutomaticQuestionsRequest<'a> {
     pub command_id: Uuid,
     pub model_id: &'a str,
     pub input_budget: Option<u32>,
+    /// The screen language, read when the command first runs; never part of
+    /// the command's digest.
+    pub answer_language: crate::AnswerLanguage,
 }
 
 /// The owner's answer to one open question of a run.
@@ -107,6 +111,9 @@ pub struct AnswerAutomaticQuestionRequest<'a> {
     pub answer: String,
     pub model_id: &'a str,
     pub input_budget: Option<u32>,
+    /// The screen language, read when the command first runs; never part of
+    /// the command's digest.
+    pub answer_language: crate::AnswerLanguage,
 }
 
 /// The owner's stop of a run.
@@ -458,6 +465,7 @@ struct Generation<'a> {
     command_id: Uuid,
     model_id: &'a str,
     input_budget: u32,
+    answer_language: AnswerLanguage,
     key: IdempotencyKey,
     call_key: IdempotencyKey,
     digest: [u8; 32],
@@ -480,6 +488,7 @@ pub async fn start_automatic_questions_with_progress(
         command_id,
         model_id,
         input_budget,
+        answer_language,
     } = request;
     let owner = principal_id(principal)?;
     require_person(principal)?;
@@ -530,6 +539,7 @@ pub async fn start_automatic_questions_with_progress(
             command_id,
             model_id,
             input_budget,
+            answer_language,
             key,
             call_key,
             digest: request_digest,
@@ -562,6 +572,7 @@ pub async fn answer_automatic_question_with_progress(
         answer,
         model_id,
         input_budget,
+        answer_language,
     } = request;
     let model = &ports.model;
     let owner = principal_id(principal)?;
@@ -825,6 +836,7 @@ pub async fn answer_automatic_question_with_progress(
             command_id,
             model_id,
             input_budget: input_budget.unwrap_or_default(),
+            answer_language,
             key,
             call_key,
             digest: request_digest,
@@ -1284,6 +1296,7 @@ struct StepContext<'a> {
     command_id: Uuid,
     model_id: &'a str,
     input_budget: u32,
+    answer_language: AnswerLanguage,
     key: &'a IdempotencyKey,
     call_key: &'a IdempotencyKey,
     digest: [u8; 32],
@@ -1356,6 +1369,7 @@ async fn generate_step(
         command_id,
         model_id,
         input_budget,
+        answer_language,
         key,
         call_key,
         digest: request_digest,
@@ -1381,6 +1395,7 @@ async fn generate_step(
                 command_id,
                 model_id,
                 input_budget,
+                answer_language,
                 key: &key,
                 call_key: &call_key,
                 digest: request_digest,
@@ -1559,6 +1574,7 @@ async fn run_step(
         command_id,
         model_id,
         input_budget,
+        answer_language,
         key,
         call_key: root_call_key,
         digest: request_digest,
@@ -2112,7 +2128,10 @@ async fn run_step(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            instructions: std::mem::take(&mut context.instructions),
+            instructions: super::context_assembler::with_answer_language(
+                std::mem::take(&mut context.instructions),
+                answer_language,
+            ),
             data: std::mem::take(&mut context.data),
             purpose: step_purpose(step).to_owned(),
             topic_id,

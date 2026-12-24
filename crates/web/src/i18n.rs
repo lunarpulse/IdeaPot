@@ -4541,6 +4541,9 @@ pub(crate) enum Msg {
     /// The form's refusal line for a sentence the screen itself says (not a
     /// server refusal): the same words around it as [`Msg::FormRejected`].
     FormRejectedText(String),
+    /// The sentence when a `Share` pressed while the preview was read again
+    /// met a preview that differs from the one pressed on: nothing was shared.
+    PreviewPressChanged,
 }
 
 impl Msg {
@@ -8548,6 +8551,7 @@ impl Msg {
         // </15.2>
         Msg::Verbatim(String::new()),
         Msg::FormRejectedText(String::new()),
+        Msg::PreviewPressChanged,
     ];
 }
 
@@ -8603,6 +8607,16 @@ pub(crate) fn request_locale() -> UiLocale {
             .iter()
             .filter_map(|value| value.to_str().ok()),
     )
+}
+
+/// The language the model is asked to write in for the current server
+/// request: its screen language, mapped once here for every AI request.
+#[cfg(feature = "server")]
+pub(crate) fn request_answer_language() -> ideapot_application::AnswerLanguage {
+    match request_locale() {
+        UiLocale::En => ideapot_application::AnswerLanguage::English,
+        UiLocale::Ko => ideapot_application::AnswerLanguage::Korean,
+    }
 }
 
 /// Outside the server build there is no request to read; the client gets the
@@ -11278,6 +11292,7 @@ fn example_index(msg: &Msg) -> usize {
         // </15.2>
         Msg::Verbatim(_) => 2588,
         Msg::FormRejectedText(_) => 2589,
+        Msg::PreviewPressChanged => 2590,
     }
 }
 
@@ -12757,6 +12772,10 @@ mod tests {
             (
                 Msg::ShareFailChanged,
                 "This preview changed after another update in the topic. Review the updated preview and share again.",
+            ),
+            (
+                Msg::PreviewPressChanged,
+                "The preview changed while you pressed Share, so nothing was shared. Review the updated preview and press Share again.",
             ),
             (
                 Msg::ShareFailDenied,

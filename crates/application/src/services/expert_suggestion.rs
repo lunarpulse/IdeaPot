@@ -48,6 +48,9 @@ pub struct SuggestExpertRecipientsRequest<'a> {
     pub question: String,
     pub model_id: &'a str,
     pub input_budget: Option<u32>,
+    /// The screen language, read when the command first runs; never part of
+    /// the command's digest.
+    pub answer_language: crate::AnswerLanguage,
 }
 
 /// One suggested candidate, in the model's order, with the model's reason.
@@ -128,6 +131,7 @@ pub async fn suggest_expert_recipients(
         question,
         model_id,
         input_budget,
+        answer_language,
     } = request;
     let owner = require_human(principal)?;
     let question = question.trim().to_owned();
@@ -267,7 +271,10 @@ pub async fn suggest_expert_recipients(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            instructions: INSTRUCTIONS.to_owned(),
+            instructions: super::context_assembler::with_answer_language(
+                INSTRUCTIONS.to_owned(),
+                answer_language,
+            ),
             data,
             purpose: EXPERT_SUGGESTION_PURPOSE.to_owned(),
             topic_id,

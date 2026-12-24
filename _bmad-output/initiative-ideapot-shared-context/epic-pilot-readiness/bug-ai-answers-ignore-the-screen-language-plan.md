@@ -3,14 +3,14 @@ title: '13.24 AI output follows the screen language'
 type: 'bugfix'
 ticket: '24'
 created: '2026-12-24'
-status: 'draft'
-baseline_revision: ''
+status: 'in-review'
+baseline_revision: '96c8ba1'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -54,11 +54,11 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `crates/application/src/services/context_assembler.rs` -- one function that adds the language sentence; one constant per language.
-- [ ] the seven services -- take the language with the request and add the sentence once; the digest does not change.
-- [ ] `crates/web/src/` server functions -- pass the request's language.
-- [ ] application tests -- for each purpose, exactly one sentence of the right language and equal data for both languages; a repeated command after a switch returns the first result with no call; an automatic run uses one language in all steps.
-- [ ] one e2e test with the fake model on a Korean screen, if the fake model can show its instructions; otherwise the application tests carry it and the notes say so.
+- [x] `crates/application/src/services/context_assembler.rs` -- one function that adds the language sentence; one constant per language.
+- [x] the seven services -- take the language with the request and add the sentence once; the digest does not change.
+- [x] `crates/web/src/` server functions -- pass the request's language.
+- [x] application tests -- for each purpose, exactly one sentence of the right language and equal data for both languages; a repeated command after a switch returns the first result with no call; an automatic run uses one language in all steps.
+- [x] (no e2e test: the application and server tests carry it) one e2e test with the fake model on a Korean screen, if the fake model can show its instructions; otherwise the application tests carry it and the notes say so.
 
 **Acceptance Criteria:**
 - Given each AI purpose and each language, when the request is assembled, then the instructions hold exactly one language sentence and the data part is the same for both languages.
@@ -70,6 +70,16 @@ context: []
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1 (quick lens, 2026-12-24).
+
+| Verdict | Route | Finding | Fix or reason |
+|---|---|---|---|
+| medium | patch | the sentence contradicted the rule never to follow requests in the input | only the member's current question may ask for another language |
+| medium | patch | nothing checked that the screen's cookie reaches the model | a server test for a streamed job and the expert suggestion |
+| medium | patch | the three-step test ran one order of languages only | both orders, with equal data |
+| low | reject | a command that dies between steps and is repeated from a screen in the other language finishes in that language | needs a crash and a language switch; costs one text in the other language; storing it would change the receipts of three stores |
+| high | patch (from verification) | the application crate used the screen locale, which only the web layer may know | an answer-language type of its own, mapped once in the web layer |
 
 ## Design Notes
 

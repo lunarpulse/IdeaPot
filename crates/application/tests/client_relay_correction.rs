@@ -2549,6 +2549,7 @@ async fn ai_outputs_never_go_stale_and_never_read_the_correction() {
         },
         &human(OWNER),
         AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.command(),
             question: "Who signs off on the pilot?".into(),

@@ -275,6 +275,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
                 &first_ports,
                 principal_for_questions.as_ref(),
                 ideapot_application::AskQuestionRequest {
+                    answer_language: ideapot_application::AnswerLanguage::English,
                     session_id,
                     command_id: Uuid::from_u128(52),
                     question: "private question".into(),
@@ -288,6 +289,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
                 &concurrent_ports,
                 principal_for_questions.as_ref(),
                 ideapot_application::AskQuestionRequest {
+                    answer_language: ideapot_application::AnswerLanguage::English,
                     session_id,
                     command_id: Uuid::from_u128(52),
                     question: "private question".into(),
@@ -401,6 +403,7 @@ async fn pg_ai_session_cross_instance_deduplicates_and_persists_owner_scope_budg
         },
         principal.as_ref(),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: opened.session_id,
             command_id: Uuid::from_u128(55),
             question: "second private question".into(),

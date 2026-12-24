@@ -16,8 +16,8 @@ use dioxus::prelude::*;
 use ideapot_kernel::Uuid;
 use ideapot_wire::{
     AiSessionWire, ChangeKind, OwnShareWire, ShareItemsWire, ShareSelectionWire,
-    SharingContentWire, SharingExcludedWire, SharingPreviewRequestWire, SharingVersionWire,
-    SourceBoundaryWire, StopSharingWire,
+    SharingContentWire, SharingExcludedWire, SharingPreviewRequestWire, SharingPreviewWire,
+    SharingVersionWire, SourceBoundaryWire, StopSharingWire,
 };
 
 use crate::ai_output::{SharingAnswer, StaleNotice};
@@ -224,6 +224,138 @@ pub(crate) fn preview_updating(
     recipients_now: &[Uuid],
 ) -> bool {
     !loaded && reviewed.items == items_now && reviewed.recipients == recipients_now
+}
+
+/// The preview a `Share` press was made on while it was read again, kept
+/// until that read returns, with the opening of the preview it belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HeldPress {
+    request: SharingPreviewRequestWire,
+    value: SharingPreviewWire,
+    epoch: u64,
+}
+
+/// The resource's state as it stands now, read when `Share` is pressed:
+/// whether its read has settled, and the preview it holds (a failed read
+/// holds none).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LiveRead {
+    pub(crate) ready: bool,
+    pub(crate) shown: Option<(SharingPreviewRequestWire, SharingPreviewWire)>,
+}
+
+/// What a press on `Share` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PressOutcome {
+    /// Share what was drawn.
+    Share,
+    /// The read is running: keep the press until it returns.
+    Keep,
+    /// The read settled with a preview other than the one drawn: share
+    /// nothing and say so.
+    Changed,
+    /// What is chosen cannot be shared (busy, nothing or nobody chosen,
+    /// blocked, a copy not confirmed, a preview read for another choice).
+    Nothing,
+}
+
+/// One decision for every press on `Share`, from the preview drawn (the one
+/// the person looked at) and the resource as it stands now: a running read
+/// keeps the press, a settled one is compared with what was drawn.
+pub(crate) fn press_outcome(
+    busy: bool,
+    live: &LiveRead,
+    drawn: (&SharingPreviewRequestWire, &SharingPreviewWire),
+    items_now: &[ShareSelectionWire],
+    recipients_now: &[Uuid],
+    copy_confirmed: bool,
+) -> PressOutcome {
+    let (request, value) = drawn;
+    let shareable = !items_now.is_empty()
+        && copy_confirmed
+        && share_ready(
+            busy,
+            true,
+            request,
+            items_now,
+            recipients_now,
+            !value.blocks.is_empty(),
+        );
+    if !shareable {
+        return PressOutcome::Nothing;
+    }
+    if !live.ready {
+        return PressOutcome::Keep;
+    }
+    match &live.shown {
+        Some((shown_request, shown_value)) if shown_request == request && shown_value == value => {
+            PressOutcome::Share
+        }
+        Some(_) => PressOutcome::Changed,
+        None => PressOutcome::Nothing,
+    }
+}
+
+/// What a kept press becomes when the preview is read again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldOutcome {
+    /// The read is still running for the same choice.
+    Wait,
+    /// Share once, as pressed.
+    Share,
+    /// The preview differs from the one pressed on: share nothing and say so.
+    Changed,
+    /// The preview was opened again, the choice changed, `Share` is busy or
+    /// the confirmation of a copy no longer holds: the press is not used.
+    Drop,
+}
+
+/// The preview shown and the choice made now, against which a kept press is
+/// decided. `loaded` once the read returned; `epoch` is the opening of the
+/// preview now; `usable` is nothing under way and a needed copy confirmation
+/// holding.
+pub(crate) struct ReadNow<'a> {
+    pub(crate) loaded: bool,
+    pub(crate) request: &'a SharingPreviewRequestWire,
+    pub(crate) value: &'a SharingPreviewWire,
+    pub(crate) items: &'a [ShareSelectionWire],
+    pub(crate) recipients: &'a [Uuid],
+    pub(crate) epoch: u64,
+    pub(crate) usable: bool,
+}
+
+/// Decides a kept press. Only an identical preview for the identical choice
+/// in the same opening of the preview is shared.
+pub(crate) fn held_outcome(held: &HeldPress, now: &ReadNow) -> HeldOutcome {
+    if held.epoch != now.epoch
+        || held.request.items != now.items
+        || held.request.recipients != now.recipients
+    {
+        return HeldOutcome::Drop;
+    }
+    if !now.loaded {
+        return HeldOutcome::Wait;
+    }
+    if now.request != &held.request {
+        return HeldOutcome::Drop;
+    }
+    if now.value != &held.value {
+        return HeldOutcome::Changed;
+    }
+    if !now.usable {
+        return HeldOutcome::Drop;
+    }
+    HeldOutcome::Share
+}
+
+/// An edit of the choice ends a kept press and the sentence about one, as it
+/// happens: restoring the choice afterwards does not bring either back.
+fn drop_press(
+    mut held: Signal<Option<HeldPress>>,
+    mut changed_for: Signal<Option<(Vec<ShareSelectionWire>, Vec<Uuid>)>>,
+) {
+    held.set(None);
+    changed_for.set(None);
 }
 
 /// One of the member's other private items a panel preview offers under
@@ -1197,7 +1329,13 @@ fn PreviewBody(topic: Uuid, place: PreviewPlace, origin: ShareOrigin) -> Element
         let mut request = frame.detail_request;
         request.set(Some(crate::topic_frame::DetailRequest::new(target)));
     });
-    let is_ready = use_callback(move |_: ()| *preview.state().peek() == UseResourceState::Ready);
+    let live_read = use_callback(move |_: ()| LiveRead {
+        ready: *preview.state().peek() == UseResourceState::Ready,
+        shown: preview
+            .peek()
+            .as_ref()
+            .and_then(|(request, result)| Some((request.clone(), result.as_ref().ok()?.clone()))),
+    });
     let loaded = *preview.state().read() == UseResourceState::Ready;
     rsx! {
         crate::work_mode::WriteRegion {
@@ -1251,7 +1389,7 @@ fn PreviewBody(topic: Uuid, place: PreviewPlace, origin: ShareOrigin) -> Element
                             request: request.clone(),
                             value: value.clone(),
                             loaded,
-                            is_ready,
+                            live_read,
                             onfollow: move |target| follow.call(target),
                         }
                     },
@@ -1290,7 +1428,7 @@ pub(crate) fn PreviewReady(
     request: SharingPreviewRequestWire,
     value: ideapot_wire::SharingPreviewWire,
     loaded: bool,
-    is_ready: Callback<(), bool>,
+    live_read: Callback<(), LiveRead>,
     onfollow: EventHandler<String>,
 ) -> Element {
     let t = use_text();
@@ -1325,6 +1463,56 @@ pub(crate) fn PreviewReady(
         let _ = (&items_now, &recipients_now, &value);
         acknowledged.set(None);
     }));
+    // A press on `Share` while the preview is read again is kept with the
+    // preview it was made on; `changed_for` is the choice for which a kept
+    // press met a different preview.
+    let mut held = use_signal(|| None::<HeldPress>);
+    let mut changed_for = use_signal(|| None::<(Vec<ShareSelectionWire>, Vec<Uuid>)>);
+    use_effect(use_reactive!(
+        |loaded, request, value, items_now, recipients_now| {
+            let Some(kept) = held.peek().clone() else {
+                return;
+            };
+            let key = (
+                items_now.clone(),
+                recipients_now.clone(),
+                value.expected_versions.clone(),
+            );
+            let copy_confirmed = online_boundaries(&value.content).is_empty()
+                || acknowledgement_holds(acknowledged.peek().as_ref(), &key);
+            match held_outcome(
+                &kept,
+                &ReadNow {
+                    loaded,
+                    request: &request,
+                    value: &value,
+                    items: &items_now,
+                    recipients: &recipients_now,
+                    epoch: *sharing.epoch.peek(),
+                    usable: !*sharing.busy.peek() && copy_confirmed,
+                },
+            ) {
+                HeldOutcome::Wait => {}
+                HeldOutcome::Drop => held.set(None),
+                HeldOutcome::Changed => {
+                    held.set(None);
+                    changed_for.set(Some((items_now, recipients_now)));
+                }
+                HeldOutcome::Share => {
+                    held.set(None);
+                    let proposed = share_request(
+                        sharing.retry.peek().clone(),
+                        topic,
+                        &request,
+                        &value.expected_versions,
+                    );
+                    sharing.share(proposed);
+                }
+            }
+        }
+    ));
+    let press_changed =
+        changed_for.read().as_ref() == Some(&(items_now.clone(), recipients_now.clone()));
     let has_copy = !boundaries.is_empty();
     let confirmed = acknowledgement_holds(acknowledged.read().as_ref(), &acknowledgement_key);
     let unconfirmed_copy = !boundaries.is_empty() && !confirmed;
@@ -1332,6 +1520,62 @@ pub(crate) fn PreviewReady(
         || unconfirmed_copy
         || !share_ready(busy, loaded, &request, &items_now, &recipients_now, blocked);
     let updating = preview_updating(loaded, &request, &items_now, &recipients_now);
+    // Every press on `Share`, ready or not, is decided by `press_outcome` from
+    // the preview drawn and the resource as it stands at the press.
+    let press = {
+        let request = request.clone();
+        let value = value.clone();
+        std::rc::Rc::new(move || {
+            let items_now = sharing.selection.peek().clone();
+            let recipients_now = sharing.recipients.peek().clone();
+            // The confirmation is read as it stands now, never as it stood
+            // when this was drawn.
+            let key = (
+                items_now.clone(),
+                recipients_now.clone(),
+                value.expected_versions.clone(),
+            );
+            let copy_confirmed =
+                !has_copy || acknowledgement_holds(acknowledged.peek().as_ref(), &key);
+            let (mut held, mut changed_for) = (held, changed_for);
+            changed_for.set(None);
+            // Read out before the match: a guard held across it would still be
+            // borrowed when the share sets `busy`.
+            let busy_now = *sharing.busy.peek();
+            let live = live_read.call(());
+            match press_outcome(
+                busy_now,
+                &live,
+                (&request, &value),
+                &items_now,
+                &recipients_now,
+                copy_confirmed,
+            ) {
+                PressOutcome::Nothing => {}
+                PressOutcome::Keep => {
+                    if held.peek().is_none() {
+                        held.set(Some(HeldPress {
+                            request: request.clone(),
+                            value: value.clone(),
+                            epoch: *sharing.epoch.peek(),
+                        }));
+                    }
+                }
+                PressOutcome::Changed => {
+                    changed_for.set(Some((items_now, recipients_now)));
+                }
+                PressOutcome::Share => {
+                    let proposed = share_request(
+                        sharing.retry.peek().clone(),
+                        topic,
+                        &request,
+                        &value.expected_versions,
+                    );
+                    sharing.share(proposed);
+                }
+            }
+        })
+    };
     rsx! {
         h3 { "{t.get(Msg::SelectedContent)}" }
         for (index, content) in value.content.iter().enumerate() {
@@ -1390,6 +1634,7 @@ pub(crate) fn PreviewReady(
                                 disabled,
                                 onchange: move |event: FormEvent| {
                                     if !disabled {
+                                        drop_press(held, changed_for);
                                         sharing.also_share(item.clone(), event.checked());
                                     }
                                 },
@@ -1418,7 +1663,10 @@ pub(crate) fn PreviewReady(
                                 id: "sharing-recipient-{index + 1}",
                                 label: candidate.handle.clone(),
                                 checked: recipients_now.contains(&id),
-                                onchange: move |event: FormEvent| toggle(sharing.recipients, id, event.checked()),
+                                onchange: move |event: FormEvent| {
+                                    drop_press(held, changed_for);
+                                    toggle(sharing.recipients, id, event.checked());
+                                },
                             }
                         }
                     }
@@ -1462,6 +1710,7 @@ pub(crate) fn PreviewReady(
                                     onclick: {
                                         let id = block.recipient_id;
                                         move |_| {
+                                            drop_press(held, changed_for);
                                             let mut recipients = sharing.recipients;
                                             recipients.write().retain(|recipient| recipient != &id);
                                         }
@@ -1494,6 +1743,13 @@ pub(crate) fn PreviewReady(
         if let Some((tone, message)) = failure {
             FeedbackMessage { id: "sharing-failure", tone, text: t.get(message).into_owned() }
         }
+        if press_changed {
+            FeedbackMessage {
+                id: "sharing-press-changed",
+                tone: Tone::Warning,
+                text: t.get(Msg::PreviewPressChanged).into_owned(),
+            }
+        }
         PreviewActions {
             ActionControl {
                 id: "share-confirm",
@@ -1503,37 +1759,13 @@ pub(crate) fn PreviewReady(
                 busy_label: t.get(Msg::AskWorking).into_owned(),
                 blocked: share_blocked,
                 described_by: "sharing-reason",
-                onclick: move |_| {
-                    let items_now = sharing.selection.peek().clone();
-                    // The confirmation is read as it stands now, never as it
-                    // stood when this was drawn.
-                    let live_key = (
-                        items_now.clone(),
-                        sharing.recipients.peek().clone(),
-                        value.expected_versions.clone(),
-                    );
-                    let copy_confirmed =
-                        acknowledgement_holds(acknowledged.peek().as_ref(), &live_key);
-                    if items_now.is_empty()
-                        || (has_copy && !copy_confirmed)
-                        || !share_ready(
-                        *sharing.busy.peek(),
-                        is_ready.call(()),
-                        &request,
-                        &items_now,
-                        &sharing.recipients.peek(),
-                        !value.blocks.is_empty(),
-                        )
-                    {
-                        return;
-                    }
-                    let proposed = share_request(
-                        sharing.retry.peek().clone(),
-                        topic,
-                        &request,
-                        &value.expected_versions,
-                    );
-                    sharing.share(proposed);
+                onblocked: {
+                    let press = press.clone();
+                    move |_| press()
+                },
+                onclick: {
+                    let press = press.clone();
+                    move |_| press()
                 },
             }
         }
@@ -2732,6 +2964,219 @@ mod tests {
         }
     }
 
+    fn read_value(body: &str) -> SharingPreviewWire {
+        SharingPreviewWire {
+            content: Vec::new(),
+            candidates: Vec::new(),
+            recipients: Vec::new(),
+            excluded: SharingExcludedWire::default(),
+            blocks: Vec::new(),
+            expected_versions: vec![SharingVersionWire {
+                token: body.to_owned(),
+            }],
+        }
+    }
+
+    fn pressed_on() -> HeldPress {
+        HeldPress {
+            request: reviewed(),
+            value: read_value("a"),
+            epoch: 4,
+        }
+    }
+
+    #[test]
+    fn a_kept_press_is_used_only_for_the_identical_preview_choice_and_opening() {
+        let (items, recipients) = (vec![turn()], vec![id(2)]);
+        let decide = |loaded,
+                      request: &SharingPreviewRequestWire,
+                      value: &SharingPreviewWire,
+                      items: &[ShareSelectionWire],
+                      recipients: &[Uuid],
+                      epoch,
+                      usable| {
+            held_outcome(
+                &pressed_on(),
+                &ReadNow {
+                    loaded,
+                    request,
+                    value,
+                    items,
+                    recipients,
+                    epoch,
+                    usable,
+                },
+            )
+        };
+        let same = read_value("a");
+        assert_eq!(
+            decide(false, &reviewed(), &same, &items, &recipients, 4, true),
+            HeldOutcome::Wait,
+            "still reading"
+        );
+        assert_eq!(
+            decide(true, &reviewed(), &same, &items, &recipients, 4, true),
+            HeldOutcome::Share,
+            "the same preview"
+        );
+        assert_eq!(
+            decide(true, &reviewed(), &same, &items, &recipients, 5, true),
+            HeldOutcome::Drop,
+            "the preview was opened again"
+        );
+        assert_eq!(
+            decide(false, &reviewed(), &same, &items, &recipients, 5, true),
+            HeldOutcome::Drop,
+            "opened again while reading"
+        );
+        assert_eq!(
+            decide(
+                true,
+                &reviewed(),
+                &read_value("b"),
+                &items,
+                &recipients,
+                4,
+                true
+            ),
+            HeldOutcome::Changed,
+            "a different preview"
+        );
+        let mut other_candidates = read_value("a");
+        other_candidates
+            .candidates
+            .push(ideapot_wire::SharingRecipientWire {
+                principal_id: id(9),
+                handle: "late".into(),
+            });
+        assert_eq!(
+            decide(
+                true,
+                &reviewed(),
+                &other_candidates,
+                &items,
+                &recipients,
+                4,
+                true
+            ),
+            HeldOutcome::Changed,
+            "another candidate"
+        );
+        assert_eq!(
+            decide(true, &reviewed(), &same, &[insight()], &recipients, 4, true),
+            HeldOutcome::Drop,
+            "another item chosen"
+        );
+        assert_eq!(
+            decide(false, &reviewed(), &same, &items, &[id(3)], 4, true),
+            HeldOutcome::Drop,
+            "another recipient chosen while reading"
+        );
+        let mut elsewhere = reviewed();
+        elsewhere.recipients = vec![id(3)];
+        assert_eq!(
+            decide(true, &elsewhere, &same, &items, &recipients, 4, true),
+            HeldOutcome::Drop,
+            "the read was for another request"
+        );
+        assert_eq!(
+            decide(true, &reviewed(), &same, &items, &recipients, 4, false),
+            HeldOutcome::Drop,
+            "busy or the copy confirmation no longer holds"
+        );
+    }
+
+    #[test]
+    fn a_choice_changed_and_restored_is_not_the_choice_that_was_pressed_on() {
+        // The lists are equal again, so the decision cannot tell: the edit
+        // itself ends the press (`drop_press`); an edit that did not reach
+        // it leaves a press only the same opening can use.
+        let (items, recipients) = (vec![turn()], vec![id(2)]);
+        let mut held = pressed_on();
+        held.epoch = 7;
+        let now = |epoch| ReadNow {
+            loaded: true,
+            request: &held.request,
+            value: &held.value,
+            items: &items,
+            recipients: &recipients,
+            epoch,
+            usable: true,
+        };
+        assert_eq!(held_outcome(&held, &now(7)), HeldOutcome::Share);
+        assert_eq!(held_outcome(&held, &now(8)), HeldOutcome::Drop);
+    }
+
+    #[test]
+    fn a_press_is_decided_from_the_preview_drawn_and_the_read_as_it_stands() {
+        let (items, recipients) = (vec![turn()], vec![id(2)]);
+        let (request, drawn) = (reviewed(), read_value("a"));
+        let running = LiveRead {
+            ready: false,
+            shown: Some((request.clone(), drawn.clone())),
+        };
+        let settled = |value: &SharingPreviewWire| LiveRead {
+            ready: true,
+            shown: Some((request.clone(), value.clone())),
+        };
+        let decide =
+            |busy, live: &LiveRead, items: &[ShareSelectionWire], recipients: &[Uuid], copy| {
+                press_outcome(busy, live, (&request, &drawn), items, recipients, copy)
+            };
+        assert_eq!(
+            decide(false, &running, &items, &recipients, true),
+            PressOutcome::Keep
+        );
+        assert_eq!(
+            decide(false, &settled(&drawn), &items, &recipients, true),
+            PressOutcome::Share
+        );
+        assert_eq!(
+            decide(false, &settled(&read_value("b")), &items, &recipients, true),
+            PressOutcome::Changed,
+            "settled with another preview since it was drawn"
+        );
+        assert_eq!(
+            decide(
+                false,
+                &LiveRead {
+                    ready: true,
+                    shown: None
+                },
+                &items,
+                &recipients,
+                true
+            ),
+            PressOutcome::Nothing,
+            "failed read"
+        );
+        assert_eq!(
+            decide(true, &running, &items, &recipients, true),
+            PressOutcome::Nothing,
+            "busy"
+        );
+        assert_eq!(
+            decide(false, &running, &[insight()], &recipients, true),
+            PressOutcome::Nothing,
+            "another choice"
+        );
+        assert_eq!(
+            decide(false, &running, &items, &[id(3)], true),
+            PressOutcome::Nothing,
+            "other recipients"
+        );
+        assert_eq!(
+            decide(false, &running, &items, &recipients, false),
+            PressOutcome::Nothing,
+            "copy not confirmed"
+        );
+        assert_eq!(
+            decide(false, &running, &[], &recipients, true),
+            PressOutcome::Nothing,
+            "nothing chosen"
+        );
+    }
+
     #[test]
     fn share_waits_for_a_matching_ready_preview() {
         let (items, recipients) = (vec![turn()], vec![id(2)]);
@@ -2990,7 +3435,10 @@ mod tests {
             let mut failure = frame.sharing.failure;
             failure.set(props.failure.clone());
         });
-        let is_ready = use_callback(|_: ()| true);
+        let live_read = use_callback(|_: ()| LiveRead {
+            ready: true,
+            shown: None,
+        });
         rsx! {
             PreviewReady {
                 topic: id(1),
@@ -3003,7 +3451,7 @@ mod tests {
                 },
                 value: props.value.clone(),
                 loaded: props.loaded,
-                is_ready,
+                live_read,
                 onfollow: move |_: String| {},
             }
         }
@@ -3538,7 +3986,10 @@ mod tests {
             recipients.set(vec![id(20)]);
             *slot.borrow_mut() = Some((frame.sharing, value));
         });
-        let is_ready = use_callback(|_: ()| true);
+        let live_read = use_callback(|_: ()| LiveRead {
+            ready: true,
+            shown: None,
+        });
         rsx! {
             PreviewReady {
                 topic: id(1),
@@ -3551,7 +4002,7 @@ mod tests {
                 },
                 value: value(),
                 loaded: true,
-                is_ready,
+                live_read,
                 onfollow: move |_: String| {},
             }
         }

@@ -723,6 +723,7 @@ impl Prepared {
                     &ports,
                     &principal,
                     ComposeSummaryRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id,
                         command_id,
                         turn_ids: vec![Uuid::parse_str(&self.turn_id).expect("turn id")],
@@ -738,6 +739,7 @@ impl Prepared {
                     &ports,
                     &principal,
                     CheckBreadthDepthRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id,
                         command_id,
                         areas: vec![CheckArea {
@@ -755,6 +757,7 @@ impl Prepared {
                     &ports,
                     &principal,
                     SuggestWordingClarificationRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id,
                         command_id,
                         topic_version: self.versions.0,
@@ -770,6 +773,7 @@ impl Prepared {
                     &ports,
                     &principal,
                     SuggestClaimDraftRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id,
                         command_id,
                         materials: self.materials.clone(),
@@ -789,6 +793,7 @@ impl Prepared {
                     },
                     &principal,
                     ideapot_application::services::automatic_questions::StartAutomaticQuestionsRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id,
                         command_id,
                         model_id: "test-model",

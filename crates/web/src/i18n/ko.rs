@@ -967,6 +967,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::Shared => "공유했습니다.".into(),
         Msg::ShareItemGone => "공유하려던 항목을 더는 공유할 수 없습니다. 아무것도 공유되지 않았습니다.".into(),
         Msg::ShareFailStale => "근거가 바뀌었습니다 — 사용하기 전에 다시 만드세요. 질문을 다시 하거나 지금의 입력으로 새 요약을 만드세요.".into(),
+        Msg::PreviewPressChanged => "공유를 누르는 사이 미리보기가 바뀌어 아무것도 공유하지 않았습니다. 바뀐 미리보기를 확인하고 공유를 다시 누르세요.".into(),
         Msg::ShareFailChanged => "사안의 다른 변경으로 미리보기가 바뀌었습니다. 바뀐 미리보기를 확인하고 다시 공유하세요.".into(),
         Msg::ShareFailDenied => "공유되지 않았습니다: 수신자가 모든 입력에 접근할 수 없습니다. 미리보기를 다시 확인하세요.".into(),
         Msg::ShareFailUnknown => "공유 결과를 확인하지 못했습니다. 선택은 그대로 있으며, 다시 시도하면 같은 요청으로 확인합니다.".into(),

@@ -179,6 +179,9 @@ pub struct CheckBreadthDepthRequest<'a> {
     pub areas: Vec<CheckArea>,
     pub model_id: &'a str,
     pub input_budget: Option<u32>,
+    /// The screen language, read when the command first runs; never part of
+    /// the command's digest.
+    pub answer_language: crate::AnswerLanguage,
 }
 
 /// Runs the owner's breadth and depth check. Judgement order, errors, budget,
@@ -218,6 +221,7 @@ pub async fn check_breadth_depth_with_progress(
         areas,
         model_id,
         input_budget,
+        answer_language,
     } = request;
     let owner = principal_id(principal)?;
     let areas = validate_areas(areas)?;
@@ -625,7 +629,10 @@ pub async fn check_breadth_depth_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            instructions: context.instructions,
+            instructions: super::context_assembler::with_answer_language(
+                context.instructions,
+                answer_language,
+            ),
             data: context.data,
             purpose: BREADTH_DEPTH_CHECK_PURPOSE.to_owned(),
             topic_id: view.state.topic_id,

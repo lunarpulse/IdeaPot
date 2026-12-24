@@ -287,6 +287,7 @@ impl Fixture {
             },
             &principal(self.owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: self.ids.next_uuid(),
                 question: question.into(),
@@ -317,6 +318,7 @@ impl Fixture {
             },
             &principal(self.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: self.ids.next_uuid(),
                 turn_ids: vec![turn],
@@ -858,6 +860,7 @@ impl Fixture {
             },
             &principal(self.owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: command,
                 question: "What should we examine next?".into(),
@@ -890,6 +893,7 @@ impl Fixture {
             },
             &principal(self.owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: command,
                 question: "What should we examine next?".into(),
@@ -1112,6 +1116,7 @@ async fn hidden_citation_keeps_objection_reason_without_material_identity_or_sou
             },
             &principal(f.member),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: f.ids.next_uuid(),
                 question: "Examine this objection".into(),
@@ -1616,6 +1621,7 @@ async fn hidden_citation_revision_during_objection_inference_does_not_cause_conf
         },
         &principal(f.member),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.ids.next_uuid(),
             question: "Investigate the concern".into(),
@@ -1717,6 +1723,7 @@ async fn late_grants_to_objection_or_claim_evidence_conflict_but_hidden_activity
             &ports,
             &member,
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: f.ids.next_uuid(),
                 question: "Examine the recorded objection".into(),
@@ -2833,6 +2840,7 @@ async fn clarification_persists_in_evidence_receipt_and_replay_without_another_d
         },
         &principal(f.member),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.ids.next_uuid(),
             question: "Read another member's private clarification".into(),
@@ -2972,7 +2980,10 @@ async fn clarification_follows_objection_frame_without_changing_lineage_budget_o
                 .instructions
                 .starts_with(FACILITATION_MODE_PROMPT_LINE));
         } else {
-            assert!(request.instructions.is_empty());
+            assert_eq!(
+                request.instructions,
+                format!("{}\n", ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN)
+            );
         }
         let view = f.view(session).await;
         let provenance = view.turns[0].provenance.as_ref().unwrap().clone();

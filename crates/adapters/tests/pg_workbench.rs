@@ -620,6 +620,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         },
         &principal,
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session.session_id,
             command_id: Uuid::new_v4(),
             question: "What is the purpose?".into(),
@@ -676,6 +677,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         },
         &principal,
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session.session_id,
             command_id: question_id,
             question: "Which perspectives are missing?".into(),
@@ -742,6 +744,7 @@ async fn pg_workbench_rebuild_preserves_privacy_and_revised_purpose_supports_ai_
         },
         &principal,
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session.session_id,
             command_id: question_id,
             question: "Which perspectives are missing?".into(),

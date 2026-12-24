@@ -283,6 +283,7 @@ impl World {
             &self.ports(model),
             &human(OWNER),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session,
                 command_id: self.command(),
                 question: question.into(),
@@ -303,10 +304,29 @@ impl World {
         command: Uuid,
         question: &str,
     ) -> Result<ideapot_application::ExpertRecipientSuggestion, Error> {
+        self.suggest_in(
+            ideapot_application::AnswerLanguage::English,
+            model,
+            principal,
+            command,
+            question,
+        )
+        .await
+    }
+
+    async fn suggest_in(
+        &self,
+        answer_language: ideapot_application::AnswerLanguage,
+        model: &Model,
+        principal: u128,
+        command: Uuid,
+        question: &str,
+    ) -> Result<ideapot_application::ExpertRecipientSuggestion, Error> {
         suggest_expert_recipients(
             &self.ports(model),
             &human(principal),
             SuggestExpertRecipientsRequest {
+                answer_language,
                 session_id: self.session,
                 command_id: command,
                 question: question.into(),
@@ -545,4 +565,36 @@ async fn the_deterministic_list_is_unchanged_by_a_suggestion() {
         before.iter().map(|c| c.handle.as_str()).collect::<Vec<_>>(),
         ["alpha", "zed"]
     );
+}
+
+#[tokio::test]
+async fn a_suggestion_names_the_screen_language_once_and_keeps_the_data() {
+    use ideapot_application::AnswerLanguage;
+    let w = World::new(4, true).await;
+    let model = Model::new(ranked(&[(EXPERT, "Reviews the pilot evidence")]));
+    for answer_language in [AnswerLanguage::English, AnswerLanguage::Korean] {
+        w.suggest_in(answer_language, &model, OWNER, w.command(), "Who knows?")
+            .await
+            .unwrap();
+    }
+    let requests = model.sent.lock().clone();
+    assert_eq!(requests.len(), 2);
+    let count = |text: &str, sentence: &str| text.matches(sentence).count();
+    for (request, en, ko) in [(&requests[0], 1, 0), (&requests[1], 0, 1)] {
+        assert_eq!(
+            count(
+                &request.instructions,
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN
+            ),
+            en
+        );
+        assert_eq!(
+            count(
+                &request.instructions,
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO
+            ),
+            ko
+        );
+    }
+    assert_eq!(requests[0].data, requests[1].data);
 }

@@ -108,6 +108,7 @@ impl CommitPort for CountingCommit {
 
 fn ask_request(session: Uuid, command: u128, question: &str) -> AskQuestionRequest<'static> {
     AskQuestionRequest {
+        answer_language: crate::AnswerLanguage::English,
         session_id: session,
         command_id: fixture_uuid(command),
         question: question.into(),
@@ -120,6 +121,7 @@ fn ask_request(session: Uuid, command: u128, question: &str) -> AskQuestionReque
 
 fn summary_request(turn: Uuid) -> ComposeSummaryRequest<'static> {
     ComposeSummaryRequest {
+        answer_language: crate::AnswerLanguage::English,
         session_id: OWNER_SESSION,
         command_id: fixture_uuid(SUMMARY),
         turn_ids: vec![turn],

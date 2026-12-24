@@ -279,6 +279,7 @@ impl World {
             },
             &human(id(who)),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: self.command(),
                 question: question.into(),

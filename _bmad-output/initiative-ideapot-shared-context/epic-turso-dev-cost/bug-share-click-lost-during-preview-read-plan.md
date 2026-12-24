@@ -3,14 +3,14 @@ title: '17.8 A Share press during a preview read has a result'
 type: 'bugfix'
 ticket: '8'
 created: '2026-12-24'
-status: 'draft'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '96c8ba1'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -52,11 +52,11 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `crates/web/src/sharing_preview.rs` -- keep a press with the preview value and choice it was made on; use or drop it when the read settles.
-- [ ] the catalogue -- one sentence in both languages.
-- [ ] `crates/web` tests -- the decision (same, different, failed, choice changed) as a pure function.
-- [ ] `e2e/sharing.spec.ts` -- hold the preview read, press Share, then release: once with the same answer (one share request), once with a changed one (no request, the sentence, a second press shares).
-- [ ] `README.md` -- the known-results row of the lost `Share` click.
+- [x] `crates/web/src/sharing_preview.rs` -- keep a press with the preview value and choice it was made on; use or drop it when the read settles.
+- [x] the catalogue -- one sentence in both languages.
+- [x] `crates/web` tests -- the decision (same, different, failed, choice changed) as a pure function.
+- [x] `e2e/sharing.spec.ts` -- hold the preview read, press Share, then release: once with the same answer (one share request), once with a changed one (no request, the sentence, a second press shares).
+- [x] `README.md` -- the known-results row of the lost `Share` click.
 
 **Acceptance Criteria:**
 - Given a held read, when Share is pressed and the same preview returns, then exactly one share request is sent.
@@ -68,6 +68,23 @@ context: []
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1 (quick lens, 2026-12-24). All four findings were routed to `patch` and fixed.
+
+| Verdict | Finding | Fix |
+|---|---|---|
+| high | a kept press could share from a preview that was closed and opened again | the press is bound to one opening |
+| high | a recipient switched off and on again before the page noticed left the press alive | every edit of the choice drops it at once |
+| medium | a press at the edge between ready and reading was still lost | both paths go through one decision on the preview shown and the live state |
+| low | the "preview changed" sentence came back after an edit was undone | cleared on the first edit |
+
+## Auto Run Result
+
+**Summary.** A press on Share while the preview reads again is kept. It shares once if the preview is unchanged; otherwise nothing is shared and the page says that the preview changed.
+
+**Verification (2026-12-24; exit status 0).** With the change switched off, the new tests in `sharing.spec.ts` and `private-panel-usability.spec.ts` failed. With it: `sharing.spec.ts`, `private-panel-usability.spec.ts`, `connector-sharing.spec.ts` and `deletion-dependents.spec.ts` on both backends; full suite on PostgreSQL (384 passed) and serial on Turso (384 passed); web tests, both clippy runs and `cargo xtask verify`.
+
+**Residual.** Any write in the topic changes the versions, so when another member is active the person presses twice. That is the safe side.
 
 ## Design Notes
 

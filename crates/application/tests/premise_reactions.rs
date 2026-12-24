@@ -1282,6 +1282,7 @@ async fn ai_derivatives_never_react_to_a_premise_advance() {
         },
         &human(OWNER),
         AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.command(),
             question: "Which decisions are written down?".into(),

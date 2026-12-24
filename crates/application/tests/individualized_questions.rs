@@ -923,6 +923,7 @@ impl World {
             },
             &human(OWNER),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session,
                 command_id: self.command(),
                 question: question.into(),
@@ -948,6 +949,7 @@ impl World {
             },
             &human(OWNER),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session,
                 command_id: self.command(),
                 turn_ids: vec![turn_id],
@@ -977,6 +979,7 @@ impl World {
             },
             &human(who),
             ideapot_application::CheckBreadthDepthRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: self.command(),
                 areas,

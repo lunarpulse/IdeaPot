@@ -68,6 +68,10 @@ pub fn ActionControl(
     #[props(default)] stays_in_simple: bool,
     #[props(default)] steady: bool,
     #[props(default)] onclick: Option<EventHandler<MouseEvent>>,
+    /// Called instead of `onclick` for a press on a blocked (not busy)
+    /// control, which `onclick` never receives.
+    #[props(default)]
+    onblocked: Option<EventHandler<MouseEvent>>,
     #[props(default)] onmounted: Option<EventHandler<MountedEvent>>,
 ) -> Element {
     let simple = crate::work_mode::use_simple_view();
@@ -117,6 +121,9 @@ pub fn ActionControl(
             onclick: move |event| {
                 if blocked || busy {
                     event.prevent_default();
+                    if let (true, false, Some(handler)) = (blocked, busy, onblocked) {
+                        handler.call(event);
+                    }
                     return;
                 }
                 if let Some(handler) = onclick {

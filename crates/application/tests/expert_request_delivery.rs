@@ -222,6 +222,7 @@ impl World {
             },
             &human(id(OWNER)),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session,
                 command_id: self.command(),
                 question: question.into(),
@@ -590,6 +591,7 @@ async fn requests_from_every_session_in_the_topic_reach_the_recipient() {
         },
         &colleague,
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: opened.session_id,
             command_id: w.command(),
             question: "colleague question".into(),

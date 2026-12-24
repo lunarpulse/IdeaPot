@@ -444,10 +444,29 @@ impl World {
         budget: Option<u32>,
         workbench: &dyn WorkbenchReadPort,
     ) -> Result<AiSessionResult, Error> {
+        self.draft_in(
+            ideapot_application::AnswerLanguage::English,
+            command,
+            materials,
+            budget,
+            workbench,
+        )
+        .await
+    }
+
+    async fn draft_in(
+        &self,
+        answer_language: ideapot_application::AnswerLanguage,
+        command: Uuid,
+        materials: Vec<MaterialCitationWire>,
+        budget: Option<u32>,
+        workbench: &dyn WorkbenchReadPort,
+    ) -> Result<AiSessionResult, Error> {
         suggest_claim_draft_with_progress(
             &self.ports(workbench),
             &human(REQUESTER),
             SuggestClaimDraftRequest {
+                answer_language,
                 session_id: self.session,
                 command_id: command,
                 materials,
@@ -527,7 +546,13 @@ async fn a_valid_draft_is_private_exactly_located_and_records_every_received_pin
     let request = w.model.requests.lock()[0].clone();
     assert_eq!(request.purpose, "claim-draft-proposal");
     assert!(request.data.starts_with(CLAIM_DRAFT_SOURCE_FRAME_PREFIX));
-    assert_eq!(request.instructions, CLAIM_DRAFT_INSTRUCTIONS);
+    assert_eq!(
+        request.instructions,
+        format!(
+            "{CLAIM_DRAFT_INSTRUCTIONS}\n{}\n",
+            ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN
+        )
+    );
     assert!(!request.data.contains(CLAIM_DRAFT_INSTRUCTIONS));
     let framed: usize = frames(&request.data)
         .expect("frames")
@@ -863,6 +888,7 @@ async fn forged_inaccessible_or_changed_selections_never_reach_the_provider() {
         &w.ports(w.store.as_ref()),
         &human(OTHER),
         SuggestClaimDraftRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: w.session,
             command_id: w.command(),
             materials: w.pins(&[w.one]),
@@ -882,6 +908,7 @@ async fn forged_inaccessible_or_changed_selections_never_reach_the_provider() {
             },
         },
         SuggestClaimDraftRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: w.session,
             command_id: w.command(),
             materials: w.pins(&[w.one]),
@@ -1283,4 +1310,62 @@ async fn replaying_a_draft_after_a_deletion_request_returns_no_text() {
     );
     assert_eq!(w.model.calls(), 1, "no second call");
     assert_eq!(w.debited().await, 1, "no second debit");
+}
+
+#[tokio::test]
+async fn a_draft_names_the_screen_language_once_and_a_replay_ignores_a_switch() {
+    use ideapot_application::AnswerLanguage;
+    let w = World::new(true).await;
+    let pins = w.pins(&[w.two, w.one]);
+    let command = w.command();
+    let first = w
+        .draft_in(
+            AnswerLanguage::English,
+            command,
+            pins.clone(),
+            Some(BUDGET),
+            w.store.as_ref(),
+        )
+        .await
+        .expect("English draft");
+    w.draft_in(
+        AnswerLanguage::Korean,
+        w.command(),
+        pins.clone(),
+        Some(BUDGET),
+        w.store.as_ref(),
+    )
+    .await
+    .expect("Korean draft");
+    let replayed = w
+        .draft_in(
+            AnswerLanguage::Korean,
+            command,
+            pins,
+            Some(BUDGET),
+            w.store.as_ref(),
+        )
+        .await
+        .expect("replay after a switch");
+    assert_eq!(replayed, first);
+    let requests = w.model.requests.lock().clone();
+    assert_eq!(requests.len(), 2);
+    let count = |text: &str, sentence: &str| text.matches(sentence).count();
+    for (request, en, ko) in [(&requests[0], 1, 0), (&requests[1], 0, 1)] {
+        assert_eq!(
+            count(
+                &request.instructions,
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN
+            ),
+            en
+        );
+        assert_eq!(
+            count(
+                &request.instructions,
+                ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO
+            ),
+            ko
+        );
+    }
+    assert_eq!(requests[0].data, requests[1].data);
 }

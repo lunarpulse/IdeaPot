@@ -1270,6 +1270,7 @@ async fn summary_uses_selected_turn_only_and_debits_once_on_retry() {
             },
             &principal(owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: Uuid::from_u128(77),
                 turn_ids: vec![Uuid::from_u128(61)],
@@ -1332,6 +1333,7 @@ async fn summary_rejects_unknown_material_before_model_or_commit() {
         },
         &principal(owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             turn_ids: vec![Uuid::from_u128(61)],
@@ -1418,6 +1420,7 @@ async fn summary_sends_selected_material_title_and_body_to_model_but_excludes_un
         },
         &principal(reader.owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             turn_ids: vec![Uuid::from_u128(61)],
@@ -1521,6 +1524,7 @@ async fn summary_rejects_existing_private_material_before_protected_reads_model_
         },
         &principal(reader.owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             turn_ids: vec![Uuid::from_u128(61)],
@@ -1652,6 +1656,7 @@ async fn summary_with_pdf_versions(
         },
         &principal(reader.owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             turn_ids: vec![Uuid::from_u128(61)],
@@ -1760,6 +1765,7 @@ async fn summary_with_offline_record(
         },
         &principal(reader.owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             turn_ids: vec![Uuid::from_u128(61)],
@@ -1878,6 +1884,7 @@ async fn summary_with_online_material(
         },
         &principal(reader.owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             turn_ids: vec![Uuid::from_u128(61)],
@@ -1955,6 +1962,7 @@ async fn summary_share_revocation_during_material_read_prevents_inference_and_co
             },
             &principal(reader.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: Uuid::from_u128(77),
                 turn_ids: vec![Uuid::from_u128(61)],
@@ -2035,6 +2043,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
         },
         &principal(owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             question: "same question".into(),
@@ -2058,6 +2067,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
         },
         &principal(owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             question: "same question".into(),
@@ -2111,6 +2121,7 @@ async fn command_retry_is_idempotent_and_digest_mismatch_conflicts_without_recal
             },
             &principal(owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: Uuid::from_u128(77),
                 question: "different question".into(),
@@ -2164,6 +2175,7 @@ async fn missing_limit_and_foreign_session_fail_without_model_invocation() {
             },
             &principal(Uuid::from_u128(31)),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: Uuid::from_u128(78),
                 question: "secret".into(),
@@ -2213,6 +2225,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
             },
             &principal(owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: Uuid::from_u128(79),
                 question: "question".into(),
@@ -2247,6 +2260,7 @@ async fn out_of_scope_and_model_failure_leave_the_batch_uncommitted() {
             },
             &principal(owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: Uuid::from_u128(80),
                 question: "question".into(),
@@ -2326,6 +2340,7 @@ async fn every_processing_policy_mismatch_and_missing_approval_denies_before_pro
             },
             &principal(owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: Uuid::from_u128(100 + index as u128),
                 question: "question".into(),
@@ -2378,6 +2393,7 @@ impl ModelPort for EmptyModel {
 }
 fn retry_question(command: u128) -> ideapot_application::AskQuestionRequest<'static> {
     ideapot_application::AskQuestionRequest {
+        answer_language: ideapot_application::AnswerLanguage::English,
         session_id: Uuid::from_u128(10),
         command_id: Uuid::from_u128(command),
         question: "retryable question".into(),
@@ -2597,6 +2613,7 @@ async fn spent_budget_prevents_provider_call() {
         },
         &principal(owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(81),
             question: "question".into(),
@@ -2651,6 +2668,7 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
                 &ports,
                 owner_principal.as_ref(),
                 ideapot_application::AskQuestionRequest {
+                    answer_language: ideapot_application::AnswerLanguage::English,
                     session_id: Uuid::from_u128(10),
                     command_id: Uuid::from_u128(89),
                     question: "same question".into(),
@@ -2664,6 +2682,7 @@ async fn overlapping_identical_commands_invoke_provider_once_and_commit_once() {
                 &ports,
                 owner_principal.as_ref(),
                 ideapot_application::AskQuestionRequest {
+                    answer_language: ideapot_application::AnswerLanguage::English,
                     session_id: Uuid::from_u128(10),
                     command_id: Uuid::from_u128(89),
                     question: "same question".into(),
@@ -2720,6 +2739,7 @@ async fn membership_removal_during_content_reads_conflicts_before_model_call() {
         },
         &principal(owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(90),
             question: "question after removal".into(),
@@ -2779,6 +2799,7 @@ async fn membership_change_during_model_call_conflicts_before_answer_or_debit_co
             },
             task_principal.as_ref(),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: Uuid::from_u128(90),
                 question: "question while removal occurs".into(),
@@ -2952,6 +2973,7 @@ async fn simultaneous_last_slot_requests_commit_exactly_one_debit() {
         clock: &clock,
     };
     let request = |command: u128, question: &str| ideapot_application::AskQuestionRequest {
+        answer_language: ideapot_application::AnswerLanguage::English,
         session_id: Uuid::from_u128(10),
         command_id: Uuid::from_u128(command),
         question: question.into(),
@@ -3124,6 +3146,7 @@ async fn exhausted_summary_budget_never_calls_model() {
         },
         &principal(owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             turn_ids: vec![Uuid::from_u128(61)],
@@ -3168,6 +3191,7 @@ async fn approval_withdrawn_during_content_reads_denies_before_provider_call() {
         },
         &principal(owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(90),
             question: "question after withdrawal".into(),
@@ -3214,6 +3238,7 @@ async fn approval_withdrawn_during_final_snapshot_denies_before_provider_call() 
         },
         &principal(owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(91),
             question: "question during final snapshot".into(),
@@ -3268,6 +3293,7 @@ async fn summary_approval_withdrawn_before_provider_call_denies_without_inferenc
         },
         &principal(owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(77),
             turn_ids: vec![Uuid::from_u128(61)],
@@ -3313,6 +3339,7 @@ async fn claim_reviewed_after_context_assembly_conflicts_before_inference() {
         },
         &principal(owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::from_u128(10),
             command_id: Uuid::from_u128(90),
             question: "question about a freshly reviewed claim".into(),
@@ -3404,6 +3431,7 @@ async fn withdrawn_and_lost_material_are_denied_before_reads_but_citing_claims_r
             },
             &principal(reader.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: ids.next_uuid(),
                 turn_ids: vec![Uuid::from_u128(61)],
@@ -3429,6 +3457,7 @@ async fn withdrawn_and_lost_material_are_denied_before_reads_but_citing_claims_r
             },
             &principal(reader.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: Uuid::from_u128(10),
                 command_id: ids.next_uuid(),
                 turn_ids: vec![Uuid::from_u128(61)],
@@ -3570,6 +3599,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
             },
             &principal(fixture.owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: ids.next_uuid(),
                 question: "Selected question before the source changes".into(),
@@ -3594,6 +3624,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
             },
             &principal(fixture.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: ids.next_uuid(),
                 turn_ids: vec![initial.turns[0].answer_ref.content_id],
@@ -3637,6 +3668,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
             },
             &principal(fixture.owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: ids.next_uuid(),
                 question: "Selected question regenerated after the source changes".into(),
@@ -3671,6 +3703,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
                 },
                 &principal(fixture.owner),
                 ideapot_application::ComposeSummaryRequest {
+                    answer_language: ideapot_application::AnswerLanguage::English,
                     session_id: session,
                     command_id: ids.next_uuid(),
                     turn_ids: vec![fresh_id],
@@ -3699,6 +3732,7 @@ async fn regenerated_marked_answer_composes_without_reattaching_changed_public_m
             },
             &principal(fixture.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: ids.next_uuid(),
                 turn_ids: vec![fresh_id],
@@ -3768,6 +3802,7 @@ fn progress_question(
     question: &str,
 ) -> ideapot_application::AskQuestionRequest<'static> {
     ideapot_application::AskQuestionRequest {
+        answer_language: ideapot_application::AnswerLanguage::English,
         session_id: Uuid::from_u128(10),
         command_id: Uuid::from_u128(command_id),
         question: question.into(),
@@ -3938,6 +3973,7 @@ async fn refusals_before_authorization_enter_no_stage() {
             ),
             &principal(asker),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 input_budget,
                 ..progress_question(78, "refused question")
             },
@@ -4278,6 +4314,7 @@ async fn stages_beside_hidden_records(hidden: bool) -> (Vec<ProgressStageWire>, 
         },
         &principal(owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             ..progress_question(82, "same question either way")
         },
@@ -4465,6 +4502,7 @@ async fn the_last_checks_before_the_model_call_follow_the_model_wait_report() {
         &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
         &principal(reader.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             ..progress_question(84, "is the approval still in force?")
         },
@@ -4563,6 +4601,7 @@ async fn a_topic_change_during_the_model_call_stops_after_recording() {
         &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
         &principal(reader.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             ..progress_question(85, "does the context hold still?")
         },
@@ -4614,6 +4653,7 @@ fn summarisable(owner: Uuid, topic: Uuid) -> ReadFixture {
 
 fn progress_summary(command_id: u128) -> ideapot_application::ComposeSummaryRequest<'static> {
     ideapot_application::ComposeSummaryRequest {
+        answer_language: ideapot_application::AnswerLanguage::English,
         session_id: Uuid::from_u128(10),
         command_id: Uuid::from_u128(command_id),
         turn_ids: vec![Uuid::from_u128(61)],
@@ -4730,6 +4770,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
             summarisable(owner, topic),
             owner,
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 turn_ids: Vec::new(),
                 ..progress_summary(91)
             },
@@ -4740,6 +4781,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
             summarisable(owner, topic),
             owner,
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 input_budget: None,
                 ..progress_summary(91)
             },
@@ -4793,6 +4835,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
             summarisable(owner, topic),
             owner,
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 material_ids: vec![Uuid::from_u128(90)],
                 ..progress_summary(91)
             },
@@ -4870,6 +4913,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
             },
             reader.owner,
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 material_ids: vec![Uuid::from_u128(90)],
                 ..progress_summary(92)
             },
@@ -4909,6 +4953,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
         &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
         &principal(reader.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             ..progress_question(93, "Selected question on the source")
         },
@@ -4945,6 +4990,7 @@ async fn summary_refusals_before_authorization_enter_no_stage() {
         &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
         reader.owner,
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             turn_ids: vec![turn],
             ..progress_summary(94)
@@ -5062,6 +5108,7 @@ async fn summary_last_checks_before_the_model_call_follow_the_model_wait_report(
         &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
         &principal(reader.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             ..progress_question(97, "Selected question for the summary")
         },
@@ -5088,6 +5135,7 @@ async fn summary_last_checks_before_the_model_call_follow_the_model_wait_report(
         &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
         &principal(reader.owner),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             turn_ids: vec![turn],
             ..progress_summary(98)
@@ -5309,6 +5357,7 @@ async fn member_summary_session(
         &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
         &principal(member),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             ..progress_question(102, "Selected question by the member")
         },
@@ -5354,6 +5403,7 @@ async fn summary_access_lost_at_the_model_wait_stops_before_the_model_call() {
             &store_ports(store.as_ref(), &model, &ids, &FakeClock::new(1)),
             &principal(member),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 turn_ids: vec![turn],
                 ..progress_summary(103)
@@ -5447,6 +5497,7 @@ async fn summary_decides_session_access_again_right_before_the_model_call() {
         },
         &principal(member),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             turn_ids: vec![turn],
             ..progress_summary(104)
@@ -5574,6 +5625,7 @@ async fn ask_with_withdrawal_after_admission(
         },
         &principal(reader.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             ..progress_question(command, "is the approval still in force at dispatch?")
         },
@@ -5667,6 +5719,7 @@ async fn withdrawal_completes_while_a_dispatched_provider_call_is_pending() {
             &ports,
             &owner,
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 ..progress_question(86, "slow provider")
             },
@@ -5836,6 +5889,7 @@ async fn withdrawal_cannot_complete_between_the_approval_read_and_provider_entry
             &ports,
             &asker,
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 ..progress_question(87, "dispatch holds the approval it read")
             },
@@ -5843,4 +5897,180 @@ async fn withdrawal_cannot_complete_between_the_approval_read_and_provider_entry
         withdraw
     );
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+}
+
+/// Records every request the model receives.
+struct LanguageModel {
+    requests: Mutex<Vec<ModelRequest>>,
+}
+#[async_trait]
+impl ModelPort for LanguageModel {
+    async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        self.requests.lock().push(request);
+        Model {
+            calls: AtomicUsize::new(0),
+            fail: false,
+        }
+        .answer(ModelRequest {
+            model_id: String::new(),
+            instructions: String::new(),
+            data: String::new(),
+            purpose: String::new(),
+            topic_id: Uuid::nil(),
+        })
+        .await
+    }
+}
+
+fn language_sentences(instructions: &str) -> (usize, usize) {
+    (
+        instructions
+            .matches(ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN)
+            .count(),
+        instructions
+            .matches(ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO)
+            .count(),
+    )
+}
+
+#[tokio::test]
+async fn private_question_and_summary_name_the_screen_language_once_and_keep_the_data() {
+    use ideapot_application::AnswerLanguage;
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let model = LanguageModel {
+        requests: Mutex::new(Vec::new()),
+    };
+    let mut seen = Vec::new();
+    for answer_language in [AnswerLanguage::English, AnswerLanguage::Korean] {
+        let mut session = state(owner, topic, 0, 3, false);
+        for (id, text) in [(60, "Selected question"), (70, "Unselected secret")] {
+            session.turns.push(SessionTurn {
+                question: text.into(),
+                answer: r#"{"evidence":["e"],"hypotheses":[],"unknowns":[]}"#.into(),
+                question_ref: content_ref(id),
+                answer_ref: content_ref(id + 1),
+                event_id: Uuid::from_u128(id),
+                provenance: None,
+            });
+        }
+        let reader = ReadFixture {
+            owner,
+            topic,
+            session: Some(session),
+            approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+        };
+        let commit = MemoryCommitPort::default();
+        let ids = FakeId::new(100, 200);
+        let clock = FakeClock::new(1);
+        let ports = ideapot_application::AiSessionModelPorts {
+            commit: &commit,
+            reader: &Live::new(&reader, &commit),
+            workbench: &reader,
+            content: &Content,
+            model: &model,
+            ids: &ids,
+            clock: &clock,
+        };
+        ask_question(
+            &ports,
+            &principal(owner),
+            ideapot_application::AskQuestionRequest {
+                answer_language,
+                session_id: Uuid::from_u128(10),
+                command_id: Uuid::from_u128(77),
+                question: "Was ist das?".into(),
+                objection_id: None,
+                facilitation_mode: None,
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
+        )
+        .await
+        .expect("question");
+        ideapot_application::compose_summary(
+            &ports,
+            &principal(owner),
+            ideapot_application::ComposeSummaryRequest {
+                answer_language,
+                session_id: Uuid::from_u128(10),
+                command_id: Uuid::from_u128(78),
+                turn_ids: vec![Uuid::from_u128(61)],
+                material_ids: vec![],
+                model_id: "gpt-6-luna",
+                input_budget: Some(12000),
+            },
+        )
+        .await
+        .expect("summary");
+        let first_call = seen.len();
+        seen.extend(model.requests.lock().iter().skip(first_call).cloned());
+        let expected = match answer_language {
+            AnswerLanguage::English => (1, 0),
+            AnswerLanguage::Korean => (0, 1),
+        };
+        for request in &seen[first_call..] {
+            assert_eq!(language_sentences(&request.instructions), expected);
+            assert!(!request.data.contains("Write the answer in English"));
+        }
+    }
+    let [en_q, en_s, ko_q, ko_s] = &seen[..] else {
+        panic!("four calls");
+    };
+    assert_eq!(en_q.purpose, "private-question");
+    assert_eq!(en_s.purpose, "share-summary");
+    assert_eq!(en_q.data, ko_q.data);
+    assert_eq!(en_s.data, ko_s.data);
+}
+
+#[tokio::test]
+async fn a_command_repeated_from_the_other_language_returns_the_first_result_without_a_call() {
+    use ideapot_application::AnswerLanguage;
+    let owner = Uuid::from_u128(30);
+    let topic = Uuid::from_u128(20);
+    let reader = ReadFixture {
+        owner,
+        topic,
+        session: Some(state(owner, topic, 0, 2, false)),
+        approval: Some((approval(topic), ideapot_application::LedgerPosition(50))),
+    };
+    let commit = MemoryCommitPort::default();
+    let model = LanguageModel {
+        requests: Mutex::new(Vec::new()),
+    };
+    let ids = FakeId::new(100, 200);
+    let clock = FakeClock::new(1);
+    let mut results = Vec::new();
+    for answer_language in [AnswerLanguage::English, AnswerLanguage::Korean] {
+        results.push(
+            ask_question(
+                &ideapot_application::AiSessionModelPorts {
+                    commit: &commit,
+                    reader: &Live::new(&reader, &commit),
+                    workbench: &reader,
+                    content: &Content,
+                    model: &model,
+                    ids: &ids,
+                    clock: &clock,
+                },
+                &principal(owner),
+                ideapot_application::AskQuestionRequest {
+                    answer_language,
+                    session_id: Uuid::from_u128(10),
+                    command_id: Uuid::from_u128(77),
+                    question: "same question".into(),
+                    objection_id: None,
+                    facilitation_mode: None,
+                    model_id: "gpt-6-luna",
+                    input_budget: Some(12000),
+                },
+            )
+            .await
+            .expect("ask"),
+        );
+    }
+    assert_eq!(results[0].remaining, results[1].remaining);
+    let requests = model.requests.lock();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(language_sentences(&requests[0].instructions), (1, 0));
 }

@@ -72,6 +72,9 @@ pub struct SuggestClaimDraftRequest<'a> {
     pub materials: Vec<MaterialCitationWire>,
     pub model_id: &'a str,
     pub input_budget: Option<u32>,
+    /// The screen language, read when the command first runs; never part of
+    /// the command's digest.
+    pub answer_language: crate::AnswerLanguage,
 }
 
 /// Stored question content of a claim draft: the pins the provider received.
@@ -284,6 +287,7 @@ pub async fn suggest_claim_draft_with_progress(
         materials,
         model_id,
         input_budget,
+        answer_language,
     } = request;
     let owner = principal_id(principal)?;
     if principal.actor.kind != ActorKind::Human {
@@ -491,7 +495,10 @@ pub async fn suggest_claim_draft_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            instructions: std::mem::take(&mut assembled.context.instructions),
+            instructions: super::context_assembler::with_answer_language(
+                std::mem::take(&mut assembled.context.instructions),
+                answer_language,
+            ),
             data: std::mem::take(&mut assembled.context.data),
             purpose: CLAIM_DRAFT_PROPOSAL_PURPOSE.to_owned(),
             topic_id,

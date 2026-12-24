@@ -199,6 +199,7 @@ pub async fn suggest_expert_recipients(
             question: request.question,
             model_id,
             input_budget: state.ai_context_input_budget,
+            answer_language: crate::i18n::request_answer_language(),
         },
     )
     .await

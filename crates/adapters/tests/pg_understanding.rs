@@ -485,6 +485,7 @@ async fn pg_understanding_roundtrip_rebuild_and_question_head_support_ai_and_mem
         },
         &principal,
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session.session_id,
             command_id: Uuid::new_v4(),
             question: "What is the scope?".into(),

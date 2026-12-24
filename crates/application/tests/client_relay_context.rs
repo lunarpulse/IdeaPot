@@ -2610,6 +2610,7 @@ async fn ai_outputs_never_go_stale_from_a_client_statement() {
         },
         &human(OWNER),
         AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.command(),
             question: "Who signs off on the pilot?".into(),

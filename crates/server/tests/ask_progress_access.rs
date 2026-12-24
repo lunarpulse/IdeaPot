@@ -67,11 +67,15 @@ fn actor(id: Uuid) -> Principal {
     }
 }
 
+/// Every request the model received, in order.
+static SEEN: std::sync::Mutex<Vec<ModelRequest>> = std::sync::Mutex::new(Vec::new());
+
 struct Model;
 
 #[async_trait]
 impl ModelPort for Model {
     async fn answer(&self, request: ModelRequest) -> Result<ModelAnswer, ModelError> {
+        SEEN.lock().expect("seen").push(request.clone());
         if request.data.contains(FAILING) {
             return Err(ModelError::Unavailable);
         }
@@ -840,6 +844,7 @@ async fn progress_adds_no_ledger_event_and_rings_no_doorbell() {
         },
         &actor(OWNER),
         AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: Uuid::parse_str(&quiet_session.session_id).expect("id"),
             command_id: Uuid::now_v7(),
             question: "Ledger sentinel".into(),
@@ -949,4 +954,100 @@ async fn hidden_materials_do_not_change_the_progress_frames() {
     }
     assert_eq!(progress[0].len(), 3);
     assert_eq!(progress[0], progress[1]);
+}
+
+/// Runs `call` as a server function of a request that carries `cookie`.
+async fn with_cookie<T>(cookie: &str, call: impl std::future::Future<Output = T>) -> T {
+    let (parts, ()) = dioxus::fullstack::http::Request::builder()
+        .uri("/")
+        .header("cookie", cookie)
+        .body(())
+        .expect("request")
+        .into_parts();
+    dioxus::fullstack::FullstackContext::new(parts)
+        .scope(call)
+        .await
+}
+
+fn language_sentences(request: &ModelRequest) -> (usize, usize) {
+    (
+        request
+            .instructions
+            .matches(ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN)
+            .count(),
+        request
+            .instructions
+            .matches(ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO)
+            .count(),
+    )
+}
+
+#[tokio::test]
+async fn the_screen_language_cookie_reaches_the_model_of_a_job_and_of_an_expert_suggestion() {
+    let _serial = SERIAL.lock().await;
+    let w = world().await;
+    let topic = topic(w, &[MEMBER]).await;
+    handle_membership(
+        w.store.as_ref(),
+        w.store.clone(),
+        &w.ids,
+        w.clock.as_ref(),
+        &actor(OWNER),
+        MembershipRequest {
+            command_id: Uuid::now_v7(),
+            topic_id: topic,
+            member_id: MEMBER,
+            action: MembershipAction::Relate {
+                reason: "Knows the pilot".into(),
+            },
+        },
+    )
+    .await
+    .expect("related");
+    approve(w, vec![topic]).await;
+    let opened = session(OWNER, topic).await;
+
+    let stream = with_cookie(
+        "theme=dark; ip_locale=ko",
+        with_request_principal(
+            Some(actor(OWNER)),
+            ask_topic_ai(request(
+                &opened.session_id,
+                Uuid::now_v7(),
+                "Cookie language question",
+            )),
+        ),
+    )
+    .await
+    .expect("a stream");
+    support::job::answered(stream).await;
+    let suggested = with_cookie(
+        "ip_locale=ko",
+        with_request_principal(
+            Some(actor(OWNER)),
+            ideapot_web::expert_request::suggest_expert_recipients(
+                ideapot_wire::ExpertSuggestionRequestWire {
+                    session_id: opened.session_id.clone(),
+                    command_id: Uuid::now_v7().to_string(),
+                    question: "Cookie language expert question".into(),
+                },
+            ),
+        ),
+    )
+    .await;
+    // The recorded order may be refused by the test model's empty reply; the
+    // request that reached it is what this test reads.
+    let _ = suggested;
+
+    let seen = SEEN.lock().expect("seen").clone();
+    let job = seen
+        .iter()
+        .find(|request| request.data.contains("Cookie language question"))
+        .expect("the job's request");
+    let expert = seen
+        .iter()
+        .find(|request| request.data.contains("Cookie language expert question"))
+        .expect("the suggestion's request");
+    assert_eq!(language_sentences(job), (0, 1));
+    assert_eq!(language_sentences(expert), (0, 1));
 }

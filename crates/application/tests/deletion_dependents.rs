@@ -1809,6 +1809,7 @@ fn summarize(
     materials: Vec<Uuid>,
 ) -> ComposeSummaryRequest<'static> {
     ComposeSummaryRequest {
+        answer_language: ideapot_application::AnswerLanguage::English,
         session_id: session,
         command_id: id(command),
         turn_ids: turns,
@@ -2862,6 +2863,7 @@ impl HiddenRoot {
             },
             &person(OWNER),
             AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session_id,
                 command_id: id(0x7d01),
                 question: "What follows from the earlier answer?".into(),
@@ -3055,6 +3057,7 @@ async fn hidden_root_a_deletion_during_the_question_model_call_leaves_no_answer(
         &ports(&f.w, &model),
         &person(OWNER),
         AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: f.session_id,
             command_id: id(0x7d03),
             question: "What follows from the earlier answer?".into(),
@@ -3599,6 +3602,7 @@ impl OtherWorld {
                     &model_ports,
                     &owner,
                     SuggestClaimDraftRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id: self.session_id,
                         command_id: id(0x7e01),
                         materials: vec![MaterialCitationWire {
@@ -3617,6 +3621,7 @@ impl OtherWorld {
                     &model_ports,
                     &owner,
                     CheckBreadthDepthRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id: self.session_id,
                         command_id: id(0x7e02),
                         areas: vec![CheckArea {
@@ -3644,6 +3649,7 @@ impl OtherWorld {
                     &model_ports,
                     &owner,
                     SuggestWordingClarificationRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id: self.session_id,
                         command_id: id(0x7e03),
                         topic_version,
@@ -3663,6 +3669,7 @@ impl OtherWorld {
                     },
                     &owner,
                     StartAutomaticQuestionsRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id: self.session_id,
                         command_id: id(0x7e04),
                         model_id: "gpt-6-luna",
@@ -3718,6 +3725,7 @@ impl OtherWorld {
             },
             &person(OWNER),
             AnswerAutomaticQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session_id,
                 run_id,
                 question_id,
@@ -4335,6 +4343,7 @@ async fn model_input_root_the_automatic_answer_path_records_provenance_for_every
         },
         &person(OWNER),
         AnswerAutomaticQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: f.session_id,
             run_id,
             question_id,
@@ -4594,6 +4603,7 @@ impl PqWorld {
             &ports(&self.w, &model),
             &person(OWNER),
             AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session_id,
                 command_id: id(0x7f01),
                 question: "What do the recorded claims say?".into(),
@@ -6402,6 +6412,7 @@ async fn dispatch_recheck_holds_through_the_recording_commit_port() {
         },
         &person(OWNER),
         AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: f.session_id,
             command_id: id(0x7d01),
             question: "What follows from the earlier answer?".into(),
@@ -6452,6 +6463,7 @@ async fn dispatch_recheck_a_share_stop_after_admission_calls_no_provider_for_a_q
             },
             &person(OWNER),
             AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: f.session_id,
                 command_id: id(0x7d01),
                 question: "What follows from the earlier answer?".into(),

@@ -45,6 +45,9 @@ pub struct SuggestWordingClarificationRequest<'a> {
     pub wording_version: u64,
     pub model_id: &'a str,
     pub input_budget: Option<u32>,
+    /// The screen language, read when the command first runs; never part of
+    /// the command's digest.
+    pub answer_language: crate::AnswerLanguage,
 }
 
 fn request_digest(session_id: Uuid, topic_version: u64, wording_version: u64) -> [u8; 32] {
@@ -240,6 +243,7 @@ pub async fn suggest_wording_clarification_with_progress(
         wording_version,
         model_id,
         input_budget,
+        answer_language,
     } = request;
     let owner = principal_id(principal)?;
     if principal.actor.kind != ActorKind::Human {
@@ -568,7 +572,10 @@ pub async fn suggest_wording_clarification_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            instructions: context.instructions,
+            instructions: super::context_assembler::with_answer_language(
+                context.instructions,
+                answer_language,
+            ),
             data: context.data,
             purpose: WORDING_CLARIFICATION_PURPOSE.to_owned(),
             topic_id,

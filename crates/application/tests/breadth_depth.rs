@@ -271,6 +271,7 @@ struct Attempt<'a> {
     session: Uuid,
     command: Uuid,
     budget: Option<u32>,
+    answer_language: ideapot_application::AnswerLanguage,
 }
 
 /// One visible or hidden record by a related member.
@@ -613,6 +614,7 @@ impl World {
             },
             &human(OWNER),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: self.session,
                 command_id: self.command(),
                 question: question.into(),
@@ -633,6 +635,7 @@ impl World {
             session: self.session,
             command: self.command(),
             budget: Some(BUDGET),
+            answer_language: ideapot_application::AnswerLanguage::English,
         }
     }
 
@@ -653,6 +656,7 @@ impl World {
             },
             &attempt.principal,
             ideapot_application::CheckBreadthDepthRequest {
+                answer_language: attempt.answer_language,
                 session_id: attempt.session,
                 command_id: attempt.command,
                 areas,
@@ -684,6 +688,7 @@ impl World {
             },
             &attempt.principal,
             ideapot_application::CheckBreadthDepthRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: attempt.session,
                 command_id: attempt.command,
                 areas,
@@ -2007,6 +2012,7 @@ async fn a_replayed_receipt_that_carries_an_answer_is_withheld_after_a_deletion_
             },
             &human(OWNER),
             ideapot_application::CheckBreadthDepthRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: w.session,
                 command_id: command,
                 areas: vec![area("Cost", AreaImportance::High)],
@@ -2073,6 +2079,7 @@ async fn a_replayed_answer_names_the_deletion_only_to_a_session_owner_who_may_as
             },
             &human(OWNER),
             ideapot_application::CheckBreadthDepthRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: w.session,
                 command_id: command,
                 areas: vec![area("Cost", AreaImportance::High)],
@@ -2194,6 +2201,7 @@ async fn summarize(w: &World, turn_id: Uuid) -> Result<AiSessionResult, Error> {
         },
         &human(OWNER),
         ideapot_application::ComposeSummaryRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: w.session,
             command_id: w.command(),
             turn_ids: vec![turn_id],
@@ -3116,6 +3124,7 @@ async fn ask_about(w: &World, objection: Uuid) -> Result<AiSessionResult, Error>
         },
         &human(OWNER),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: w.session,
             command_id: w.command(),
             question: "ABOUT-THE-OBJECTION".into(),
@@ -3610,4 +3619,75 @@ async fn every_model_call_runs_under_model_wait() {
         .expect("check");
     assert_eq!(w.model.calls(), 1);
     assert_eq!(log.stages(), ALL_STAGES);
+}
+
+#[tokio::test]
+async fn a_check_names_the_screen_language_once_and_a_replay_ignores_a_switch() {
+    use ideapot_application::AnswerLanguage;
+    let w = World::new(4).await;
+    let en = w.command();
+    let first = w
+        .run(
+            Attempt {
+                command: en,
+                answer_language: AnswerLanguage::English,
+                ..w.attempt()
+            },
+            two_areas(),
+        )
+        .await
+        .expect("English check");
+    w.run(
+        Attempt {
+            answer_language: AnswerLanguage::Korean,
+            ..w.attempt()
+        },
+        two_areas(),
+    )
+    .await
+    .expect("Korean check");
+    let replayed = w
+        .run(
+            Attempt {
+                command: en,
+                answer_language: AnswerLanguage::Korean,
+                ..w.attempt()
+            },
+            two_areas(),
+        )
+        .await
+        .expect("replay after a switch");
+    assert_eq!(replayed, first);
+    let requests = w.model.requests.lock().clone();
+    assert_eq!(requests.len(), 2);
+    let count = |text: &str, sentence: &str| text.matches(sentence).count();
+    assert_eq!(
+        count(
+            &requests[0].instructions,
+            ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &requests[0].instructions,
+            ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &requests[1].instructions,
+            ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_KO
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &requests[1].instructions,
+            ideapot_application::ANSWER_LANGUAGE_INSTRUCTION_EN
+        ),
+        0
+    );
+    assert_eq!(requests[0].data, requests[1].data);
 }

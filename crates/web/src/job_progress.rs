@@ -481,6 +481,15 @@ mod server {
         pub(crate) work: JobWork,
     }
 
+    /// What every model call of a job shares: its ids, the model, and the
+    /// screen language of the request that started it.
+    struct Command<'a> {
+        session_id: Uuid,
+        command_id: Uuid,
+        model_id: &'a str,
+        answer_language: ideapot_application::AnswerLanguage,
+    }
+
     /// One accepted job, owning everything its task needs.
     pub(crate) struct Job {
         state: Arc<AppState>,
@@ -490,6 +499,8 @@ mod server {
         topic_id: Uuid,
         session_owner: Uuid,
         request: JobRequest,
+        /// The screen language of the request that started the job.
+        answer_language: ideapot_application::AnswerLanguage,
     }
 
     impl Job {
@@ -519,6 +530,7 @@ mod server {
                 session_owner: view.state.owner_id,
                 request,
                 state,
+                answer_language: crate::i18n::request_answer_language(),
             })
         }
 
@@ -531,6 +543,7 @@ mod server {
                 topic_id,
                 session_owner,
                 request,
+                answer_language,
             } = self;
             let JobRequest {
                 session_id,
@@ -554,9 +567,12 @@ mod server {
             let outcome = recorded(
                 state.as_ref(),
                 &principal,
-                session_id,
-                command_id,
-                &model_id,
+                Command {
+                    session_id,
+                    command_id,
+                    model_id: &model_id,
+                    answer_language,
+                },
                 work,
                 &sink,
             )
@@ -569,9 +585,7 @@ mod server {
     async fn recorded(
         state: &AppState,
         principal: &Principal,
-        session_id: Uuid,
-        command_id: Uuid,
-        model_id: &str,
+        command: Command<'_>,
         work: JobWork,
         sink: &JobSink<'_>,
     ) -> Option<JobOutcomeWire> {
@@ -579,6 +593,12 @@ mod server {
             Ok(ports) => ports,
             Err(code) => return code.map(JobOutcomeWire::Refused),
         };
+        let Command {
+            session_id,
+            command_id,
+            model_id,
+            answer_language,
+        } = command;
         let input_budget = state.ai_context_input_budget;
         let result = match work {
             JobWork::Question {
@@ -597,6 +617,7 @@ mod server {
                         facilitation_mode,
                         model_id,
                         input_budget,
+                        answer_language,
                     },
                     sink,
                 )
@@ -616,6 +637,7 @@ mod server {
                         material_ids,
                         model_id,
                         input_budget,
+                        answer_language,
                     },
                     sink,
                 )
@@ -631,6 +653,7 @@ mod server {
                         areas,
                         model_id,
                         input_budget,
+                        answer_language,
                     },
                     sink,
                 )
@@ -650,6 +673,7 @@ mod server {
                         wording_version,
                         model_id,
                         input_budget,
+                        answer_language,
                     },
                     sink,
                 )
@@ -665,6 +689,7 @@ mod server {
                         materials,
                         model_id,
                         input_budget,
+                        answer_language,
                     },
                     sink,
                 )
@@ -682,6 +707,7 @@ mod server {
                         command_id,
                         model_id,
                         input_budget,
+                        answer_language,
                     },
                     sink,
                 )
@@ -706,6 +732,7 @@ mod server {
                         answer,
                         model_id,
                         input_budget,
+                        answer_language,
                     },
                     sink,
                 )

@@ -96,6 +96,9 @@ pub struct AskQuestionRequest<'a> {
     pub facilitation_mode: Option<String>,
     pub model_id: &'a str,
     pub input_budget: Option<u32>,
+    /// The screen language, read when the command first runs; not part of the
+    /// command's digest.
+    pub answer_language: crate::AnswerLanguage,
 }
 
 /// One share summary: the selected turns and materials and the model settings.
@@ -107,6 +110,9 @@ pub struct ComposeSummaryRequest<'a> {
     pub material_ids: Vec<Uuid>,
     pub model_id: &'a str,
     pub input_budget: Option<u32>,
+    /// The screen language, read when the command first runs; not part of the
+    /// command's digest.
+    pub answer_language: crate::AnswerLanguage,
 }
 
 /// One private insight recorded in a session.
@@ -289,6 +295,7 @@ pub async fn ask_question_with_progress(
         facilitation_mode,
         model_id,
         input_budget,
+        answer_language,
     } = request;
     let owner = principal_id(principal)?;
     if facilitation_mode.as_deref().is_some_and(|mode| {
@@ -694,7 +701,10 @@ pub async fn ask_question_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            instructions: context.instructions,
+            instructions: super::context_assembler::with_answer_language(
+                context.instructions,
+                answer_language,
+            ),
             data: context.data,
             purpose: "private-question".to_owned(),
             topic_id: view.state.topic_id,
@@ -1038,6 +1048,7 @@ pub async fn compose_summary_with_progress(
         mut material_ids,
         model_id,
         input_budget,
+        answer_language,
     } = request;
     let owner = principal_id(principal)?;
     turn_ids.sort();
@@ -1335,7 +1346,10 @@ pub async fn compose_summary_with_progress(
         },
         ModelRequest {
             model_id: model_id.to_owned(),
-            instructions: context.instructions,
+            instructions: super::context_assembler::with_answer_language(
+                context.instructions,
+                answer_language,
+            ),
             data: context.data,
             purpose: "share-summary".into(),
             topic_id: state.topic_id,

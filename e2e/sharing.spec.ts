@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { alsoShare, askSession, commit, form, formOutcome, jobCommit, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reloadWorkbench, shareItem, sharedMaterialMetadata, sharingOutcome, sharingPreview, signIn, submitForm } from "./support";
+import { alsoShare, askSession, captureSources, commit, form, formOutcome, jobCommit, noLeaks, openEvidence, openPrivatePanel, openSession, partialPerspectiveNotice, permissionPanel, permissionRow, privatePanel, ready, recordAnchor, recordTail, reconnect, reloadWorkbench, shareItem, sharedMaterialMetadata, sharingOutcome, sharingPreview, sharingReason, signIn, submitForm } from "./support";
 
 const cli = process.env.IDEAPOT_CLI;
 const passwords = {
@@ -48,6 +48,7 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     const membership = (action: "admit" | "remove", handle: string) =>
       execFileSync(cli!, ["admin", "topic-member", action, "--topic", topic, "--actor-id", ownerId, "--member-handle", handle], { env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     const [owner, observer, consultant] = await Promise.all(contexts.map(context => context.newPage()));
+    await captureSources(owner);
     await signIn(owner, "tracer_owner", passwords.tracer_owner!, { defaultTimeout: null });
     await signIn(observer, "tracer_observer", passwords.tracer_observer!, { defaultTimeout: null });
     await signIn(consultant, "tracer_consultant", passwords.tracer_consultant!, { defaultTimeout: null });
@@ -203,7 +204,35 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     await owner.unroute("**/*preview_sharing*");
     owner.off("request", countStaleCommit);
     await alsoShare(preview, "Select insight 2 for sharing").uncheck();
+    // A press while the open preview is read again is kept until that read returns: the same preview is shared once (two presses, one request),
+    // and a stopped share leaves nothing behind.
+    await chooseRecipients(owner, ["tracer_consultant"]);
+    // A recipient switched off and on again while the read is held ends the press: nothing is sent.
+    expect(await pressDuringRead(owner, consultant, `Wake zero ${unique}`, "same", 1, true)).toBe(0);
+    await expect(preview).toBeVisible();
+    const sameShares = await pressDuringRead(owner, consultant, `Wake one ${unique}`, "same", 2);
+    expect(sameShares).toBe(1);
+    await expect(sharingOutcome(owner).and(owner.getByRole("status"))).toHaveText("Shared.");
+    await expect(preview).toHaveCount(0);
+    await stopShare(owner, chosenInsight, "tracer_consultant");
+    // A different preview shares nothing, says so once and keeps Share usable; the next press shares what is then shown.
+    await shareInsight.click();
     await chooseRecipients(owner, ["tracer_observer"]);
+    const changedShares = await pressDuringRead(owner, consultant, `Wake two ${unique}`, "changed", 1);
+    expect(changedShares).toBe(0);
+    const pressChanged = "The preview changed while you pressed Share, so nothing was shared. Review the updated preview and press Share again.";
+    await expect(preview.getByRole("alert").filter({ hasText: pressChanged })).toHaveCount(1);
+    await expect(sharingOutcome(owner)).toHaveCount(0);
+    await expect(preview.getByRole("button", { name: "Share", exact: true })).not.toHaveAttribute("aria-disabled");
+    // The sentence goes with the first edit and does not come back when the edit is undone.
+    const extra = preview.getByRole("checkbox", { name: "tracer_consultant", exact: true });
+    await extra.check();
+    await expect(preview.locator("#sharing-press-changed")).toHaveCount(0);
+    await extra.uncheck();
+    await expect(preview.locator("#sharing-press-changed")).toHaveCount(0);
+    await owner.waitForTimeout(500);
+    await expect(preview.locator("#sharing-press-changed")).toHaveCount(0);
+    await expect(preview.getByRole("button", { name: "Share", exact: true })).not.toHaveAttribute("aria-disabled");
     await confirmShare(owner);
     await reloadWorkbench(observer);
     const received = observer.getByRole("region", { name: "Shared with you", exact: true });
@@ -287,6 +316,67 @@ test("selected sharing, derived-input boundaries, cancellation and withdrawal", 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+/** Registers a topic-wide material as `page`'s member: a change of the topic that wakes every open sharing preview. */
+async function registerTopicMaterial(page: Page, title: string) {
+  const registration = await form(page, "Register material");
+  await registration.getByLabel("Material title").fill(title);
+  await registration.getByLabel("Material file").setInputFiles({ name: "wake.md", mimeType: "text/markdown", buffer: Buffer.from(`Wake ${title}`) });
+  await registration.getByLabel("Audience").selectOption({ label: "Topic members" });
+  await commit(page, registration, "Register material");
+}
+
+/**
+ * With `owner`'s preview open and sharable, holds its next read, makes the preview read again (`same`: the live connection's access
+ * recheck frame, which changes nothing; `changed`: `other` registers a topic material, which moves the versions the preview rests on),
+ * presses `Share` `presses` times while that read is held, then releases the real answer.
+ * With `restore`, the consultant recipient is switched off and on again while the read is held. Returns how many `share_selected_items` requests the owner's page sent; the page has settled by then.
+ */
+async function pressDuringRead(owner: Page, other: Page, title: string, answer: "same" | "changed", presses: number, restore = false): Promise<number> {
+  const preview = sharingPreview(privatePanel(owner));
+  const share = preview.getByRole("button", { name: "Share", exact: true });
+  await expect(share).not.toHaveAttribute("aria-disabled");
+  const gate = Promise.withResolvers<void>();
+  const pattern = "**/*preview_sharing*";
+  let commits = 0;
+  const count = (request: { method(): string; url(): string }) => { if (request.method() === "POST" && request.url().includes("share_selected_items")) commits += 1; };
+  owner.on("request", count);
+  await owner.route(pattern, async route => {
+    const response = await route.fetch();
+    await gate.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    const reread = owner.waitForRequest(request => request.url().includes("preview_sharing"));
+    if (answer === "same") await reconnect(owner); else await registerTopicMaterial(other, title);
+    await reread;
+    await expect(sharingReason(preview)).toHaveText("The topic changed; this preview is being updated before you can share.");
+    await expect(share).toHaveAttribute("aria-disabled", "true");
+    for (let press = 0; press < presses; press += 1) await share.click({ force: true });
+    if (restore) {
+      const recipient = preview.getByRole("checkbox", { name: "tracer_consultant", exact: true });
+      await recipient.uncheck();
+      await recipient.check();
+    }
+    // Nothing is sent while the read is open.
+    await owner.waitForTimeout(500);
+    expect(commits).toBe(0);
+  } finally {
+    gate.resolve();
+  }
+  try {
+    if (restore) {
+      await expect(sharingReason(preview)).not.toHaveText("The topic changed; this preview is being updated before you can share.");
+      await expect(share).not.toHaveAttribute("aria-disabled");
+    } else if (answer === "same") await expect(preview).toHaveCount(0);
+    else await expect(preview.locator("#sharing-press-changed")).toBeVisible();
+    await owner.waitForTimeout(500);
+  } finally {
+    owner.off("request", count);
+    await owner.unroute(pattern);
+  }
+  return commits;
+}
 
 async function chooseRecipients(page: Page, handles: string[]) {
   const preview = sharingPreview(page);

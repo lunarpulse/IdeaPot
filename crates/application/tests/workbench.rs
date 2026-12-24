@@ -1175,6 +1175,7 @@ async fn ai_question_after_purpose_revision_uses_current_content_and_actual_topi
         },
         &principal(f.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session.session_id,
             command_id: f.ids.next_uuid(),
             question: "What is our purpose?".into(),
@@ -1548,6 +1549,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
         },
         &principal(f.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: command,
             question: "CURRENT_QUESTION".into(),
@@ -1572,6 +1574,7 @@ async fn perspective_budget_first_fit_persists_exact_missing_targets_and_retry_r
         },
         &principal(f.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: command,
             question: "CURRENT_QUESTION".into(),
@@ -1684,6 +1687,7 @@ async fn ample_budget_includes_perspectives_and_current_invariant_without_materi
         },
         &principal(f.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.ids.next_uuid(),
             question: "Question".into(),
@@ -1734,6 +1738,7 @@ async fn ask_perspectives(f: &Fixture, session: Uuid, model: &CaptureModel, budg
         },
         &principal(f.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.ids.next_uuid(),
             question: "Question".into(),
@@ -1922,6 +1927,7 @@ async fn missing_and_zero_input_budget_deny_without_provider_commit_or_question_
                 },
                 &principal(f.owner),
                 ideapot_application::AskQuestionRequest {
+                    answer_language: ideapot_application::AnswerLanguage::English,
                     session_id: session,
                     command_id: f.ids.next_uuid(),
                     question: "Preserve this question".into(),
@@ -1982,6 +1988,7 @@ async fn history_uses_remaining_budget_and_never_counts_omitted_turns_as_perspec
             },
             &principal(f.owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: f.ids.next_uuid(),
                 question,
@@ -2061,6 +2068,7 @@ async fn mismatched_workbench_snapshot_version_conflicts_before_provider_or_comm
             },
             &principal(f.owner),
             ideapot_application::AskQuestionRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: f.ids.next_uuid(),
                 question: "Preserved question".into(),
@@ -2143,6 +2151,7 @@ async fn other_topics_and_other_owners_private_turns_are_not_prompt_or_missing_m
         },
         &principal(f.member),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: member_session.session_id,
             command_id: f.ids.next_uuid(),
             question: "OTHER_OWNER_PRIVATE_QUESTION".into(),
@@ -2166,6 +2175,7 @@ async fn other_topics_and_other_owners_private_turns_are_not_prompt_or_missing_m
         },
         &principal(f.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.ids.next_uuid(),
             question: "Owner question".into(),
@@ -2265,6 +2275,7 @@ async fn access_denied_perspective_records_are_skipped_and_only_counted_as_inacc
         },
         &principal(f.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: f.ids.next_uuid(),
             question: "Owner question".into(),
@@ -4619,6 +4630,7 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
                 },
                 &principal(f.owner),
                 ideapot_application::AskQuestionRequest {
+                    answer_language: ideapot_application::AnswerLanguage::English,
                     session_id: session,
                     command_id: Uuid::from_u128(30000),
                     question: "Question".into(),
@@ -4651,6 +4663,7 @@ async fn private_evidence_changes_leave_both_ai_paths_prompt_context_and_lineage
                 },
                 &principal(f.owner),
                 ideapot_application::ComposeSummaryRequest {
+                    answer_language: ideapot_application::AnswerLanguage::English,
                     session_id: session,
                     command_id: Uuid::from_u128(30001),
                     turn_ids: vec![turn],
@@ -4833,6 +4846,7 @@ impl AiContextPath {
                     },
                     &principal(f.owner),
                     ideapot_application::AskQuestionRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id: session,
                         command_id: ids.next_uuid(),
                         question: "Question".into(),
@@ -4857,6 +4871,7 @@ impl AiContextPath {
                     },
                     &principal(f.owner),
                     ideapot_application::ComposeSummaryRequest {
+                        answer_language: ideapot_application::AnswerLanguage::English,
                         session_id: session,
                         command_id: ids.next_uuid(),
                         turn_ids: vec![*turn],
@@ -5260,6 +5275,7 @@ async fn stale_test_question(
         },
         &principal(f.owner),
         ideapot_application::AskQuestionRequest {
+            answer_language: ideapot_application::AnswerLanguage::English,
             session_id: session,
             command_id: command,
             question: question.into(),
@@ -5327,6 +5343,7 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
             },
             &principal(f.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: summary_command,
                 turn_ids: vec![first],
@@ -5380,6 +5397,7 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
             },
             &principal(f.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: summary_command,
                 turn_ids: vec![first],
@@ -5405,6 +5423,7 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
             },
             &principal(f.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: f.ids.next_uuid(),
                 turn_ids: vec![first],
@@ -5472,6 +5491,7 @@ async fn changed_evidence_marks_exact_replays_and_regeneration_excludes_stale_hi
             },
             &principal(f.owner),
             ideapot_application::ComposeSummaryRequest {
+                answer_language: ideapot_application::AnswerLanguage::English,
                 session_id: session,
                 command_id: f.ids.next_uuid(),
                 turn_ids: vec![fresh_id],
