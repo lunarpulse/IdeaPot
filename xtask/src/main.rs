@@ -1569,6 +1569,37 @@ fn assert_scheduled_builds_itself(key: &str, job: &str, command: &str) -> Result
     Ok(())
 }
 
+/// The hosted PostgreSQL gate is the two shards of the full suite, run at the same time and kept apart.
+fn assert_pg_shards(key: &str, job: &str) -> Result<(), String> {
+    let fail =
+        |what: &str| -> Result<(), String> { Err(format!("CI compose e2e job: {key} {what}")) };
+    if !job
+        .lines()
+        .any(|line| line == "    name: \"Compose e2e (pg, shard ${{ matrix.shard }})\"")
+    {
+        return fail("must be named `Compose e2e (pg, shard ${{ matrix.shard }})`");
+    }
+    if !job.lines().any(|line| line == "    strategy:") {
+        return fail("must have a `strategy:` block with the shard matrix");
+    }
+    if !job.lines().any(|line| line == "      fail-fast: false") {
+        return fail("must set `fail-fast: false` so one failing shard never cancels the other");
+    }
+    if !job.contains("      matrix:\n        shard: [\"1/2\", \"2/2\"]") {
+        return fail("must run exactly the shards `matrix: shard: [\"1/2\", \"2/2\"]`");
+    }
+    let upload = job
+        .split("\n      - ")
+        .find(|step| step.contains("uses: actions/upload-artifact@") && step.contains("LOG_DIR"));
+    if !upload.is_some_and(|step| {
+        step.lines()
+            .any(|line| line.trim() == "name: e2e-pg-results-${{ strategy.job-index }}")
+    }) {
+        return fail("artifact name must be unique per shard (`name: e2e-pg-results-${{ strategy.job-index }}`)");
+    }
+    Ok(())
+}
+
 fn assert_ci_e2e_job(inputs: &CiInputs<'_>) -> Result<(), String> {
     let [workflow, script, compose, dockerfile, producer, helper, overlay] = *inputs;
     for required in ["\n  schedule:\n", "cron:", "\n  workflow_dispatch:\n"] {
@@ -1594,7 +1625,7 @@ fn assert_ci_e2e_job(inputs: &CiInputs<'_>) -> Result<(), String> {
     for (key, command, condition, browser) in [
         (
             "e2e-compose",
-            "run: e2e/compose-e2e.sh --ci-env --prebuilt pg",
+            "run: e2e/compose-e2e.sh --ci-env --prebuilt --shard ${{ matrix.shard }} pg",
             GATE_BROWSER_IF,
             true,
         ),
@@ -1619,6 +1650,9 @@ fn assert_ci_e2e_job(inputs: &CiInputs<'_>) -> Result<(), String> {
         }
         if browser {
             assert_browser_consumer(key, &job, command)?;
+            if key == "e2e-compose" {
+                assert_pg_shards(key, &job)?;
+            }
         } else {
             assert_scheduled_builds_itself(key, &job, command)?;
         }
@@ -1728,6 +1762,7 @@ const PC_CALLERS: &str = r#"
 
 const PC_BROWSER_JOB: &str = r#"
   @KEY@:
+@SHARDING@
     needs: [gate-images-main, gate-images-readonly]
     if: "!cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request')"
     env:
@@ -1747,7 +1782,15 @@ const PC_BROWSER_JOB: &str = r#"
       - run: cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@@UPLOAD@
         if: always()
+@ARTIFACT@
         path: e2e/test-results/ ${{ env.LOG_DIR }}
+"#;
+
+const PC_PG_SHARDING: &str = r#"    name: "Compose e2e (pg, shard ${{ matrix.shard }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
 "#;
 
 const PC_SCHEDULED_JOB: &str = r#"
@@ -1765,8 +1808,10 @@ const PC_SCHEDULED_JOB: &str = r#"
         path: e2e/test-results/ ${{ env.LOG_DIR }}
 "#;
 
-fn pc_browser_job(key: &str, command: &str) -> String {
+fn pc_browser_job(key: &str, sharding: &str, command: &str, artifact: &str) -> String {
     PC_BROWSER_JOB
+        .replace("@SHARDING@\n", sharding)
+        .replace("@ARTIFACT@\n", artifact)
         .replace("@KEY@", key)
         .replace("@PRODUCER@", PC_PRODUCER_RUN)
         .replace("@DOWNLOAD@", PC_DOWNLOAD_SHA)
@@ -1778,10 +1823,17 @@ fn pc_browser_job(key: &str, command: &str) -> String {
 fn pc_ci_e2e_job_check() -> Result<(), String> {
     let workflow = format!(
         "on:\n  schedule:\n    - cron: \"0 18 * * *\"\n  workflow_dispatch:\n{PC_CALLERS}{}{}{}",
-        pc_browser_job("e2e-compose", "e2e/compose-e2e.sh --ci-env --prebuilt pg"),
+        pc_browser_job(
+            "e2e-compose",
+            PC_PG_SHARDING,
+            "e2e/compose-e2e.sh --ci-env --prebuilt --shard ${{ matrix.shard }} pg",
+            "        name: e2e-pg-results-${{ strategy.job-index }}\n"
+        ),
         pc_browser_job(
             "e2e-turso-smoke",
-            "e2e/compose-e2e.sh --ci-env --prebuilt --smoke turso"
+            "",
+            "e2e/compose-e2e.sh --ci-env --prebuilt --smoke turso",
+            ""
         ),
         PC_SCHEDULED_JOB.replace("@UPLOAD@", PC_UPLOAD_SHA),
     );
@@ -1869,7 +1921,11 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
         "      - run: true",
     );
     let no_load = workflow.replace(PC_LOAD_STEP, "      - run: true");
-    let rebuilding = workflow.replace(" --ci-env --prebuilt pg", " --ci-env pg");
+    let rebuilding = workflow.replace(" --ci-env --prebuilt --shard", " --ci-env --shard");
+    let one_shard = workflow.replace("[\"1/2\", \"2/2\"]", "[\"1/2\"]");
+    let no_fail_fast = workflow.replace("      fail-fast: false\n", "");
+    let shared_artifact =
+        workflow.replace("e2e-pg-results-${{ strategy.job-index }}", "e2e-pg-results");
     let unpinned_download = workflow.replace(
         &format!("actions/download-artifact@{PC_DOWNLOAD_SHA}"),
         "actions/download-artifact@v4",
@@ -1922,6 +1978,24 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
             0,
             rebuilding,
             "--prebuilt",
+        ),
+        (
+            "a matrix that leaves out a shard",
+            0,
+            one_shard,
+            "exactly the shards",
+        ),
+        (
+            "a missing fail-fast line",
+            0,
+            no_fail_fast,
+            "fail-fast: false",
+        ),
+        (
+            "an artifact name shared by the shards",
+            0,
+            shared_artifact,
+            "unique per shard",
         ),
         (
             "a download by name instead of artifact id",

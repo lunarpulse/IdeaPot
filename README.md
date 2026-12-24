@@ -498,16 +498,21 @@ e2e/compose-e2e.sh --ci-env --shard 2/4 pg   # shard 2 of 4 of the full suite on
 
 `--shard i/N` (1 ≤ i ≤ N, not combined with `--smoke`) runs one shard of the full
 suite: `existing --shard=i/N`, and in shard N also `sharing-defaults --no-deps` after
-it (only when `existing` passed in that shard). Hosted CI does not run sharded yet:
-the workflow keeps one job per backend until a hosted run shows the image build time.
+it (only when `existing` passed in that shard). Hosted CI runs the `pg` suite in two
+shards at the same time (`--shard 1/2` and `--shard 2/2`); see below.
 
 The script owns the two local-gate Compose commands, repository-owned
 `e2e/compose-gate-override.yml` / `e2e/Dockerfile.gate`, pinned Dioxus build
 tools, environment and run logs; it needs no personal-home or `/tmp` build inputs.
 CI calls the same script with `--ci-env`, without retries, in three jobs.
-On every push and pull request, **e2e-compose** runs the full suite on `pg` and
-**e2e-turso-smoke** runs the Turso smoke set (`--smoke turso`); these two gate a
-story, and both start the launcher with `--prebuilt` (below). **e2e-turso-full** runs
+On every push and pull request, **e2e-compose** runs the full suite on `pg` as two
+shards at the same time, `Compose e2e (pg, shard 1/2)` and `Compose e2e (pg, shard 2/2)`
+(a matrix with `fail-fast: false`, so one failing shard never cancels the other; each
+uploads `e2e-pg-results-0` or `e2e-pg-results-1`). Shard 2 also runs `sharing-defaults`
+after `existing` passed in that shard. The `pg` gate is both shard jobs together: it
+passes only when both are `success`, and the passed counts of the two are added.
+**e2e-turso-smoke** runs the Turso smoke set (`--smoke turso`); the shards and this job
+gate a story, and all of them start the launcher with `--prebuilt` (below). **e2e-turso-full** runs
 the full Turso suite only on the daily schedule (18:00 UTC) and on manual dispatch,
 and gates nothing: a failed scheduled Turso run becomes a bug ticket and blocks no
 story. It builds its own images with the normal local build and has no image producer.
@@ -524,8 +529,8 @@ SHA, the archive digest and both image IDs before it loads anything. Only then d
 start `e2e/compose-e2e.sh --ci-env --prebuilt`, which builds and pulls nothing for the
 gate images: `e2e/compose-gate-images.yml` maps every building service to the loaded
 tag with `pull_policy: never`, so a missing or wrong image fails the job instead of
-being replaced. The two browser jobs run in parallel and report the same pair of image
-IDs.
+being replaced. The three browser jobs (two `pg` shards and the Turso smoke job) run in
+parallel and report the same pair of image IDs.
 
 A registry cache keeps unchanged layers between runs. It lives in the GHCR package
 `ghcr.io/lunarpulse/ideapot-gate-cache` (refs `main-v1-kit` and `main-v1-browser`) and

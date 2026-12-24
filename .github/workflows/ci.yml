@@ -190,10 +190,15 @@ jobs:
   # Push and pull request: PostgreSQL full suite + Turso smoke set. The full Turso suite runs only on the
   # daily schedule and manual dispatch and gates nothing (a failure becomes a bug ticket).
   e2e-compose:
-    name: "Compose e2e (pg)"
+    name: "Compose e2e (pg, shard ${{ matrix.shard }})"
     # Run even when one caller is skipped; the first step fails the job unless the active producer succeeded.
     needs: [gate-images-main, gate-images-readonly]
     if: "!cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request')"
+    # Two shards of the full suite run at the same time on separate runners; one failing shard never cancels the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/2", "2/2"]
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
@@ -225,8 +230,8 @@ jobs:
         run: |
           e2e/hosted-gate-images.sh load "$RUNNER_TEMP/gate-images"
           rm -rf "$RUNNER_TEMP/gate-images"
-      - name: Compose e2e (pg)
-        run: e2e/compose-e2e.sh --ci-env --prebuilt pg
+      - name: Compose e2e (pg, shard ${{ matrix.shard }})
+        run: e2e/compose-e2e.sh --ci-env --prebuilt --shard ${{ matrix.shard }} pg
       - name: Experience report in the job summary
         if: always()
         run: if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
@@ -234,7 +239,7 @@ jobs:
         # Without LOG_DIR nothing ran, and the path below would be the runner's root.
         if: always() && env.LOG_DIR != ''
         with:
-          name: e2e-pg-results
+          name: e2e-pg-results-${{ strategy.job-index }}
           path: |
             e2e/test-results/
             ${{ env.LOG_DIR }}/

@@ -88,6 +88,7 @@ Anchors inspected at `a8d1b07073851172d65eaad3bd8c44b8a40ce4cf`. Timing and quot
 - 2026-12-24: the CLI and the daemon are built by one Cargo command again. Built alone, the CLI had fewer features of `ideapot-adapters` switched on and its bytes differed from the production recipe. The daemon therefore stays in the browser image build.
 - 2026-12-24: `gate-images.yml` has no `permissions:` key. GitHub checks what a called workflow asks for against its caller before any `if` runs, so a `packages: write` request would stop the pull request caller. The two callers in `ci.yml` are the only place that grants scopes, and the guard checks that.
 - 2026-12-24: the pull request path is proven by the guard, the self-tests and a local run without write access. A real pull request needs a person to open one: the agent's GitHub token is read-only.
+- 2026-12-24 (user decision): the hosted PostgreSQL job runs the full suite in two shards at the same time. The image work met its budget, but the 58 minutes assumed for the tests did not hold: the same tests took 55 to 75 minutes on different runners, so the PostgreSQL limit was missed twice. The limits stay as they were. This ends the decision of 2026-12-23 to wait with sharding until the image build time is known.
 
 ## Review Triage Log
 
@@ -106,7 +107,16 @@ Pass 1 (reviewer, 2026-12-24), plus the byte comparison.
 
 **Local verification (2026-12-24).** Image files old recipe against new: identical (29 of 29 in `test-kit-runtime` and in `runtime`). Hosted path run on this machine with an unreadable cache: producer 832 s from nothing, archive 1.10 GB, load 10 s, an altered archive refused, Turso smoke 5 and 1 passed in 63 s with no compile. Self-tests of the producer, launcher, browser runner, backup and ops scripts, clippy, 5,324 workspace tests, conformance, `cargo xtask verify`: exit 0. Full browser suites: 389 passed on PostgreSQL and on Turso.
 
-**Hosted verification:** pending.
+**Hosted verification, one PostgreSQL job (2026-12-24).** Minutes from the start of the image job to the end of the browser job:
+
+| Commit | Input | Image job | Turso smoke (limit) | PostgreSQL full (limit) |
+|---|---|---:|---:|---:|
+| `49ca382e`, CI 51628287385 | empty cache | 41.0 | 44.3 (45) | 98.7 (102) |
+| `18b8a885`, CI 51635891540 | documents only | 1.6 | 4.1 (10) | failed: one test, fixed in 13.30 |
+| `d4d7a923`, CI 51641745156 | Rust change | 28.6 | 31.2 (38) | 106.8 (95), over |
+| `aadc1462`, CI 51650910988 | browser tests only | 1.3 | 4.1 (10) | 71.8 (67), over |
+
+In every run both browser jobs loaded and verified the images of their own commit in 21 to 57 seconds and compiled nothing. On the documents-only run all 23 and 18 build steps came from the cache and both image IDs equalled those of the run before. The first run had no cache to read and built normally.
 
 ## Design Notes
 
