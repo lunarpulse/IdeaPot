@@ -486,11 +486,18 @@ scripts/check-pilot-alerts.sh
 e2e/compose-e2e.sh --dry-run pg
 e2e/compose-e2e.sh --dry-run turso
 e2e/compose-e2e.sh --dry-run --smoke turso
+e2e/compose-e2e.sh --dry-run --shard 2/4 turso
 # Dedicated test deployment only: each command first destroys its profile's volumes.
 e2e/compose-e2e.sh pg
 e2e/compose-e2e.sh turso
 e2e/compose-e2e.sh --smoke turso   # the Turso smoke set only
+e2e/compose-e2e.sh --ci-env --shard 2/4 pg   # shard 2 of 4 of the full suite only
 ```
+
+`--shard i/N` (1 ≤ i ≤ N, not combined with `--smoke`) runs one shard of the full
+suite: `existing --shard=i/N`, and in shard N also `sharing-defaults --no-deps` after
+it (only when `existing` passed in that shard). Hosted CI does not run sharded yet:
+the workflow keeps one job per backend until a hosted run shows the image build time.
 
 The script owns the two local-gate Compose commands, repository-owned
 `e2e/compose-gate-override.yml` / `e2e/Dockerfile.gate`, pinned Dioxus build
@@ -1708,11 +1715,28 @@ to loosen an assertion; classify a failure by rerunning that spec alone
 
 ### Local verification runner
 
-`scripts/verify-browser.sh <worktree> <evidence-dir> <pg|turso|both> [--smoke | playwright args...]`
+`scripts/verify-browser.sh <worktree> <evidence-dir> <pg|turso|both> [--smoke | --shards N (1-99) | playwright args...]`
 runs the Compose e2e stack of one worktree with the CI inputs (it sources the
 checkout's own `e2e/compose-e2e.sh`). Without Playwright arguments it runs the
 whole suite; with them it runs only those specs after `npm ci`, `check:helpers`
-and `typecheck`. `--smoke`, which must be the only argument after the backend,
+and `typecheck`. `--shards N`, which must be the only argument after the backend
+(N a whole number from 1 to 99; anything else exits 2 with the usage before Compose
+starts), splits the full suite into N shards that run at the same time. The images
+are built once; each shard gets its own Compose project (own database, volumes and
+RustFS), its own copy of `e2e/` (without `node_modules` and `test-results`), `demo/`
+and `config/` under a fresh `<evidence-dir>/shards-<backend>-XXXXXX/shard-<i>/` per run and backend (without `.env`, `.npmrc` and `playwright-report` either), and tears down only its own project,
+also on Ctrl-C. Every test runs in exactly one shard; the shard script is the same
+text as in `e2e/compose-e2e.sh --shard` (`existing` sharded by file, then
+`sharing-defaults` after `existing` in the last shard, in the same project). The
+gate override drops the PostgreSQL host port so PostgreSQL shards do not collide. The
+summary has one row `<backend>-shard-<i>of<N>` per shard (status, seconds, log, passed
+tests) and a `<backend>-total` row (wall seconds, summed passed tests); a failed shard
+fails the run while the others finish and keep their logs, and a shard that ran zero
+tests or printed no result line fails the total. Memory: each shard runs a complete
+stack (app, database, RustFS, Chromium); on the 48 GB workstation start with 4 shards
+and watch the memory before raising N. The per-shard `e2e/node_modules` (root-owned,
+written by the container) stays in the evidence directory. A failure is still classified
+by rerunning that spec alone, serially. `--smoke`, which must be the only argument after the backend,
 runs the Turso smoke set (the same shell script as `e2e/compose-e2e.sh --smoke`;
 six tests, no retries; summary row `<backend>-smoke`; on Turso it should finish
 in under 600 seconds including the build). The evidence directory must exist and contain a `.owned` file.

@@ -3,14 +3,14 @@ title: '17.5 Sharded full browser suite in parallel Compose projects'
 type: 'feature'
 ticket: '5'
 created: '2026-12-23'
-status: 'ready-for-dev'
-baseline_revision: ''
+status: 'in-review'
+baseline_revision: '7e03d8f39c4b2a519a60c03b0ba1513535d66a6a'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -72,9 +72,38 @@ context: []
 
 ## Implementation Notes
 
+Sharded runs of 2026-12-24 with 4 shards. Every run covered 377 `existing` tests; shard 4 skipped the 4 `sharing-defaults` tests because `existing` had failed there (377 + 4 = 381, the serial total).
+
+| Run | Wall time | Passed | Failed |
+|---|---|---|---|
+| Turso, first (a cargo build ran for 3 minutes of it) | 1,149 s | 372 | `material-deletion:150`, `:338`, `offline-records:254`, `understanding-journey:172`, `work-mode:94` |
+| Turso, second (quiet machine) | 1,003 s | 374 | `material-deletion:330`, `offline-records:254`, `work-mode:94` |
+| PostgreSQL | 875 s | 374 | `offline-records:254`, `understanding-journey:268`, `work-mode:94` |
+
+- `offline-records:254` also fails alone on PostgreSQL: a product defect, ticket 13.23. The `material-deletion` failures show the same state and wait on the same row.
+- `work-mode:94` passes alone and fails in every shard 4: it depends on suite order, ticket 17.7.
+- `understanding-journey` lost one click in two of the three runs; the README lists this class as unresolved.
+
+This ticket waits on 13.23 and 17.7, because the acceptance needs a green sharded run and this plan forbids changing a spec.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1 (quick lens, 2026-12-23). All ten findings were routed to `patch` and fixed.
+
+| Verdict | Finding | Fix |
+|---|---|---|
+| high | Ctrl-C with an inherited project name removed the volumes of a project the script did not create | the name is unset; only registered projects are torn down |
+| medium | the prebuild also built the unrelated `app` and `daemon` images | builds the Playwright service and its dependencies only |
+| medium | a failed copy still started the shard on incomplete inputs | that shard is recorded as failed at setup |
+| medium | shard directories were reused between runs and backends | a fresh directory for each run and backend |
+| medium | the last shard's second run overwrote the first one's report | own output directory |
+| medium | a shard row showed 0 although its teardown or count check failed | validated status; the total row names the failed shards |
+| low | local credential files and old reports could be copied into evidence | excluded |
+| low | a huge `--shards` value fell through to the unsharded run | 1 to 99 only |
+| low | an empty `--shard` value ran the full suite | refused with usage |
+| low | the self-test never ran the sharded branch | a stubbed two-shard case with one failure |
 
 ## Verification
 

@@ -26,6 +26,9 @@ x-bind-config: &bind-config
   read_only: true
   bind: {create_host_path: false}
 services:
+  # No e2e service reaches the database from the host; a published port would make two PostgreSQL projects collide.
+  postgres:
+    ports: !reset []
   app-e2e:
     build: &tools-build
       dockerfile: e2e/Dockerfile.gate
