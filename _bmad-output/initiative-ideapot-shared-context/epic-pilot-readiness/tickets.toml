@@ -1,7 +1,7 @@
 # tickets.toml — epic-pilot-readiness의 엔트리 (에픽 13 인셉션, 사용자 승인 2026-11-12, change-ux-conformance-pilot-first §4.4 E-6·부록 C)
 # 표의 순서가 build 순서다. id는 순서가 아니다.
 # 엔트리 21은 2026-12-23에 epic-pilot-run 엔트리 3으로 옮겼다. 21은 다시 쓰지 않는다.
-next_id = 23
+next_id = 24
 
 [[entry]]
 id = 1
@@ -232,13 +232,25 @@ hitl = false
 risk = "medium"
 
 [[entry]]
+id = 23
+type = "bug"
+title = "삭제를 요청한 화면이 제거가 끝난 뒤에도 '확인되지 않음'에 머문다"
+description = "자료 삭제를 요청하면 화면이 제거가 끝나기 전에 진행 상태를 한 번만 읽고, 곧 끝난 제거를 다시 읽지 않아 사람이 확인 버튼을 누를 때까지 '제거 중, 아직 확인되지 않음'으로 남는다. 화면이 짧은 한도 안에서 스스로 다시 읽어 실제 상태를 보이게 한다."
+verify = "수정 전에 실패하던 offline-records의 삭제 시험이 PG와 Turso에서 단독 실행으로 통과하고, 첫 읽기가 이른 답을 받아도 확인 버튼 없이 상태가 바뀌며, 제거가 정말 끝나지 않으면 다시 읽기가 한도 안에서 멈춤을 e2e가 보인다."
+covers = []
+after = []
+hitl = false
+risk = "medium"
+severity = "P2"
+
+[[entry]]
 id = 10
 type = "story"
 title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20, 22]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20, 22, 23]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]

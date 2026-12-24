@@ -48,13 +48,25 @@ risk = "medium"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
 
 [[entry]]
+id = 7
+type = "bug"
+title = "The work-mode sweep records its baseline before the home attention list has loaded"
+description = "Toward T3: `work-mode.spec.ts:94` records the home's controls before the attention list has arrived, so its result depends on the unread items earlier specs left on the shared accounts. It fails in every sharded run. The spec waits for that list before it records the baseline."
+verify = "The spec passes alone, after specs that leave unread items on the shared accounts, and in shard 4 of 4 on PostgreSQL and on Turso, with no assertion loosened."
+covers = ["T3"]
+after = []
+hitl = false
+risk = "low"
+severity = "P3"
+
+[[entry]]
 id = 5
 type = "story"
 title = "Sharded full browser suite in parallel Compose projects"
 description = "Toward T3: the local runner and the CI e2e jobs can split the full browser suite into shards, each in its own Compose project with its own database and volumes, on both backends, using the selection mechanism and the workflow guard entry 1 adds."
 verify = "A sharded full run on PostgreSQL and one on Turso each pass with the same total of passed tests as the serial run at that revision, the summary records each shard's time and the wall time, and `cargo xtask verify` passes."
 covers = ["T3"]
-after = [1]
+after = [1, 7, "13.23"]
 hitl = false
 risk = "medium"
 references = ["README.md"]
@@ -66,6 +78,6 @@ title = "Refactor sweep"
 description = "Cleanup only: removes duplication and leftovers found in the plans and deferred review findings of entries 1 to 5, and carries the epic-close runs on both backends."
 verify = "The workspace tests, `cargo xtask verify`, `cargo xtask conformance` and the runner self-tests pass with no behaviour of entries 1 to 5 changed; the full PostgreSQL browser suite passes at this revision; and the full Turso browser suite runs once at this revision with its result recorded, a failure filed as a bug ticket."
 covers = []
-after = [1, 2, 3, 4, 5]
+after = [1, 2, 3, 4, 5, 7]
 hitl = false
 risk = "low"
