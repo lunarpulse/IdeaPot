@@ -3526,11 +3526,16 @@ export const checkStepStatus = (check: Locator) => check.locator("#check-underst
 export const checkPreviousQuestion = (check: Locator) => check.getByRole("button", { name: "Previous question", exact: true });
 export const checkNextQuestion = (check: Locator) => check.getByRole("button", { name: "Next question", exact: true });
 
-/** One press on `Previous question`/`Next question` of the open check form; waits until the step indicator shows the new step. */
+/**
+ * One press on `Previous question`/`Next question` of the open check form; waits until the step indicator shows the new step and the focus has landed on
+ * its answer. The page moves the focus two animation frames after the press, and `fill` focuses a field and sends its text apart: a fill that starts
+ * before the move lands can write its text into the answer.
+ */
 export async function moveCheckStep(check: Locator, direction: "previous" | "next"): Promise<void> {
   const before = await checkStepStatus(check).innerText();
   await (direction === "next" ? checkNextQuestion(check) : checkPreviousQuestion(check)).click();
   await expect(checkStepStatus(check)).not.toHaveText(before);
+  await expect(check.locator('textarea[id^="check-understanding-answer-"], textarea[id^="check-understanding-private-answer-"]').filter({ visible: true })).toBeFocused();
 }
 
 /** Moves the check form to its first question's step (no move without a pager). */

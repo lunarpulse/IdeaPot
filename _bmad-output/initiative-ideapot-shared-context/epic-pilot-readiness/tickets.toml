@@ -1,7 +1,7 @@
 # tickets.toml — epic-pilot-readiness의 엔트리 (에픽 13 인셉션, 사용자 승인 2026-11-12, change-ux-conformance-pilot-first §4.4 E-6·부록 C)
 # 표의 순서가 build 순서다. id는 순서가 아니다.
 # 엔트리 21은 2026-12-23에 epic-pilot-run 엔트리 3으로 옮겼다. 21은 다시 쓰지 않는다.
-next_id = 30
+next_id = 31
 
 [[entry]]
 id = 1
@@ -314,6 +314,18 @@ after = []
 hitl = false
 risk = "low"
 severity = "P3"
+
+[[entry]]
+id = 30
+type = "bug"
+title = "A check's reason can land in the answer field when a browser test fills it right after paging"
+description = "Hosted run 51635891540 failed once in `alignment-stance.spec.ts:31` on PostgreSQL with the sign 17.9 had: the reason's text stood behind the answer and the check was refused. The page moves the focus to the new answer two animation frames after the press. The test helper did not wait for that and filled the reason in between. The fix of 17.9 protects what a person types or presses, not a field that a script focuses. The helper now waits for the focus the page promises."
+verify = "With slowed animation frames the old helper fails in the same way and the new one passes. The specs that page the check pass several times in a row on both backends."
+covers = ["P8"]
+after = []
+hitl = false
+risk = "low"
+severity = "P2"
 
 [[entry]]
 id = 10
