@@ -97,6 +97,7 @@
   - [Build daemon](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/3/jobs/1) also failed: the native linker received `SIGBUS` while linking `turso_sync_sdk_kit`. The log does not establish that it shares the server build's storage failure. [Build web (wasm32)](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/3/jobs/2) passed.
   - [Persistence conformance](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/3/jobs/6) passed its first test, then failed to compile with both `ENOSPC` and a linker `SIGBUS`. Runner finalization also failed to write under `/tmp`. No three-backend comparison or subsequent PostgreSQL/RustFS checks passed in this run.
   - **Hosted conformance verified (2026-12-01):** [CI #5 persistence conformance](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/5/jobs/6) passed in 26m12s at `3dbcfc47cc1ba0b27fca7337f4fa160711f86ad8`; both e2e log uploads succeeded. [PG e2e](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/5/jobs/7) failed at seed and [Turso e2e](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/5/jobs/8) failed before Playwright (`npm ci` could not see the tracked lockfile). [Format check](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/5/jobs/9) failed during Rust installation with `ENOSPC`, not a format difference. 13.8 remains open.
+  - **Hosted CI green (2026-12-24, 13.8, run by an agent, waiting for the user's signature):** both workflows passed on GitHub at `3405b8b60210384aa83acc7f6cd10b22e2113c08`: [CI 51588962934](https://github.com/lunarpulse/IdeaPot/actions/runs/51588962934) (conformance identical on three backends; PostgreSQL full suite 388 passed; Turso smoke 6 passed) and [Determinism Guards 51588962877](https://github.com/lunarpulse/IdeaPot/actions/runs/51588962877). The run before it, [51565323488](https://github.com/lunarpulse/IdeaPot/actions/runs/51565323488) at `f1ce5c7`, failed one PostgreSQL browser test on the defect fixed in 17.9.
   - [Determinism #6 license](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/6/jobs/2) and [positive controls](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/6/jobs/3) also failed during Rust toolchain installation with `ENOSPC`; neither gate started.
 - Error-contract and resource fixes (retro actions 5–6): replace string-equality error classification at the web boundary with typed translation (`web/src/workbench.rs:616-624`, `understanding.rs:117`, `agreement.rs:210`); keep advisory-lock guard connections under bounded pool ownership (`pg/topic_store.rs:824-846`).
   - **Planned (2026-11-12):** typed error translation (retro action 5) → epic-locale-completion; advisory-lock guard bounding (retro action 6) → epic-pilot-readiness entry 6.
@@ -1203,6 +1204,14 @@
   evidence: read from the code in the 13.23 review. It needs the operator to attest the copy inventory within the 15 seconds of automatic reads.
   location: `crates/web/src/materials.rs` (`PendingDeletionRecord`)
   severity: low
+
+## 13.8 Hosted browser jobs spend most of their time building images: deferred item (2026-12-24)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-turso-dev-cost/story-turso-smoke-set-and-the-scheduled-full-turso-suite-plan.md`
+  summary: On the hosted runner the Turso smoke job takes 56 minutes for about one minute of tests, and the PostgreSQL job 105 minutes for 58 minutes of tests; the rest is the image build, which starts from nothing each time.
+  evidence: CI run 51588962934: `turso-smoke` 3,365 s with "5 passed (51.2s)" and "1 passed (13.2s)"; `pg-playwright` 6,306 s with "388 passed (58.5m)".
+  location: `.github/workflows/ci.yml` (the e2e jobs), `e2e/Dockerfile.gate`; a build cache between runs is the first thing to try
+  severity: medium
 
 ## 17.5 Turso server stall under heavy host load: deferred item (2026-12-24)
 
