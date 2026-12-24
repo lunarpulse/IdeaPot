@@ -1713,6 +1713,59 @@ async fn wait_before_reread(_ms: u32) {
     std::future::pending::<()>().await;
 }
 
+/// Whether the keyboard focus is on the element `id` right now. On the server
+/// build nothing has the focus.
+#[cfg(feature = "web")]
+fn has_focus(id: &str) -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.active_element())
+        .is_some_and(|active| active.id() == id)
+}
+
+#[cfg(not(feature = "web"))]
+fn has_focus(_id: &str) -> bool {
+    false
+}
+
+/// Tells the answer of a check: the stage is read and its notice shown. The
+/// check button goes away with a confirmed deletion, so the focus follows to
+/// the message that says so; it returns the element that takes the focus.
+fn tell_check(
+    progress: DeletionProgressWire,
+    mut read: Signal<ProgressRead>,
+    mut notice: Signal<Option<DeletionStageWire>>,
+    base: &str,
+) -> String {
+    let confirmed = progress.stage == DeletionStageWire::Confirmed;
+    notice.set(Some(progress.stage));
+    read.set(ProgressRead::Shown(progress));
+    if confirmed {
+        format!("{base}-notice")
+    } else {
+        format!("{base}-retry")
+    }
+}
+
+/// Shows what an automatic read found. It changes the focus only when the
+/// deletion is confirmed while the focus is on the check button, which this
+/// draw removes: then it tells the answer as a check does and moves the focus
+/// to its notice. The focus is asked before the new state is drawn.
+fn show_automatic(
+    progress: DeletionProgressWire,
+    mut read: Signal<ProgressRead>,
+    notice: Signal<Option<DeletionStageWire>>,
+    material_id: &Uuid,
+) {
+    let base = record_anchor("delete-progress", material_id);
+    if progress.stage == DeletionStageWire::Confirmed && has_focus(&format!("{base}-retry")) {
+        let focus = tell_check(progress, read, notice, &base);
+        crate::section_scroll::focus_element_when_settled(&focus);
+    } else {
+        read.set(ProgressRead::Shown(progress));
+    }
+}
+
 /// A material whose original text is being confirmed for deletion: the same
 /// `material-{id}` article, with no title, text, version or action, because
 /// none of them is read any more.
@@ -1756,10 +1809,10 @@ fn PendingDeletionRecord(
                 return;
             }
             let mut settling = matches!(&answer, Ok(progress) if settles_by_itself(progress));
-            read.set(match answer {
-                Ok(progress) => ProgressRead::Shown(progress),
-                Err(_) => ProgressRead::Unreadable,
-            });
+            match answer {
+                Ok(progress) => show_automatic(progress, read, notice, &material_id),
+                Err(_) => read.set(ProgressRead::Unreadable),
+            }
             // The live update can draw the row before the removal has ended or
             // the recovery record holds its outcome: while the answer still
             // names one of them, read again a bounded number of times. An
@@ -1781,7 +1834,7 @@ fn PendingDeletionRecord(
                 }
                 if let Ok(progress) = answer {
                     settling = settles_by_itself(&progress);
-                    read.set(ProgressRead::Shown(progress));
+                    show_automatic(progress, read, notice, &material_id);
                 }
             }
         });
@@ -1804,16 +1857,7 @@ fn PendingDeletionRecord(
             // The check button goes away with a confirmed deletion: the focus
             // follows to the message that says so.
             let focus = match answer {
-                Ok(progress) => {
-                    let confirmed = progress.stage == DeletionStageWire::Confirmed;
-                    notice.set(Some(progress.stage));
-                    read.set(ProgressRead::Shown(progress));
-                    if confirmed {
-                        format!("{base}-notice")
-                    } else {
-                        format!("{base}-retry")
-                    }
-                }
+                Ok(progress) => tell_check(progress, read, notice, &base),
                 Err(_) => {
                     read.set(ProgressRead::Unreadable);
                     format!("{base}-retry")

@@ -457,7 +457,7 @@
 
 ## Deferred from: epic-experience-conformance 12.5 app shell (2026-11-12)
 
-- `crates/server/src/auth.rs`의 `is_protected_path`는 `/topics/…` 영역 경로(`/topics/{id}/impact` 등)를 보호하지 않는다. 세션 없는 방문자가 그 주소를 열면 로그인으로 보내지 않고 로그아웃 프레임으로 화면과 401 읽기를 본다(`/topic/…`만 보호된다). 12.5는 이를 고치지 않았다(계획의 `is_protected_path` 변경 금지). 접근 판정은 서버 읽기가 하므로 내용은 새지 않는다. 고칠 곳: `is_protected_path`에 `path.starts_with("/topics/")`를 더하고 `protected_pages_and_server_functions_require_a_session` 단위 테스트에 양성·음성 행을 둔다(세션 없는 `/topics/x/impact` → `/login`).
+- (Resolved by 13.29, 2026-12-24) `crates/server/src/auth.rs`의 `is_protected_path`는 `/topics/…` 영역 경로(`/topics/{id}/impact` 등)를 보호하지 않는다. 세션 없는 방문자가 그 주소를 열면 로그인으로 보내지 않고 로그아웃 프레임으로 화면과 401 읽기를 본다(`/topic/…`만 보호된다). 12.5는 이를 고치지 않았다(계획의 `is_protected_path` 변경 금지). 접근 판정은 서버 읽기가 하므로 내용은 새지 않는다. 고칠 곳: `is_protected_path`에 `path.starts_with("/topics/")`를 더하고 `protected_pages_and_server_functions_require_a_session` 단위 테스트에 양성·음성 행을 둔다(세션 없는 `/topics/x/impact` → `/login`).
 - 주 흐름의 조각 링크 셋(`#evidence`·`#understanding`·`#decision`, `Evidence and claims`·`Understanding and stance`·`Decision`)은 개요 안 절로 가는 링크이고 현재 위치를 표시하지 않는다. 엔트리 6·7·15가 그 영역을 화면으로 만들 때 `workspace_nav`의 `SectionLink`를 라우트 `AreaLink`로 바꾼다.
 - 표면 안의 링크(`← Topic`, `Impact review (S-09)`, `Artifacts (S-10)` 등)는 각 표면 엔트리가 다시 짠다. 로드된 영역 화면의 `h1`은 `h2`로 낮췄다(`impact`·`artifacts`·`handoff`·`concept`·`client_relay`·`sharing_policy`). context-header가 없을 때(거절·없음·잘못된 id, 목록 로딩·실패) 셸이 영역 이름만 담은 `h1`(`AreaHeading`)을 대신 그린다. 각 표면 엔트리가 자기 `h1`을 되돌리면 `AreaHeading`의 조건을 함께 고친다. — 해소(12.11, 개념 화면만): 개념 화면의 `← Topic`은 없어졌다(프레임 다섯째 화면, nav `Concepts`; 12.11 절 (e)). — 해소(12.17, 산출물 영역): `Artifacts (S-10)`·`External handoff (S-10)`·`Prepare an external handoff (S-10)`·`← Topic`·`← Artifacts`·`Open the official content (S-02)`·`Open recorded change (S-09)`는 없어졌다. 산출물·전달 화면은 프레임의 산출물 영역(두 주소, nav `Artifacts`)이고, 요약 끝의 `Prepare an external handoff`와 전달 화면의 `Back to the artifact drafts`는 `InAppLink`, 공식 내용·영향 행 링크(`Open the official content`·`Open the recorded change`)는 `TopicLink`다. 두 화면 제목은 `h2` 그대로이고 거절은 프레임 하나의 거절 화면이다. 서버 attention 링크 문장의 `(S-10)`은 서버 문장으로 남는다(12.17 절 (e)). — 해소(12.18): 고객 중계와 설정도 프레임 안 화면(nav 그 밖 `Client relay`, 공간 묶음 `Settings`)이 되어 프레임 밖 사안 화면이 없어졌다. 그래서 `app_shell::fallback_area`와 `context_header::AreaHeading`을 지웠다(사안 주소에서는 context-header가 `h1`이고, 거절·대체 화면은 `StandInHeading`). 두 화면의 `← Topic`·`Client relay (S-11)`·S-11 안의 `Open the claim (S-02)`·`Review the impact (S-09)`·`Reload`/`Retry` 줄은 없어졌고, 주장·영향 링크는 `Open claim`·`Review the impact`(`TopicLink`·`InAppLink`)다. 서버 attention 링크 문장의 `(S-11)`은 서버 문장으로 남는다. — 해소(12.19): 세 서버 링크 문장에서 괄호 코드만 지운다. 번역은 epic-locale-completion이다.
 - context-header의 목적·버전/최신 여부·콘텐츠 뷰는 엔트리 6, 작업 모드는 엔트리 10이 더한다.
@@ -1200,7 +1200,7 @@
 ## 13.23 Deletion progress row: deferred item (2026-12-24)
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-pilot-readiness/bug-deletion-progress-reads-once-plan.md`
-  summary: When an automatic read finds the deletion confirmed while the keyboard focus is on "Check again", the button goes away and the focus falls back to the document.
+  summary: (Resolved by 13.28, 2026-12-24) When an automatic read finds the deletion confirmed while the keyboard focus is on "Check again", the button goes away and the focus falls back to the document.
   evidence: read from the code in the 13.23 review. It needs the operator to attest the copy inventory within the 15 seconds of automatic reads.
   location: `crates/web/src/materials.rs` (`PendingDeletionRecord`)
   severity: low

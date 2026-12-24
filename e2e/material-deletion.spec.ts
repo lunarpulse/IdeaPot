@@ -496,6 +496,74 @@ test("a check pressed while an automatic read waits for its answer keeps its own
   }
 });
 
+/**
+ * A row whose first answer is early (removing) and whose first automatic repeat is held; the focus is put where `focusOn` says while it is held, and the
+ * repeat is then released saying the deletion is confirmed.
+ */
+async function confirmByItself(browser: Browser, focusOn: "check" | "row") {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), `ideapot-material-deletion-confirms-${focusOn}-`));
+  const context = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const title = `Confirms by itself memo ${unique}`;
+    const { topic, materials: [id] } = seed(directory, unique, `confirms-${focusOn}`, [title]);
+    const stage = deletionStage.en;
+    const page = await context.newPage();
+    await signIn(page, "tracer_owner", ownerPassword!);
+    await openEvidence(page, topic);
+    const record = page.locator(`#${recordAnchor("material", id)}`);
+    const noticeId = `${recordAnchor("delete-progress", id)}-notice`;
+    const notice = page.locator(`[id="${noticeId}"]`);
+    const gate = Promise.withResolvers<void>();
+    let reads = 0;
+    await page.route(progressPattern, async route => {
+      const read = ++reads;
+      if (read > 2) return route.continue();
+      const response = await route.fetch();
+      if (read === 2) await gate.promise;
+      const body = await response.json() as ProgressAnswer;
+      if (read === 1) body.stage = "Removing";
+      else { body.stage = "Confirmed"; body.reasons = []; }
+      await route.fulfill({ response, json: body });
+    });
+    const request = await form(record, requestName, { title });
+    await commit(page, request, requestName);
+    await expect.poll(() => reads).toBe(2);
+    const retry = record.getByRole("button", { name: stage.retry, exact: true });
+    await expect(retry).toBeVisible();
+    // The focus is set without a press.
+    if (focusOn === "check") await retry.focus();
+    else await record.focus();
+    await expect(focusOn === "check" ? retry : record).toBeFocused();
+    gate.resolve();
+    await expect(record.getByRole("heading", { name: "Material whose deletion is confirmed", exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    if (focusOn === "check") {
+      // The button that had the focus went away: the focus follows to the notice, as after a press (on the old code the document's body has it).
+      await expect.poll(() => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)).toBe(noticeId);
+      await expect(notice).toBeFocused();
+      await expect(notice).toContainText("Checked again. Deletion is confirmed.");
+    } else {
+      // An automatic read never takes the focus from what the person is doing, and adds no notice.
+      await page.waitForTimeout(1_000);
+      await expect(record).toBeFocused();
+      await expect(notice).toHaveCount(0);
+    }
+  } finally {
+    await context.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("an automatic read that confirms the deletion while the focus is on Check again moves the focus to the confirmed notice", async ({ browser }) => {
+  await confirmByItself(browser, "check");
+});
+
+test("an automatic read that confirms the deletion leaves the focus alone when it is not on Check again", async ({ browser }) => {
+  await confirmByItself(browser, "row");
+});
+
 test("confirming a deletion request by keyboard lands on the row at every contracted width in English", async ({ browser }) => {
   await confirmByKeyboard(browser, "en");
 });
