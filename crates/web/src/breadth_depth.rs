@@ -809,7 +809,7 @@ mod tests {
         let positions: Vec<usize> = [
             "Breadth and depth check 1",
             "Private to you. Not shared, and not anyone&#39;s understanding check.",
-            "생성된 내용(검증 아님)",
+            "Generated content (not verified)",
             "<h4",
             "Missing areas: 1 (1 marked High by you).",
             "Some related members&#39; perspectives are missing.",

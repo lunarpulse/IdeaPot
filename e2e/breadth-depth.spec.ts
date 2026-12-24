@@ -138,7 +138,7 @@ test("a private breadth and depth check shows requested and missing areas and mi
     await expect(section.getByText(records, { exact: true })).toBeVisible();
     const text = await section.innerText();
     const order = [
-      "Breadth and depth check 1", privateLine, "생성된 내용(검증 아님)", pilot, rollout, "Operating cost", "Accessibility",
+      "Breadth and depth check 1", privateLine, "Generated content (not verified)", pilot, rollout, "Operating cost", "Accessibility",
       "Missing areas: 3 (1 marked High by you).", "Some related members' perspectives are missing.",
       "Related members whose perspective is not in the records you can access: 1.", `View ${handles[2]}'s participation reason`, limitation, records,
     ].map(part => { const at = text.indexOf(part); expect(at, part).toBeGreaterThanOrEqual(0); return at; });

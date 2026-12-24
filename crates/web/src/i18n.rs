@@ -11316,7 +11316,6 @@ mod tests {
                 | Msg::RelatedMember { .. }
                 | Msg::CitationVersion { .. }
                 | Msg::StatementPosition { .. }
-                | Msg::AiGeneratedMarker
                 | Msg::PremiseCandidate { .. }
                 | Msg::VersionShort { .. }
                 | Msg::ChangePointLine { .. }

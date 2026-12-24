@@ -1563,6 +1563,16 @@ fn notice_of(stage: DeletionStageWire) -> (Tone, Msg) {
     }
 }
 
+/// Whether `progress` names something the server is still finishing on its own
+/// right after a request: the removal, or the recovery record, whose outcome
+/// is written by a task after the commit. Every other reason waits for a person.
+fn settles_by_itself(progress: &DeletionProgressWire) -> bool {
+    progress.stage == DeletionStageWire::Removing
+        || progress
+            .reasons
+            .contains(&DeletionReasonWire::RecordNotDurable)
+}
+
 /// The next generation of a progress row's requests; an answer of an earlier
 /// one is dropped.
 fn next_generation(mut generation: Signal<u64>) -> u64 {
@@ -1745,17 +1755,18 @@ fn PendingDeletionRecord(
             if generation() != mine {
                 return;
             }
-            let mut removing = matches!(&answer, Ok(p) if p.stage == DeletionStageWire::Removing);
+            let mut settling = matches!(&answer, Ok(progress) if settles_by_itself(progress));
             read.set(match answer {
                 Ok(progress) => ProgressRead::Shown(progress),
                 Err(_) => ProgressRead::Unreadable,
             });
-            // The live update can draw the row before the removal has ended:
-            // while the stage is still "removing", read again a bounded number
-            // of times. An automatic read changes only what is shown; a failed
-            // one keeps the last state and still counts.
+            // The live update can draw the row before the removal has ended or
+            // the recovery record holds its outcome: while the answer still
+            // names one of them, read again a bounded number of times. An
+            // automatic read changes only what is shown; a failed one keeps the
+            // last state and still counts.
             for wait in REMOVING_REREAD_MS {
-                if !removing {
+                if !settling {
                     return;
                 }
                 wait_before_reread(wait).await;
@@ -1769,7 +1780,7 @@ fn PendingDeletionRecord(
                     return;
                 }
                 if let Ok(progress) = answer {
-                    removing = progress.stage == DeletionStageWire::Removing;
+                    settling = settles_by_itself(&progress);
                     read.set(ProgressRead::Shown(progress));
                 }
             }
@@ -1831,6 +1842,36 @@ pub(crate) mod tests {
     use ideapot_wire::connector::OnlineMaterialWire;
     use ideapot_wire::workbench::{MaterialVersionWire, OfflineMaterialWire};
     use ideapot_wire::UiLocale;
+
+    #[test]
+    fn only_what_the_server_finishes_by_itself_is_read_again() {
+        use DeletionReasonWire::*;
+        let progress = |stage, reasons| DeletionProgressWire {
+            material_id: Uuid::from_u128(1),
+            stage,
+            reasons,
+            outside_copy: false,
+            remote_original: false,
+        };
+        for (stage, reasons, again) in [
+            (DeletionStageWire::Removing, vec![TextsNotRemoved], true),
+            (
+                DeletionStageWire::Remaining,
+                vec![RecordNotDurable, InventoryUnattested],
+                true,
+            ),
+            (
+                DeletionStageWire::Remaining,
+                vec![InventoryUnattested],
+                false,
+            ),
+            (DeletionStageWire::Remaining, vec![CopyRetained], false),
+            (DeletionStageWire::Confirmed, vec![], false),
+        ] {
+            let shown = progress(stage, reasons);
+            assert_eq!(settles_by_itself(&shown), again, "{shown:?}");
+        }
+    }
 
     #[test]
     fn a_check_is_told_in_the_tone_and_sentence_of_the_stage_it_found() {

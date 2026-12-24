@@ -333,15 +333,20 @@ test("checking a requested deletion again by keyboard announces the result and k
 
 const progressPattern = "**/*read_workbench_deletion_progress*";
 
-/** Answers the progress read as the server's real answer with the stage changed to "removing" while `early` says so; the other reads pass through. */
-async function answerRemoving(page: Page, early: (read: number) => boolean) {
+type ProgressAnswer = { stage: string; reasons: string[] };
+const stillRemoving = (body: ProgressAnswer) => { body.stage = "Removing"; };
+/** The answer after the removal and before the outcome of the request reached the recovery record. */
+const recordBehind = (body: ProgressAnswer) => { body.stage = "Remaining"; body.reasons = ["RecordNotDurable", "InventoryUnattested"]; };
+
+/** Answers the progress read as the server's real answer changed by `change` (the stage "removing" unless given) while `early` says so; the other reads pass through. */
+async function answerRemoving(page: Page, early: (read: number) => boolean, change = stillRemoving) {
   let reads = 0;
   await page.route(progressPattern, async route => {
     const read = ++reads;
     if (!early(read)) return route.continue();
     const response = await route.fetch();
-    const body = await response.json() as { stage: string };
-    body.stage = "Removing";
+    const body = await response.json() as ProgressAnswer;
+    change(body);
     await route.fulfill({ response, json: body });
   });
   return () => reads;
@@ -371,6 +376,38 @@ test("a row drawn before the removal ended reads its progress again and shows th
     await expect(record).toBeFocused();
     await expect(record.getByRole("status").filter({ hasText: stage.checked })).toHaveCount(0);
     await expect(record).not.toContainText(stage.removing);
+  } finally {
+    await context.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a row drawn before the recovery record held the request drops that reason without a press or a focus change", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-material-deletion-record-"));
+  const context = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const title = `Late record memo ${unique}`;
+    const { topic, materials: [id] } = seed(directory, unique, "record", [title]);
+    const page = await context.newPage();
+    await signIn(page, "tracer_owner", ownerPassword!);
+    await openEvidence(page, topic);
+    const record = page.locator(`#${recordAnchor("material", id)}`);
+    const behind = record.getByRole("listitem").filter({ hasText: recordNotDurable.en });
+    // Every answer comes before the record holds the request until the row was seen saying so; the next one is the server's own.
+    let lagging = true;
+    const reads = await answerRemoving(page, () => lagging, recordBehind);
+    const request = await form(record, requestName, { title });
+    await commit(page, request, requestName);
+    await expect(behind).toHaveCount(1);
+    await expect(materialState(record)).toContainText(deletionStage.en.remaining);
+    lagging = false;
+    await expect(behind).toHaveCount(0);
+    await expect(materialState(record)).toContainText(deletionStage.en.remaining);
+    expect(reads()).toBeGreaterThanOrEqual(2);
+    await expect(record).toBeFocused();
+    await expect(record.getByRole("status").filter({ hasText: deletionStage.en.checked })).toHaveCount(0);
   } finally {
     await context.close();
     rmSync(directory, { recursive: true, force: true });

@@ -16,7 +16,7 @@ if (!Number.isSafeInteger(questionLimit) || questionLimit < 1) throw new Error("
 
 const modeLabel = "Facilitation mode: Clarification";
 const modelMarker = "Facilitation mode: clarification";
-const generatedNotice = "생성된 내용(검증 아님)";
+const generatedNotice = "Generated content (not verified)";
 const general = "General (no particular mode)";
 const modeHelp = "Optional. General gives an ordinary answer; a mode asks the AI to clarify, find conflicts, gather minority views, generate insights or question you Socratically.";
 const answer = (page: Page, question: string) => privatePanel(page).getByRole("article").filter({ has: page.getByText(question, { exact: true }) });

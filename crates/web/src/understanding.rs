@@ -839,7 +839,7 @@ mod private_key_question_tests {
         "Only you can see these questions",
         "breadth and depth check",
         "Edited by you from an AI proposal",
-        "생성된 내용(검증 아님)",
+        "Generated content (not verified)",
         "Possible misunderstanding",
         "Answer each question and mark each possible misunderstanding",
         "Your latest understanding check does not include these questions",
@@ -928,11 +928,14 @@ mod private_key_question_tests {
                 "<ol",
                 Q1,
                 "Edited by you from an AI proposal",
-                format!("Possible misunderstanding — 생성된 내용(검증 아님): {P1}").as_str(),
+                format!("Possible misunderstanding — Generated content (not verified): {P1}")
+                    .as_str(),
                 Q2,
-                "생성된 내용(검증 아님)</p>",
-                format!("Possible misunderstanding — 생성된 내용(검증 아님): {P2A}").as_str(),
-                format!("Possible misunderstanding — 생성된 내용(검증 아님): {P2B}").as_str(),
+                "Generated content (not verified)</p>",
+                format!("Possible misunderstanding — Generated content (not verified): {P2A}")
+                    .as_str(),
+                format!("Possible misunderstanding — Generated content (not verified): {P2B}")
+                    .as_str(),
                 "Answer each question and mark each possible misunderstanding to align. Marking a point as disagreement does not hold your alignment.",
             ],
         );
@@ -999,7 +1002,7 @@ mod private_key_question_tests {
                 "<ol",
                 "For Topic v",
                 "Edited by you",
-                "생성된 내용",
+                "Generated content",
                 "Answer each question",
                 REMINDER,
             ] {

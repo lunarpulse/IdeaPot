@@ -63,7 +63,7 @@ const ownerProposals: Proposal[] = [
   { proposal: 1, question: areaQuestion, misunderstandings: [costPoint] },
   { proposal: 2, question: recordQuestion, misunderstandings: recordPoints },
 ];
-const generated = "생성된 내용(검증 아님)";
+const generated = "Generated content (not verified)";
 const privateLegend = "Your private key questions (only you can see these)";
 const staleProposals = "These proposals are out of date because evidence they used changed. Run a new check to get current questions.";
 const revokedProposals = "These proposals are no longer available because access to a source they used changed.";

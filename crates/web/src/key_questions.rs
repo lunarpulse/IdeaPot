@@ -867,7 +867,7 @@ mod tests {
     const QUESTION_ONE: &str = "How would you explain the pilot scope?";
     const POINT_ONE: &str = "The records describe the pilot as limited to two teams.";
     const QUESTION_TWO: &str = "Which record would most change your understanding?";
-    const GENERATED_LABEL: &str = "생성된 내용(검증 아님)";
+    const GENERATED_LABEL: &str = "Generated content (not verified)";
 
     fn proposals(
         status: ProposalStatusWire,

@@ -715,7 +715,7 @@ pub(super) fn text(msg: Msg) -> Cow<'static, str> {
         Msg::ReliedPremises { count } => format!("Evidence this decision relies on ({count} premises)").into(),
         Msg::OtherClaims { count } => format!("Other claims of this topic ({count})").into(),
         Msg::EvidenceOnTopic { count } => format!("Evidence on this topic ({count})").into(),
-        Msg::AiGeneratedMarker => "생성된 내용(검증 아님)".into(),
+        Msg::AiGeneratedMarker => "Generated content (not verified)".into(),
         Msg::PremiseChain { path } => format!("Chain: {path}").into(),
         Msg::KeyQuestionLabel => "Key question".into(),
         Msg::KeyQuestionHelp => "Every key question must be answered for alignment.".into(),

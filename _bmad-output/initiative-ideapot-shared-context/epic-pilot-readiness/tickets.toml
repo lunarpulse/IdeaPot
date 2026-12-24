@@ -1,7 +1,7 @@
 # tickets.toml — epic-pilot-readiness의 엔트리 (에픽 13 인셉션, 사용자 승인 2026-11-12, change-ux-conformance-pilot-first §4.4 E-6·부록 C)
 # 표의 순서가 build 순서다. id는 순서가 아니다.
 # 엔트리 21은 2026-12-23에 epic-pilot-run 엔트리 3으로 옮겼다. 21은 다시 쓰지 않는다.
-next_id = 26
+next_id = 27
 
 [[entry]]
 id = 1
@@ -266,7 +266,18 @@ after = []
 hitl = false
 risk = "low"
 severity = "P3"
-refine = true
+
+[[entry]]
+id = 26
+type = "bug"
+title = "삭제 진행 행이 복구 기록의 늦은 반영을 다시 읽지 않는다"
+description = "13.23이 남긴 나머지 절반이다. 삭제 요청의 결과가 복구 기록에 쓰이기 직전에 읽으면 '복구용 기록에 이 삭제가 아직 안전하게 반영되지 않았습니다'가 사실이 아니게 된 뒤에도 남는다. 그 이유가 있는 동안에도 13.23과 같은 한도로 다시 읽는다. PG 전체 실행에서 한 번 실패해(2026-12-24) hosted gate를 막을 수 있다."
+verify = "첫 답에 그 이유가 있어도 확인 버튼 없이 사라짐을 e2e가 보이고, material-deletion이 두 백엔드에서 여러 번 이어 통과하며, 사람을 기다리는 이유는 다시 읽지 않는다."
+covers = []
+after = [23]
+hitl = false
+risk = "low"
+severity = "P2"
 
 [[entry]]
 id = 10
@@ -275,7 +286,7 @@ title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]

@@ -519,7 +519,7 @@ mod tests {
             let html = render_answer(answer(stale));
             for text in [
                 "data-component=\"ai-generated-notice\"",
-                "생성된 내용(검증 아님)",
+                "Generated content (not verified)",
                 "Evidence",
                 "Hypotheses",
                 "Unknowns",
