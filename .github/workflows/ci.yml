@@ -165,27 +165,74 @@ jobs:
       - name: Reflected attention read growth (ignored timing test, Turso)
         run: cargo test -p ideapot-adapters --features turso --test turso_tracer reflected_attention_fixed_membership_topic_growth -- --ignored --nocapture
 
+  # One image build per push or pull request, shared by both browser jobs. The two callers exclude each other: only a
+  # push to main in the canonical repository holds `packages: write` and exports the layer cache. Pull requests (fork or
+  # not) and a fork's own main push build read-only.
+  gate-images-main:
+    name: "Gate images (main)"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'lunarpulse/IdeaPot'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/gate-images.yml
+    with:
+      publish: true
+
+  gate-images-readonly:
+    name: "Gate images (read-only)"
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.repository != 'lunarpulse/IdeaPot')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gate-images.yml
+    with:
+      publish: false
+
   # Push and pull request: PostgreSQL full suite + Turso smoke set. The full Turso suite runs only on the
   # daily schedule and manual dispatch and gates nothing (a failure becomes a bug ticket).
   e2e-compose:
     name: "Compose e2e (pg)"
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    # Run even when one caller is skipped; the first step fails the job unless the active producer succeeded.
+    needs: [gate-images-main, gate-images-readonly]
+    if: "!cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request')"
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
       COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
       BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+      GATE_MAIN_RESULT: ${{ needs.gate-images-main.result }}
+      GATE_READONLY_RESULT: ${{ needs.gate-images-readonly.result }}
+      GATE_ARTIFACT_ID: ${{ needs.gate-images-main.outputs.artifact-id || needs.gate-images-readonly.outputs.artifact-id }}
+      GATE_MANIFEST_SHA256: ${{ needs.gate-images-main.outputs.manifest-sha256 || needs.gate-images-readonly.outputs.manifest-sha256 }}
     steps:
+      - name: Require exactly one successful image producer
+        run: |
+          case "$GATE_MAIN_RESULT/$GATE_READONLY_RESULT" in
+            success/skipped | skipped/success) ;;
+            *) echo "::error::Gate image producers: main=$GATE_MAIN_RESULT read-only=$GATE_READONLY_RESULT; exactly one must succeed and the other be skipped."; exit 1 ;;
+          esac
+          case "$GATE_ARTIFACT_ID" in ''|*[!0-9]*) echo "::error::Producer artifact id is not a number: '$GATE_ARTIFACT_ID'"; exit 1 ;; esac
       - uses: actions/checkout@v4
       - name: Set the Compose log directory
         run: printf 'LOG_DIR=%s/e2e-compose-logs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Download the gate images
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ env.GATE_ARTIFACT_ID }}
+          path: ${{ runner.temp }}/gate-images
+          # With artifact-ids alone v4.3.0 extracts into a folder named after the artifact; merging puts the files directly in path.
+          merge-multiple: true
+      - name: Verify and load the gate images
+        run: |
+          e2e/hosted-gate-images.sh load "$RUNNER_TEMP/gate-images"
+          rm -rf "$RUNNER_TEMP/gate-images"
       - name: Compose e2e (pg)
-        run: e2e/compose-e2e.sh --ci-env pg
+        run: e2e/compose-e2e.sh --ci-env --prebuilt pg
       - name: Experience report in the job summary
         if: always()
         run: if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        # Without LOG_DIR nothing ran, and the path below would be the runner's root.
+        if: always() && env.LOG_DIR != ''
         with:
           name: e2e-pg-results
           path: |
@@ -196,23 +243,47 @@ jobs:
 
   e2e-turso-smoke:
     name: "Compose e2e (turso smoke)"
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    # Run even when one caller is skipped; the first step fails the job unless the active producer succeeded.
+    needs: [gate-images-main, gate-images-readonly]
+    if: "!cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request')"
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
       COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
       BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+      GATE_MAIN_RESULT: ${{ needs.gate-images-main.result }}
+      GATE_READONLY_RESULT: ${{ needs.gate-images-readonly.result }}
+      GATE_ARTIFACT_ID: ${{ needs.gate-images-main.outputs.artifact-id || needs.gate-images-readonly.outputs.artifact-id }}
+      GATE_MANIFEST_SHA256: ${{ needs.gate-images-main.outputs.manifest-sha256 || needs.gate-images-readonly.outputs.manifest-sha256 }}
     steps:
+      - name: Require exactly one successful image producer
+        run: |
+          case "$GATE_MAIN_RESULT/$GATE_READONLY_RESULT" in
+            success/skipped | skipped/success) ;;
+            *) echo "::error::Gate image producers: main=$GATE_MAIN_RESULT read-only=$GATE_READONLY_RESULT; exactly one must succeed and the other be skipped."; exit 1 ;;
+          esac
+          case "$GATE_ARTIFACT_ID" in ''|*[!0-9]*) echo "::error::Producer artifact id is not a number: '$GATE_ARTIFACT_ID'"; exit 1 ;; esac
       - uses: actions/checkout@v4
       - name: Set the Compose log directory
         run: printf 'LOG_DIR=%s/e2e-turso-smoke-logs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Download the gate images
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ env.GATE_ARTIFACT_ID }}
+          path: ${{ runner.temp }}/gate-images
+          # With artifact-ids alone v4.3.0 extracts into a folder named after the artifact; merging puts the files directly in path.
+          merge-multiple: true
+      - name: Verify and load the gate images
+        run: |
+          e2e/hosted-gate-images.sh load "$RUNNER_TEMP/gate-images"
+          rm -rf "$RUNNER_TEMP/gate-images"
       - name: Compose e2e (turso smoke)
-        run: e2e/compose-e2e.sh --ci-env --smoke turso
+        run: e2e/compose-e2e.sh --ci-env --prebuilt --smoke turso
       - name: Experience report in the job summary
         if: always()
         run: if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f e2e/test-results/experience-report.md ]; then cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: always() && env.LOG_DIR != ''
         with:
           name: e2e-turso-smoke-results
           path: |

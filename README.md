@@ -212,15 +212,17 @@ npm ci
 npx playwright install chromium
 read -r -s -p 'jimin demo password: ' DEMO_JIMIN_PASSWORD; printf '\n'
 export DEMO_JIMIN_PASSWORD
-PLAYWRIGHT_BASE_URL=http://192.168.1.20:8080 npx playwright test e2e/smoke.spec.ts
+PLAYWRIGHT_BASE_URL=http://192.168.1.20:8080 \
+  npx playwright test e2e/smoke.spec.ts --no-deps --reporter=list --output="$(mktemp -d)"
 ```
 
 Replace the example IP with the host's non-loopback LAN address. This runs one
 test: sign in, open the seeded topic, and check all seeded material titles.
 The smoke reads `demo/fixture.json`; an unset `DEMO_JIMIN_PASSWORD` fails at
 module load before any browser action. Only that password is needed for smoke,
-not the tracer passwords. For the full presentation, follow
-[the KF-2 run order](docs/demo-presentation.md).
+not the tracer passwords. Keep `--no-deps`: without it Playwright also loads every
+other spec, and those refuse to load without their own passwords and settings.
+For the full presentation, follow [the KF-2 run order](docs/demo-presentation.md).
 
 This is plain HTTP: passwords and session cookies cross the network in plaintext.
 Use a trusted private network and demo-only passwords, never reused credentials.
@@ -502,12 +504,47 @@ the workflow keeps one job per backend until a hosted run shows the image build 
 The script owns the two local-gate Compose commands, repository-owned
 `e2e/compose-gate-override.yml` / `e2e/Dockerfile.gate`, pinned Dioxus build
 tools, environment and run logs; it needs no personal-home or `/tmp` build inputs.
-CI calls the same script with `--ci-env`, without retries or image caching, in three jobs.
+CI calls the same script with `--ci-env`, without retries, in three jobs.
 On every push and pull request, **e2e-compose** runs the full suite on `pg` and
 **e2e-turso-smoke** runs the Turso smoke set (`--smoke turso`); these two gate a
-story. **e2e-turso-full** runs the full Turso suite only on the daily schedule
-(18:00 UTC) and on manual dispatch, and gates nothing: a failed scheduled Turso run
-becomes a bug ticket and blocks no story. The smoke set is `npm run test:smoke` in
+story, and both start the launcher with `--prebuilt` (below). **e2e-turso-full** runs
+the full Turso suite only on the daily schedule (18:00 UTC) and on manual dispatch,
+and gates nothing: a failed scheduled Turso run becomes a bug ticket and blocks no
+story. It builds its own images with the normal local build and has no image producer.
+
+Hosted CI builds the two browser-test images once per push or pull request, not once
+per job. The `Gate images` workflow (`.github/workflows/gate-images.yml`) checks out the
+commit Actions selected (the merge commit on a pull request), runs
+`e2e/hosted-gate-images.sh build` and uploads one archive of both final images, with a
+manifest, as an artifact kept for one day. `ci.yml` calls that workflow through exactly
+one of two jobs, `gate-images-main` or `gate-images-readonly`; the other is skipped.
+**e2e-compose** and **e2e-turso-smoke** wait for it, download that artifact by its id
+and run `e2e/hosted-gate-images.sh load`, which checks the manifest digest, the checkout
+SHA, the archive digest and both image IDs before it loads anything. Only then do they
+start `e2e/compose-e2e.sh --ci-env --prebuilt`, which builds and pulls nothing for the
+gate images: `e2e/compose-gate-images.yml` maps every building service to the loaded
+tag with `pull_policy: never`, so a missing or wrong image fails the job instead of
+being replaced. The two browser jobs run in parallel and report the same pair of image
+IDs.
+
+A registry cache keeps unchanged layers between runs. It lives in the GHCR package
+`ghcr.io/lunarpulse/ideapot-gate-cache` (refs `main-v1-kit` and `main-v1-browser`) and
+holds BuildKit layers only: no job pulls a runnable image from it, and it never carries
+a test result, so every run still tests its own checkout. Only a push to `main` in
+`lunarpulse/IdeaPot` may write it: `gate-images-main` is the one job with
+`packages: write`, and `gate-images.yml` rechecks repository, event and ref before it
+logs in. Pull requests (forks included) and a fork's own `main` push use
+`gate-images-readonly` with `contents: read`, read the cache without a login and never
+export. A cache that is missing, unreadable or corrupt only costs time: the helper
+repeats the build once without it. A compile error, a tool digest mismatch, a bad
+handoff or a test failure is never repeated and fails the gate. `cargo xtask verify`
+guards these workflow rules.
+
+Local runs are unchanged. `e2e/compose-e2e.sh`, `scripts/verify-browser.sh` and the
+pilot scripts build on your machine with the warm local build cache, need no registry
+login and no artifact service, and accept `--prebuilt` only together with `--ci-env`.
+
+The smoke set is `npm run test:smoke` in
 `e2e/package.json` (six tests, one per path only Turso has: `ai-session.spec.ts:26`,
 `deletion-audit-flow.spec.ts:109`, `attachments.spec.ts:66`,
 `connector-credentials.spec.ts:100`, `live-updates.spec.ts:27`, and
@@ -1745,7 +1782,8 @@ The Compose services mount the worktree's `e2e/` read-write: `npm ci` replaces
 `e2e/node_modules` and Playwright clears its output directory, so copy the traces
 you still need out of `e2e/test-results/` before the next run. A full run takes
 about 35-45 minutes per backend; classify a failure by rerunning
-that spec alone (see the known results table above).
+that spec alone (see the known results table above). The runner always builds on this
+machine: it uses neither the hosted image artifact nor a registry login.
 
 Before it starts, the runner refuses to run when the file system of the worktree
 is 90 percent used or more (`IDEAPOT_VERIFY_MAX_USED_PCT`) and prints the

@@ -1175,25 +1175,402 @@ fn pc_a11y_topic_screens_ran() -> Result<(), String> {
     Ok(())
 }
 
+/// The seven inputs of the CI guard, in this order: `ci.yml`, `e2e/compose-e2e.sh`,
+/// `e2e/compose-gate-override.yml`, `e2e/Dockerfile.gate`, `.github/workflows/gate-images.yml`,
+/// `e2e/hosted-gate-images.sh` and `e2e/compose-gate-images.yml`.
+type CiInputs<'a> = [&'a str; 7];
+
+const GATE_CALLER_MAIN_IF: &str = "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'lunarpulse/IdeaPot'";
+const GATE_CALLER_READONLY_IF: &str = "github.event_name == 'pull_request' || (github.event_name == 'push' && github.repository != 'lunarpulse/IdeaPot')";
+const GATE_BROWSER_IF: &str =
+    "\"!cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request')\"";
+const GATE_SCHEDULED_IF: &str =
+    "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'";
+
 fn run_ci_e2e_job_check() -> Result<(), String> {
     let read = |path| {
         std::fs::read_to_string(path)
             .map_err(|error| format!("CI compose e2e job: cannot read {path}: {error}"))
     };
-    assert_ci_e2e_job(
-        &read(".github/workflows/ci.yml")?,
-        &read("e2e/compose-e2e.sh")?,
-        &read("e2e/compose-gate-override.yml")?,
-        &read("e2e/Dockerfile.gate")?,
-    )
+    let workflow = read(".github/workflows/ci.yml")?;
+    let script = read("e2e/compose-e2e.sh")?;
+    let compose = read("e2e/compose-gate-override.yml")?;
+    let dockerfile = read("e2e/Dockerfile.gate")?;
+    let producer = read(".github/workflows/gate-images.yml")?;
+    let helper = read("e2e/hosted-gate-images.sh")?;
+    let overlay = read("e2e/compose-gate-images.yml")?;
+    assert_ci_e2e_job(&[
+        workflow.as_str(),
+        script.as_str(),
+        compose.as_str(),
+        dockerfile.as_str(),
+        producer.as_str(),
+        helper.as_str(),
+        overlay.as_str(),
+    ])
 }
 
-fn assert_ci_e2e_job(
-    workflow: &str,
-    script: &str,
-    compose: &str,
-    dockerfile: &str,
-) -> Result<(), String> {
+/// Lines that are not whole-line YAML or shell comments.
+fn code_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+}
+
+fn code_count(text: &str, needle: &str) -> usize {
+    code_lines(text)
+        .map(|line| line.matches(needle).count())
+        .sum()
+}
+
+/// The lines of one top-level job of a workflow, from the line after `  <key>:`.
+fn workflow_job(workflow: &str, key: &str) -> Result<String, String> {
+    let (_, tail) = workflow
+        .split_once(&format!("\n  {key}:\n"))
+        .ok_or_else(|| format!("CI compose e2e job: missing {key} job"))?;
+    Ok(tail
+        .lines()
+        .take_while(|line| {
+            !line.starts_with("  ")
+                || line.starts_with("   ")
+                || line.trim().is_empty()
+                || line.trim_start().starts_with('#')
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+fn job_event_condition(job: &str) -> Option<&str> {
+    job.lines()
+        .find_map(|line| line.strip_prefix("    if:"))
+        .map(str::trim)
+}
+
+/// The entries of a job's `permissions:` block (empty when it has none).
+fn job_permissions(job: &str, key: &str) -> Result<Vec<String>, String> {
+    let mut lines = job
+        .lines()
+        .skip_while(|line| !line.starts_with("    permissions:"));
+    match lines.next() {
+        None => Ok(Vec::new()),
+        Some(header) if header.trim() == "permissions:" => Ok(lines
+            .take_while(|line| line.starts_with("      "))
+            .map(|line| line.trim().to_string())
+            .collect()),
+        Some(header) => Err(format!(
+            "CI compose e2e job: {key} permissions must be a block, found `{}`",
+            header.trim()
+        )),
+    }
+}
+
+/// Every `uses:` in `text` (limited to those that name `only`, when given; local `./` calls never count)
+/// must pin a 40-hex commit.
+fn assert_pinned_actions(label: &str, text: &str, only: Option<&str>) -> Result<(), String> {
+    for line in code_lines(text) {
+        let Some(value) = line
+            .trim()
+            .trim_start_matches("- ")
+            .strip_prefix("uses:")
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if value.starts_with("./") || only.is_some_and(|only| !value.contains(only)) {
+            continue;
+        }
+        let reference = value
+            .split_once('@')
+            .and_then(|(_, reference)| reference.split_whitespace().next())
+            .unwrap_or("");
+        if reference.len() != 40
+            || !reference
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return Err(format!(
+                "CI compose e2e job: {label}: `{value}` must be pinned to a 40-hex commit"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The two callers of the image producer: exact conditions, `publish` values and permission blocks, and
+/// `packages: write` nowhere else.
+fn assert_gate_callers(workflow: &str) -> Result<(), String> {
+    let main = workflow_job(workflow, "gate-images-main")?;
+    if code_count(workflow, "packages: write") != code_count(&main, "packages: write") {
+        return Err(
+            "CI compose e2e job: `packages: write` is allowed only in the gate-images-main caller"
+                .into(),
+        );
+    }
+    for (key, condition, publish, permissions) in [
+        (
+            "gate-images-main",
+            GATE_CALLER_MAIN_IF,
+            "true",
+            &["contents: read", "packages: write"][..],
+        ),
+        (
+            "gate-images-readonly",
+            GATE_CALLER_READONLY_IF,
+            "false",
+            &["contents: read"][..],
+        ),
+    ] {
+        let job = workflow_job(workflow, key)?;
+        if job_event_condition(&job) != Some(condition) {
+            return Err(format!(
+                "CI compose e2e job: {key} must have `if: {condition}`"
+            ));
+        }
+        if !job
+            .lines()
+            .any(|line| line == "    uses: ./.github/workflows/gate-images.yml")
+        {
+            return Err(format!(
+                "CI compose e2e job: {key} must call ./.github/workflows/gate-images.yml"
+            ));
+        }
+        if !job.contains(&format!("    with:\n      publish: {publish}")) {
+            return Err(format!(
+                "CI compose e2e job: {key} must pass `publish: {publish}`"
+            ));
+        }
+        let mut held = job_permissions(&job, key)?;
+        held.sort();
+        let mut wanted: Vec<String> = permissions.iter().map(|p| p.to_string()).collect();
+        wanted.sort();
+        if held != wanted {
+            return Err(format!(
+                "CI compose e2e job: {key} must hold exactly the permissions {wanted:?}, found {held:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The reusable producer: no permissions of its own (the callers grant them), pinned actions, a recheck before the
+/// login, the commit it builds, one-day retention.
+fn assert_gate_producer(producer: &str) -> Result<(), String> {
+    if code_lines(producer).any(|line| line.trim_start().starts_with("permissions:")) {
+        return Err("CI compose e2e job: gate-images.yml must not have a `permissions:` key; the caller jobs grant the scopes".into());
+    }
+    if code_count(producer, "packages: write") != 0 {
+        return Err("CI compose e2e job: `packages: write` is allowed only in the gate-images-main caller, not in gate-images.yml".into());
+    }
+    for required in [
+        "workflow_call:",
+        "uses: actions/checkout@",
+        "ref: ${{ github.sha }}",
+        "persist-credentials: false",
+        "if: ${{ inputs.publish }}",
+        "[ \"$GITHUB_REPOSITORY\" = lunarpulse/IdeaPot ] && [ \"$GITHUB_EVENT_NAME\" = push ] && [ \"$GITHUB_REF\" = refs/heads/main ]",
+        "e2e/hosted-gate-images.sh build",
+        "uses: actions/upload-artifact@",
+        "compression-level: 0",
+        "artifact-id: ${{ steps.upload.outputs.artifact-id }}",
+        "manifest-sha256: ${{ steps.manifest.outputs.sha256 }}",
+    ] {
+        if !producer.contains(required) {
+            return Err(format!(
+                "CI compose e2e job: gate-images.yml missing {required}"
+            ));
+        }
+    }
+    assert_pinned_actions("gate-images.yml", producer, None)?;
+    let upload = producer
+        .split("\n      - ")
+        .find(|step| {
+            step.contains("images.tar.zst") && step.contains("uses: actions/upload-artifact@")
+        })
+        .ok_or("CI compose e2e job: gate-images.yml missing the upload step of images.tar.zst")?;
+    if !upload
+        .lines()
+        .any(|line| line.trim() == "retention-days: 1")
+    {
+        return Err("CI compose e2e job: gate-images.yml must keep the images artifact for one day (`retention-days: 1`)".into());
+    }
+    Ok(())
+}
+
+/// The producer helper exports the layer cache only behind its publish switch.
+fn assert_gate_helper(helper: &str) -> Result<(), String> {
+    let Some((build_part, _)) = helper.split_once("\nself_test() (") else {
+        return Err("CI compose e2e job: hosted-gate-images.sh missing self_test(); cannot tell where the build code ends".into());
+    };
+    for required in ["--cache-to", "mode=max,ignore-error=true"] {
+        if !build_part.contains(required) {
+            return Err(format!(
+                "CI compose e2e job: hosted-gate-images.sh missing {required}"
+            ));
+        }
+    }
+    if let Some(line) = code_lines(build_part)
+        .find(|line| line.contains("--cache-to") && !line.contains("[[ \"$PUBLISH\" == true ]]"))
+    {
+        return Err(format!(
+            "CI compose e2e job: hosted-gate-images.sh: --cache-to is allowed only behind the publish switch, found `{}`",
+            line.trim()
+        ));
+    }
+    Ok(())
+}
+
+/// The image overlay maps all ten building services to a loaded image and never pulls.
+fn assert_gate_overlay(overlay: &str) -> Result<(), String> {
+    for (anchor, variable) in [
+        ("x-gate-kit: &gate-kit", "IDEAPOT_GATE_KIT_IMAGE"),
+        (
+            "x-gate-browser: &gate-browser",
+            "IDEAPOT_GATE_BROWSER_IMAGE",
+        ),
+    ] {
+        let block: Vec<&str> = overlay
+            .lines()
+            .skip_while(|line| *line != anchor)
+            .skip(1)
+            .take_while(|line| line.starts_with("  "))
+            .collect();
+        if block.is_empty() {
+            return Err(format!(
+                "CI compose e2e job: gate images overlay missing {anchor}"
+            ));
+        }
+        for required in ["build: !reset null", "pull_policy: never"] {
+            if !block.iter().any(|line| line.trim() == required) {
+                return Err(format!(
+                    "CI compose e2e job: gate images overlay {anchor} missing {required}"
+                ));
+            }
+        }
+        let image = format!("image: ${{{variable}:?");
+        if !block.iter().any(|line| line.trim().starts_with(&image)) {
+            return Err(format!(
+                "CI compose e2e job: gate images overlay {anchor} missing {image}"
+            ));
+        }
+    }
+    for (service, anchor) in [
+        ("app-e2e", "gate-kit"),
+        ("app-e2e-turso", "gate-kit"),
+        ("seed", "gate-kit"),
+        ("connector-fake", "gate-kit"),
+        ("rustfs-init", "gate-kit"),
+        ("rustfs-turso-init", "gate-kit"),
+        ("rustfs-recovery-init", "gate-kit"),
+        ("rustfs-turso-recovery-init", "gate-kit"),
+        ("playwright", "gate-browser"),
+        ("playwright-turso", "gate-browser"),
+    ] {
+        let mapping = format!("  {service}: *{anchor}");
+        if !overlay.lines().any(|line| line == mapping) {
+            return Err(format!(
+                "CI compose e2e job: gate images overlay must map {service} with `{}`",
+                mapping.trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A gating browser job: waits for the producer, checks it, downloads its artifact by id, loads the verified images
+/// and only then starts the launcher with `--prebuilt`.
+fn assert_browser_consumer(key: &str, job: &str, command: &str) -> Result<(), String> {
+    let fail =
+        |what: &str| -> Result<(), String> { Err(format!("CI compose e2e job: {key} {what}")) };
+    if code_lines(job)
+        .find(|line| line.contains("e2e/compose-e2e.sh --ci-env"))
+        .is_some_and(|line| !line.contains("--prebuilt"))
+    {
+        return fail(
+            "must start the launcher with --prebuilt; a browser job never builds its own images",
+        );
+    }
+    if job
+        .lines()
+        .find_map(|line| line.strip_prefix("    needs:"))
+        .map(str::trim)
+        != Some("[gate-images-main, gate-images-readonly]")
+    {
+        return fail("must have `needs: [gate-images-main, gate-images-readonly]`");
+    }
+    for required in [
+        "GATE_MAIN_RESULT: ${{ needs.gate-images-main.result }}",
+        "GATE_READONLY_RESULT: ${{ needs.gate-images-readonly.result }}",
+        "GATE_ARTIFACT_ID: ${{ needs.gate-images-main.outputs.artifact-id || needs.gate-images-readonly.outputs.artifact-id }}",
+        "GATE_MANIFEST_SHA256: ${{ needs.gate-images-main.outputs.manifest-sha256 || needs.gate-images-readonly.outputs.manifest-sha256 }}",
+    ] {
+        if !job.lines().any(|line| line.trim() == required) {
+            return fail(&format!("missing {required}"));
+        }
+    }
+    let steps: Vec<&str> = job.split("\n      - ").collect();
+    if !steps.get(1).is_some_and(|step| {
+        step.contains("GATE_MAIN_RESULT/$GATE_READONLY_RESULT")
+            && step.contains("success/skipped | skipped/success")
+            && step.contains("\"$GATE_ARTIFACT_ID\"")
+    }) {
+        return fail("first step must check that exactly one image producer succeeded (`success/skipped | skipped/success`) and that its artifact id is a number");
+    }
+    let Some(download) = steps
+        .iter()
+        .position(|step| step.contains("uses: actions/download-artifact@"))
+    else {
+        return fail("missing the download-artifact step for the gate images");
+    };
+    assert_pinned_actions(key, steps[download], Some("actions/download-artifact"))?;
+    if !steps[download]
+        .lines()
+        .any(|line| line.trim() == "artifact-ids: ${{ env.GATE_ARTIFACT_ID }}")
+    {
+        return fail("must download by artifact id (`artifact-ids: ${{ env.GATE_ARTIFACT_ID }}`)");
+    }
+    let Some(load) = steps
+        .iter()
+        .position(|step| step.contains("e2e/hosted-gate-images.sh load"))
+    else {
+        return fail(
+            "must run `e2e/hosted-gate-images.sh load` after the download and before the launcher",
+        );
+    };
+    let Some(launcher) = steps
+        .iter()
+        .position(|step| step.lines().any(|line| line.trim() == command))
+    else {
+        return fail(&format!("missing active {command}"));
+    };
+    if !(download < load && load < launcher) {
+        return fail("must download the images, then run `e2e/hosted-gate-images.sh load`, then start the launcher");
+    }
+    Ok(())
+}
+
+/// The scheduled and manual full Turso job builds its own images and has no producer.
+fn assert_scheduled_builds_itself(key: &str, job: &str, command: &str) -> Result<(), String> {
+    if code_lines(job).any(|line| line.starts_with("    needs:"))
+        || code_count(job, "gate-images") != 0
+        || code_count(job, "--prebuilt") != 0
+    {
+        return Err(format!(
+            "CI compose e2e job: {key} builds its own images and must not need the gate image producer"
+        ));
+    }
+    let active = format!("- {command}");
+    if !job
+        .lines()
+        .any(|line| line.trim() == command || line.trim() == active)
+    {
+        return Err(format!(
+            "CI compose e2e job: {key} missing active {command}"
+        ));
+    }
+    Ok(())
+}
+
+fn assert_ci_e2e_job(inputs: &CiInputs<'_>) -> Result<(), String> {
+    let [workflow, script, compose, dockerfile, producer, helper, overlay] = *inputs;
     for required in ["\n  schedule:\n", "cron:", "\n  workflow_dispatch:\n"] {
         if !workflow.contains(required) {
             return Err(format!(
@@ -1202,54 +1579,48 @@ fn assert_ci_e2e_job(
             ));
         }
     }
-    // (job key, command, `if:` that decides which events run it)
-    for (key, command, condition) in [
+    for (label, text) in [("ci.yml", workflow), ("gate-images.yml", producer)] {
+        if code_count(text, "pull_request_target") != 0 {
+            return Err(format!(
+                "CI compose e2e job: {label} must not use pull_request_target"
+            ));
+        }
+    }
+    assert_gate_callers(workflow)?;
+    assert_gate_producer(producer)?;
+    assert_gate_helper(helper)?;
+    assert_gate_overlay(overlay)?;
+    // (job key, command, `if:` that decides which events run it, gated on the image producer)
+    for (key, command, condition, browser) in [
         (
             "e2e-compose",
-            "run: e2e/compose-e2e.sh --ci-env pg",
-            "github.event_name == 'push' || github.event_name == 'pull_request'",
+            "run: e2e/compose-e2e.sh --ci-env --prebuilt pg",
+            GATE_BROWSER_IF,
+            true,
         ),
         (
             "e2e-turso-smoke",
-            "run: e2e/compose-e2e.sh --ci-env --smoke turso",
-            "github.event_name == 'push' || github.event_name == 'pull_request'",
+            "run: e2e/compose-e2e.sh --ci-env --prebuilt --smoke turso",
+            GATE_BROWSER_IF,
+            true,
         ),
         (
             "e2e-turso-full",
             "run: e2e/compose-e2e.sh --ci-env turso",
-            "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+            GATE_SCHEDULED_IF,
+            false,
         ),
     ] {
-        let (_, tail) = workflow
-            .split_once(&format!("\n  {key}:\n"))
-            .ok_or_else(|| format!("CI compose e2e job: missing {key} job"))?;
-        let job = tail
-            .lines()
-            .take_while(|line| {
-                !line.starts_with("  ")
-                    || line.starts_with("   ")
-                    || line.trim().is_empty()
-                    || line.trim_start().starts_with('#')
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let event_condition = job
-            .lines()
-            .find_map(|line| line.strip_prefix("    if:"))
-            .map(str::trim);
-        if event_condition != Some(condition) {
+        let job = workflow_job(workflow, key)?;
+        if job_event_condition(&job) != Some(condition) {
             return Err(format!(
                 "CI compose e2e job: {key} must have `if: {condition}`"
             ));
         }
-        let active = format!("- {command}");
-        if !job
-            .lines()
-            .any(|line| line.trim() == command || line.trim() == active)
-        {
-            return Err(format!(
-                "CI compose e2e job: {key} missing active {command}"
-            ));
+        if browser {
+            assert_browser_consumer(key, &job, command)?;
+        } else {
+            assert_scheduled_builds_itself(key, &job, command)?;
         }
         for required in [
             "COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml",
@@ -1292,6 +1663,8 @@ fn assert_ci_e2e_job(
         ("script", script, "BUILDX_BAKE_ENTITLEMENTS_FS"),
         ("script", script, "LOG_DIR"),
         ("script", script, "compose-gate-override.yml"),
+        ("script", script, "compose-gate-images.yml"),
+        ("script", script, "--prebuilt"),
         ("script", script, "0.7.10"),
         ("override", compose, "dockerfile: e2e/Dockerfile.gate"),
         ("override", compose, "additional_contexts:"),
@@ -1327,53 +1700,109 @@ fn assert_ci_e2e_job(
     Ok(())
 }
 
+const PC_DOWNLOAD_SHA: &str = "d3f86a106a0bac45b974a628896c90dbdf5c8093";
+const PC_UPLOAD_SHA: &str = "ea165f8d65b6e75b540449e92b4886f43607fa02";
+const PC_CHECKOUT_SHA: &str = "11bd71901bbe5b1630ceea73d27597364c9af683";
+const PC_PRODUCER_RUN: &str = "case \"$GATE_MAIN_RESULT/$GATE_READONLY_RESULT\" in success/skipped | skipped/success) ;; *) exit 1 ;; esac; case \"$GATE_ARTIFACT_ID\" in ''|*[!0-9]*) exit 1 ;; esac";
+const PC_LOAD_STEP: &str =
+    "      - run: e2e/hosted-gate-images.sh load \"$RUNNER_TEMP/gate-images\"";
+
+const PC_CALLERS: &str = r#"
+  gate-images-main:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'lunarpulse/IdeaPot'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/gate-images.yml
+    with:
+      publish: true
+
+  gate-images-readonly:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.repository != 'lunarpulse/IdeaPot')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gate-images.yml
+    with:
+      publish: false
+"#;
+
+const PC_BROWSER_JOB: &str = r#"
+  @KEY@:
+    needs: [gate-images-main, gate-images-readonly]
+    if: "!cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request')"
+    env:
+      COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
+      BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+      GATE_MAIN_RESULT: ${{ needs.gate-images-main.result }}
+      GATE_READONLY_RESULT: ${{ needs.gate-images-readonly.result }}
+      GATE_ARTIFACT_ID: ${{ needs.gate-images-main.outputs.artifact-id || needs.gate-images-readonly.outputs.artifact-id }}
+      GATE_MANIFEST_SHA256: ${{ needs.gate-images-main.outputs.manifest-sha256 || needs.gate-images-readonly.outputs.manifest-sha256 }}
+    steps:
+      - run: @PRODUCER@
+      - run: echo "LOG_DIR=$RUNNER_TEMP/e2e-logs" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@@DOWNLOAD@
+        artifact-ids: ${{ env.GATE_ARTIFACT_ID }}
+@LOAD@
+      - run: @COMMAND@
+      - run: cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@@UPLOAD@
+        if: always()
+        path: e2e/test-results/ ${{ env.LOG_DIR }}
+"#;
+
+const PC_SCHEDULED_JOB: &str = r#"
+  e2e-turso-full:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    env:
+      COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml
+      BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+    steps:
+      - run: echo "LOG_DIR=$RUNNER_TEMP/e2e-logs" >> "$GITHUB_ENV"
+      - run: e2e/compose-e2e.sh --ci-env turso
+      - run: cat e2e/test-results/experience-report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@@UPLOAD@
+        if: always()
+        path: e2e/test-results/ ${{ env.LOG_DIR }}
+"#;
+
+fn pc_browser_job(key: &str, command: &str) -> String {
+    PC_BROWSER_JOB
+        .replace("@KEY@", key)
+        .replace("@PRODUCER@", PC_PRODUCER_RUN)
+        .replace("@DOWNLOAD@", PC_DOWNLOAD_SHA)
+        .replace("@LOAD@", PC_LOAD_STEP)
+        .replace("@COMMAND@", command)
+        .replace("@UPLOAD@", PC_UPLOAD_SHA)
+}
+
 fn pc_ci_e2e_job_check() -> Result<(), String> {
-    let workflow = "on:\n\
-        \x20 schedule:\n\
-        \x20   - cron: \"0 18 * * *\"\n\
-        \x20 workflow_dispatch:\n\
-        \n  e2e-compose:\n\
-        \x20   if: github.event_name == 'push' || github.event_name == 'pull_request'\n\
-        \x20   env:\n\
-        \x20     COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml\n\
-        \x20     BUILDX_BAKE_ENTITLEMENTS_FS: \"0\"\n\
-        \x20   steps:\n\
-        \x20     - run: echo \"LOG_DIR=$RUNNER_TEMP/e2e-logs\" >> \"$GITHUB_ENV\"\n\
-        \x20     - run: e2e/compose-e2e.sh --ci-env pg\n\
-        \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
-        \x20     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n\
-        \x20       if: always()\n\
-        \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n\
-        \n  e2e-turso-smoke:\n\
-        \x20   if: github.event_name == 'push' || github.event_name == 'pull_request'\n\
-        \x20   env:\n\
-        \x20     COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml\n\
-        \x20     BUILDX_BAKE_ENTITLEMENTS_FS: \"0\"\n\
-        \x20   steps:\n\
-        \x20     - run: echo \"LOG_DIR=$RUNNER_TEMP/e2e-logs\" >> \"$GITHUB_ENV\"\n\
-        \x20     - run: e2e/compose-e2e.sh --ci-env --smoke turso\n\
-        \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
-        \x20     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n\
-        \x20       if: always()\n\
-        \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n\
-        \n  e2e-turso-full:\n\
-        \x20   if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n\
-        \x20   env:\n\
-        \x20     COMPOSE_FILE: docker-compose.yml:e2e/compose-gate-override.yml\n\
-        \x20     BUILDX_BAKE_ENTITLEMENTS_FS: \"0\"\n\
-        \x20   steps:\n\
-        \x20     - run: echo \"LOG_DIR=$RUNNER_TEMP/e2e-logs\" >> \"$GITHUB_ENV\"\n\
-        \x20     - run: e2e/compose-e2e.sh --ci-env turso\n\
-        \x20     - run: cat e2e/test-results/experience-report.md >> \"$GITHUB_STEP_SUMMARY\"\n\
-        \x20     - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n\
-        \x20       if: always()\n\
-        \x20       path: e2e/test-results/ ${{ env.LOG_DIR }}\n";
-    let script =
-        "COMPOSE_FILE BUILDX_BAKE_ENTITLEMENTS_FS LOG_DIR compose-gate-override.yml 0.7.10";
+    let workflow = format!(
+        "on:\n  schedule:\n    - cron: \"0 18 * * *\"\n  workflow_dispatch:\n{PC_CALLERS}{}{}{}",
+        pc_browser_job("e2e-compose", "e2e/compose-e2e.sh --ci-env --prebuilt pg"),
+        pc_browser_job(
+            "e2e-turso-smoke",
+            "e2e/compose-e2e.sh --ci-env --prebuilt --smoke turso"
+        ),
+        PC_SCHEDULED_JOB.replace("@UPLOAD@", PC_UPLOAD_SHA),
+    );
+    let script = "COMPOSE_FILE BUILDX_BAKE_ENTITLEMENTS_FS LOG_DIR compose-gate-override.yml compose-gate-images.yml --prebuilt 0.7.10";
     let compose = "services:\n  app-e2e: &tools-build\n    build:\n      dockerfile: e2e/Dockerfile.gate\n      additional_contexts:\n        dxtools: ${IDEAPOT_DXTOOLS}\n  seed: *tools-build\n  rustfs-init: *tools-build\n  rustfs-turso-init: *tools-build\n  rustfs-recovery-init: *tools-build\n  rustfs-turso-recovery-init: *tools-build\n  app-e2e-turso: *tools-build\n  connector-fake: *tools-build\n";
     let dockerfile = "RUN cargo install dioxus-cli --version 0.7.10 --locked\nCOPY --from=dxtools . /root/.local/share/.dx/tools\n";
-    let inputs = [workflow, script, compose, dockerfile];
-    assert_ci_e2e_job(workflow, script, compose, dockerfile)?;
+    let producer = format!(
+        "on:\n  workflow_call:\njobs:\n  build:\n    outputs:\n      artifact-id: ${{{{ steps.upload.outputs.artifact-id }}}}\n      manifest-sha256: ${{{{ steps.manifest.outputs.sha256 }}}}\n    steps:\n      - uses: actions/checkout@{PC_CHECKOUT_SHA}\n        ref: ${{{{ github.sha }}}}\n        persist-credentials: false\n      - if: ${{{{ inputs.publish }}}}\n        run: if [ \"$GITHUB_REPOSITORY\" = lunarpulse/IdeaPot ] && [ \"$GITHUB_EVENT_NAME\" = push ] && [ \"$GITHUB_REF\" = refs/heads/main ]; then e2e/hosted-gate-images.sh login; fi\n      - run: e2e/hosted-gate-images.sh build \"$RUNNER_TEMP/gate-images\"\n      - uses: actions/upload-artifact@{PC_UPLOAD_SHA}\n        path: ${{{{ runner.temp }}}}/gate-images/images.tar.zst\n        compression-level: 0\n        retention-days: 1\n"
+    );
+    let helper = "    if [[ \"$PUBLISH\" == true ]]; then args+=(--cache-to \"type=registry,ref=$ref,mode=max,ignore-error=true\"); fi\nself_test() ( true )\n";
+    let overlay = "x-gate-kit: &gate-kit\n  build: !reset null\n  image: ${IDEAPOT_GATE_KIT_IMAGE:?set}\n  pull_policy: never\nx-gate-browser: &gate-browser\n  build: !reset null\n  image: ${IDEAPOT_GATE_BROWSER_IMAGE:?set}\n  pull_policy: never\nservices:\n  app-e2e: *gate-kit\n  app-e2e-turso: *gate-kit\n  seed: *gate-kit\n  connector-fake: *gate-kit\n  rustfs-init: *gate-kit\n  rustfs-turso-init: *gate-kit\n  rustfs-recovery-init: *gate-kit\n  rustfs-turso-recovery-init: *gate-kit\n  playwright: *gate-browser\n  playwright-turso: *gate-browser\n";
+    let inputs: CiInputs = [
+        workflow.as_str(),
+        script,
+        compose,
+        dockerfile,
+        producer.as_str(),
+        helper,
+        overlay,
+    ];
+    assert_ci_e2e_job(&inputs)?;
     for (index, input) in inputs.iter().enumerate() {
         for line in input.lines().filter(|line| !line.trim().is_empty()) {
             let mutant = input.replacen(line, "", 1);
@@ -1382,18 +1811,17 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
             // Structural scaffolding is not itself a contract input.
             if matches!(
                 line.trim(),
-                "on:" | "env:" | "steps:" | "services:" | "build:"
+                "on:" | "env:" | "steps:" | "services:" | "build:" | "jobs:" | "outputs:"
             ) {
                 continue;
             }
-            if assert_ci_e2e_job(changed[0], changed[1], changed[2], changed[3]).is_ok() {
+            if assert_ci_e2e_job(&changed).is_ok() {
                 return Err(format!("did NOT reject removed CI input {line:?}"));
             }
         }
     }
     // The two matrix mutants: no smoke job at all, and the full Turso job enabled on push and pull request.
-    let full_condition =
-        "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'";
+    let full_condition = GATE_SCHEDULED_IF;
     let blocking_condition = "github.event_name == 'push' || github.event_name == 'pull_request'";
     let (before, rest) = workflow
         .split_once("\n  e2e-turso-smoke:\n")
@@ -1410,7 +1838,7 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
         &format!("\x20   if: {full_condition}"),
         "\x20   if: always()",
     );
-    let smoke_command = "- run: e2e/compose-e2e.sh --ci-env --smoke turso";
+    let smoke_command = "- run: e2e/compose-e2e.sh --ci-env --prebuilt --smoke turso";
     let smoke_commented = workflow.replace(smoke_command, &format!("# {smoke_command}"));
     for (what, mutant) in [
         ("with the smoke step commented out", &smoke_commented),
@@ -1418,8 +1846,159 @@ fn pc_ci_e2e_job_check() -> Result<(), String> {
         ("with the full Turso job on push", &full_on_push),
         ("with the full Turso job unconditional", &full_always),
     ] {
-        if mutant == workflow || assert_ci_e2e_job(mutant, script, compose, dockerfile).is_ok() {
+        let mut changed = inputs;
+        changed[0] = mutant.as_str();
+        if mutant == &workflow || assert_ci_e2e_job(&changed).is_ok() {
             return Err(format!("did NOT reject a workflow {what}"));
+        }
+    }
+    // One mutation control per gate-image rule: each must fail with its own message.
+    let (callers_head, readonly_tail) = workflow
+        .split_once("\n  gate-images-readonly:\n")
+        .ok_or("fixture lost its read-only caller")?;
+    let pr_writer = format!(
+        "{callers_head}\n  gate-images-readonly:\n{}",
+        readonly_tail.replacen(
+            "      contents: read\n",
+            "      contents: read\n      packages: write\n",
+            1
+        )
+    );
+    let no_producer_check = workflow.replace(
+        &format!("      - run: {PC_PRODUCER_RUN}"),
+        "      - run: true",
+    );
+    let no_load = workflow.replace(PC_LOAD_STEP, "      - run: true");
+    let rebuilding = workflow.replace(" --ci-env --prebuilt pg", " --ci-env pg");
+    let unpinned_download = workflow.replace(
+        &format!("actions/download-artifact@{PC_DOWNLOAD_SHA}"),
+        "actions/download-artifact@v4",
+    );
+    let download_by_name = workflow.replace(
+        "artifact-ids: ${{ env.GATE_ARTIFACT_ID }}",
+        "name: gate-images",
+    );
+    let scheduled_needs = workflow.replace(
+        "\n  e2e-turso-full:\n",
+        "\n  e2e-turso-full:\n    needs: [gate-images-main, gate-images-readonly]\n",
+    );
+    let widened_main = workflow.replace(GATE_CALLER_MAIN_IF, "github.event_name == 'push'");
+    let target_trigger = workflow.replace(
+        "  workflow_dispatch:\n",
+        "  workflow_dispatch:\n  pull_request_target:\n",
+    );
+    let producer_permissions =
+        producer.replace("\njobs:\n", "\npermissions:\n  contents: read\njobs:\n");
+    let producer_unpinned = producer.replace(
+        &format!("actions/upload-artifact@{PC_UPLOAD_SHA}"),
+        "actions/upload-artifact@v4",
+    );
+    let producer_retention = producer.replace("retention-days: 1", "retention-days: 14");
+    let unconditional_export = helper.replace("if [[ \"$PUBLISH\" == true ]]; then ", "");
+    let missing_seed = overlay.replace("  seed: *gate-kit\n", "");
+    let overlay_pulls = overlay.replacen("  pull_policy: never\n", "  pull_policy: missing\n", 1);
+    // (what, input index, mutant, a fragment only that rule's message has)
+    let controls = [
+        (
+            "a pull request caller with packages write",
+            0,
+            pr_writer,
+            "`packages: write` is allowed only in",
+        ),
+        (
+            "a missing producer check",
+            0,
+            no_producer_check,
+            "image producer",
+        ),
+        (
+            "a missing load step",
+            0,
+            no_load,
+            "hosted-gate-images.sh load",
+        ),
+        (
+            "a browser job without --prebuilt",
+            0,
+            rebuilding,
+            "--prebuilt",
+        ),
+        (
+            "a download by name instead of artifact id",
+            0,
+            download_by_name,
+            "artifact id",
+        ),
+        (
+            "an unpinned download action",
+            0,
+            unpinned_download,
+            "40-hex",
+        ),
+        (
+            "a scheduled job that needs the producer",
+            0,
+            scheduled_needs,
+            "must not need",
+        ),
+        (
+            "a main caller that runs on every push",
+            0,
+            widened_main,
+            "gate-images-main must have",
+        ),
+        (
+            "a pull_request_target trigger",
+            0,
+            target_trigger,
+            "pull_request_target",
+        ),
+        (
+            "a permissions key in the reusable workflow",
+            4,
+            producer_permissions,
+            "`permissions:` key",
+        ),
+        (
+            "an unpinned action in the reusable workflow",
+            4,
+            producer_unpinned,
+            "40-hex",
+        ),
+        (
+            "a longer retention of the images artifact",
+            4,
+            producer_retention,
+            "one day",
+        ),
+        (
+            "a cache export outside the publish switch",
+            5,
+            unconditional_export,
+            "publish switch",
+        ),
+        ("a missing seed mapping", 6, missing_seed, "must map seed"),
+        (
+            "an overlay that may pull",
+            6,
+            overlay_pulls,
+            "pull_policy: never",
+        ),
+    ];
+    for (what, index, mutant, message) in controls {
+        let mut changed = inputs;
+        changed[index] = mutant.as_str();
+        if mutant == inputs[index] {
+            return Err(format!("the mutation for {what} changed nothing"));
+        }
+        match assert_ci_e2e_job(&changed) {
+            Ok(()) => return Err(format!("did NOT reject {what}")),
+            Err(error) if error.contains(message) => {}
+            Err(error) => {
+                return Err(format!(
+                    "rejected {what} with the wrong message (wanted `{message}`): {error}"
+                ));
+            }
         }
     }
     Ok(())

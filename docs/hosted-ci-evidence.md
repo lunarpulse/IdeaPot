@@ -36,8 +36,11 @@ the hosted run page for the target SHA, and the record is signed by the user onc
   already received pushes on 2026-12-16; its existing runs may be checked first, but only a run whose target SHA equals the
   one recorded below counts.
 - [ ] Settings → Actions → General allows Actions for the repository and the pinned actions used by the workflows
-  (`actions/checkout@v4`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `actions/upload-artifact` pinned by
-  SHA).
+  (`actions/checkout@v4`, `dtolnay/rust-toolchain@stable`, `Swatinem/rust-cache@v2`, `actions/upload-artifact` and
+  `actions/download-artifact` pinned by SHA, and `actions/checkout` pinned by SHA in `gate-images.yml`).
+- [ ] The GHCR package `ghcr.io/lunarpulse/ideapot-gate-cache` is linked to this repository and readable without a login
+  (a pull request reads it anonymously; until then it builds cold, which costs time and fails nothing). Only the
+  `Gate images (main)` job holds `packages: write`; the pull request caller holds `contents: read` only.
 - [ ] Both workflows trigger on `push` to `main` or a pull request **targeting** `main` of this remote
   (`.github/workflows/ci.yml`, `.github/workflows/determinism.yml`). Do not depend on a manual start or a push to another
   remote.
@@ -56,13 +59,14 @@ the hosted run page for the target SHA, and the record is signed by the user onc
 | `jq` on `ubuntu-latest` | `Guard A: adapters !→ domain` | `<administrator>` |
 | Network to pull `postgres:18.6`, `rustfs/rustfs:1.0.4@sha256:ed9210d6…`, the compose images, crates.io, and the digest-pinned tool downloads in `e2e/compose-e2e.sh` (binaryen, wasm-bindgen, esbuild, tailwindcss; npm registry) | conformance, the e2e jobs | `<administrator>` |
 | Linux x86_64 runner with Docker daemon, Docker Compose, Buildx and OpenSSL; the checkout must be readable by the daemon (the e2e script refuses non-x86_64) | `Compose e2e (pg)`, `Compose e2e (turso smoke)`, `Compose e2e (turso full)` | `<administrator>` |
+| Linux x86_64 runner with Docker, Buildx (`docker-container` builder), `zstd` and `jq`, and network to `ghcr.io` (a cache failure is not a gate failure) | `Gate images (main)` or `Gate images (read-only)` / `Build gate images` | `<administrator>` |
 | Free disk: workspace / temporary directory / Docker storage (`df -h` of each, GiB) | all Rust jobs and the e2e jobs (the 2026-12-01 Gitea runs failed with `ENOSPC` while installing Rust) | workspace `<GiB>`, temp `<GiB>`, Docker `<GiB>` |
 | Concurrency: number of jobs the runner pool runs at once (the workflows declare no `concurrency` group) | whole run | `<administrator>` |
 
-Declared limits, so a timeout is read correctly: only the three `Compose e2e` jobs declare a limit, **300 minutes per job**. No other
-job declares a time limit, CPU, memory or disk size. A full local e2e run takes about 35–45 minutes per backend; that is not
-a hosted guarantee. The e2e jobs use different Compose project names (`ideapot-e2e-<backend>-…`) and only tear down their
-own project.
+Declared limits, so a timeout is read correctly: the three `Compose e2e` jobs declare **300 minutes per job** and `Build gate images`
+declares **120 minutes**. No other job declares a time limit, CPU, memory or disk size. A full local e2e run takes about
+35–45 minutes per backend; that is not a hosted guarantee. The e2e jobs use different Compose project names
+(`ideapot-e2e-<backend>-…`) and only tear down their own project.
 
 ## 3. Target and trigger
 
@@ -85,6 +89,8 @@ own project.
 | Clippy (workspace) | `<url>` | `<state>` |
 | Tests (workspace) | `<url>` | `<state>` |
 | Persistence conformance (memory + Turso + PostgreSQL 18.6 + RustFS 1.0.4) | `<url>` | `<state>` |
+| Gate images (main) / Build gate images (push to `main` of the canonical repository; `skipped` on a pull request) | `<url>` | `<state>` |
+| Gate images (read-only) / Build gate images (pull request or a fork's push; `skipped` on the canonical push) | `<url>` | `<state>` |
 | Compose e2e (pg) | `<url>` | `<state>` |
 | Compose e2e (turso smoke) | `<url>` | `<state>` |
 | Format check | `<url>` | `<state>` |
@@ -93,10 +99,12 @@ The conformance job must have run, in order: the runner reachability check, `car
 PostgreSQL transcripts identical), the ignored `pg_workbench`, `pg_ledger` + `pg_access_upgrade`, `pg_command_guard`,
 `pg_sharing` + `pg_context_change` and `s3_blob_store` suites. Open the log; a step that did not run is not a pass.
 
-Which run gates what: on push and pull request `Compose e2e (pg)` (full suite) and `Compose e2e (turso smoke)` (the six-test
-smoke set, `e2e/compose-e2e.sh --ci-env --smoke turso`) must be `success`. `Compose e2e (turso full)` runs only on the daily
-schedule and on manual dispatch and is not a required job: a failed scheduled run is read with section 6, becomes a bug
-ticket and blocks no story or push. The scheduled and dispatched runs start only the full Turso job.
+Which run gates what: on push and pull request exactly one of the two `Gate images` callers is `success` and the other is
+`skipped`; a run where both ran, or neither succeeded, is a failure. Then `Compose e2e (pg)` (full suite) and
+`Compose e2e (turso smoke)` (the six-test smoke set, `e2e/compose-e2e.sh --ci-env --prebuilt --smoke turso`) must be
+`success`; both load the images that one producer built. `Compose e2e (turso full)` runs only on the daily schedule and on
+manual dispatch, builds its own images, has no producer and is not a required job: a failed scheduled run is read with
+section 6, becomes a bug ticket and blocks no story or push. The scheduled and dispatched runs start only the full Turso job.
 
 `Determinism Guards` — every job must show `success` for the same SHA.
 
@@ -127,6 +135,34 @@ succeeded proves nothing. Download `e2e-pg-results`, `e2e-turso-smoke-results` o
 | Experience gate / report | `<result>` | `<result>` | `<result>` |
 | First failed stage (if any) | `<stage>` | `<stage>` | `<stage>` |
 
+### Image build and handoff (push and pull request runs)
+
+Read from the producer's job log and the `gate-images-<run>-<attempt>` artifact (kept one day; save `manifest.json` and the
+`gate-images-build-log-…` artifact, kept 14 days, before they expire). Write the observed value; a field that was not read
+stays `<…>`. Queue gaps are listed apart and are not subtracted from any duration.
+
+| Field | Value |
+|---|---|
+| Producer caller that ran (`main` or `read-only`), run ID and attempt | `<caller, run, attempt>` |
+| Producer job start / end, duration (minutes) | `<start>` / `<end>` / `<minutes>` |
+| Cache import per target (kit, browser): hit, miss or error | `<kit>` / `<browser>` |
+| Cache export (main caller only): done, failed or off | `<result>` |
+| Archive bytes, archive SHA-256 | `<bytes>` / `<sha256>` |
+| Manifest SHA-256 (producer output) and checkout SHA in the manifest | `<sha256>` / `<sha>` |
+| Kit image ID, browser image ID (`sha256:` + 64 hex) | `<id>` / `<id>` |
+| Artifact ID that both browser jobs downloaded | `<id>` |
+| Load step seconds, `pg` job / `turso (smoke)` job | `<seconds>` / `<seconds>` |
+| Image IDs and checkout SHA each browser job reported (must equal the two rows above) | `<pg ids, sha>` / `<turso ids, sha>` |
+
+| Browser job | Job start | Job end | End to end (minutes) | Test-only (minutes) | Queue gap after the producer (minutes) |
+|---|---|---|---|---|---|
+| `Compose e2e (pg)` | `<time>` | `<time>` | `<minutes>` | `<minutes>` | `<minutes>` |
+| `Compose e2e (turso smoke)` | `<time>` | `<time>` | `<minutes>` | `<minutes>` | `<minutes>` |
+
+End to end runs from the producer's start to the end of the browser job, so build, cache and artifact transfer, setup,
+cleanup and reports are all inside it. Compare each against its target in the ticket 13.27 plan; a number over its ceiling is
+recorded as over, not explained away.
+
 ## 6. A failed e2e spec: classify, do not excuse
 
 Applies only to a failure listed in README "Known non-deterministic results". Anything else is a real failure: report the
@@ -156,12 +192,13 @@ log to the agent.
 - Target SHA: `<sha>`
 - `CI` run ID and URL: `<id> <url>`
 - `Determinism Guards` run ID and URL: `<id> <url>`
-- Outcome per job and backend: the two tables above; for a remaining failure write only the last failed step and the action
+- Image build and handoff table (section 5): `<filled | not yet>`
+- Outcome per job and backend: the tables in sections 4 and 5; for a remaining failure write only the last failed step and the action
   needed, not a log dump.
 - Fix at a hosted-only failure: the fixing SHA and its run IDs (the fixed commit is rerun and its result read; the earlier
   failed run stays recorded).
 - Reruns (links): `<links>`
-- Verdict: `<both workflows green at the target SHA | not yet>` — "green" only when every job in section 4 is `success` and
+- Verdict: `<both workflows green at the target SHA | not yet>` — "green" only when every job in section 4 is `success` (the one `Gate images` caller that does not apply to the event is `skipped` and is expected) and
   the `pg` and `turso (smoke)` columns in section 5 passed. The scheduled full Turso result is recorded but does not decide the verdict.
 
 ## 8. Where the IDs must be recorded

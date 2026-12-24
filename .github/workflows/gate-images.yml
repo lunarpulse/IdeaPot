@@ -1,0 +1,86 @@
+name: Gate images
+
+# Builds the two browser-test images once per push or pull request and hands them to the browser jobs as a one-day
+# artifact. ci.yml calls this twice, never both: the main push with `packages: write` and `publish: true`, everything
+# else read-only with `publish: false`.
+on:
+  workflow_call:
+    inputs:
+      publish:
+        description: Export the GHCR layer cache. Honoured only for a push to main in the canonical repository.
+        type: boolean
+        required: true
+    outputs:
+      artifact-id:
+        description: Immutable id of the artifact that holds the archive and manifest.
+        value: ${{ jobs.build.outputs.artifact-id }}
+      manifest-sha256:
+        description: SHA-256 of manifest.json; consumers check it before they load anything.
+        value: ${{ jobs.build.outputs.manifest-sha256 }}
+
+# No `permissions:` here on purpose. GitHub measures every permission a called workflow asks for against its caller
+# before any `if` runs, so a `packages: write` request would stop the read-only caller from starting. Without one the
+# job gets exactly its caller's token: contents read, plus packages write only for the main caller.
+
+jobs:
+  build:
+    name: "Build gate images"
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.manifest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Scope Docker credentials to the runner temp
+        run: |
+          mkdir -p -m 700 "$RUNNER_TEMP/docker-config"
+          printf 'DOCKER_CONFIG=%s/docker-config\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Log in to the cache registry
+        id: registry
+        if: ${{ inputs.publish }}
+        env:
+          GATE_REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          # Recheck here, next to the login: only a push to main in the canonical repository may write the cache.
+          if [ "$GITHUB_REPOSITORY" = lunarpulse/IdeaPot ] && [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            if e2e/hosted-gate-images.sh login; then
+              echo 'export=true' >> "$GITHUB_OUTPUT"
+            else
+              echo '::warning::Registry login failed; building without a cache export.'
+            fi
+          else
+            echo '::warning::publish was requested outside a canonical push to main; building without a cache export.'
+          fi
+      - name: Build the gate images
+        env:
+          GATE_PUBLISH: ${{ steps.registry.outputs.export || 'false' }}
+        run: e2e/hosted-gate-images.sh build "$RUNNER_TEMP/gate-images"
+      - name: Manifest digest
+        id: manifest
+        run: echo "sha256=$(sha256sum "$RUNNER_TEMP/gate-images/manifest.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload the images
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gate-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gate-images/images.tar.zst
+            ${{ runner.temp }}/gate-images/manifest.json
+          # The archive is already compressed.
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: gate-images-build-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gate-images/build.log
+          retention-days: 14
+          if-no-files-found: warn
+      - name: Remove Docker credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/docker-config"

@@ -44,11 +44,33 @@ grep -Eq '^ +5 passed' "$out" && grep -Eq '^ +1 passed' "$out" || { echo 'smoke 
 SMOKE
 )
 readonly GATE_COMPOSE_FILE=docker-compose.yml:e2e/compose-gate-override.yml
+# --prebuilt adds this file last: it maps every building e2e service to the images the hosted producer loaded.
+readonly GATE_IMAGES_COMPOSE_FILE=$GATE_COMPOSE_FILE:e2e/compose-gate-images.yml
 readonly DXTOOLS_CONTEXT=test-results/e2e-gate/dioxus-cli-0.7.10/tools
 
 usage() {
-  echo 'usage: e2e/compose-e2e.sh [--ci-env] [--dry-run] [--smoke | --shard i/N] pg|turso | --self-test' >&2
+  echo 'usage: e2e/compose-e2e.sh [--ci-env [--prebuilt]] [--dry-run] [--smoke | --shard i/N] pg|turso | --self-test | --prepare-dxtools <dir>' >&2
+  echo '  --prebuilt  run the images already loaded as IDEAPOT_GATE_KIT_IMAGE=ideapot-gate-kit:<sha> and' >&2
+  echo '              IDEAPOT_GATE_BROWSER_IMAGE=ideapot-gate-browser:<sha> (same 40-hex sha); needs --ci-env; builds nothing' >&2
+  echo '  --prepare-dxtools <dir>  only download and digest-check the pinned build tools into <dir>, then exit' >&2
   return 2
+}
+
+# valid_prebuilt_tags: both tag variables are set, well formed and from the same checkout sha.
+valid_prebuilt_tags() {
+  local kit=${IDEAPOT_GATE_KIT_IMAGE-} browser=${IDEAPOT_GATE_BROWSER_IMAGE-}
+  if [[ ! "$kit" =~ ^ideapot-gate-kit:[0-9a-f]{40}$ ]]; then
+    echo "--prebuilt: IDEAPOT_GATE_KIT_IMAGE must be ideapot-gate-kit:<40-hex sha>, got '$kit'." >&2
+    return 2
+  fi
+  if [[ ! "$browser" =~ ^ideapot-gate-browser:[0-9a-f]{40}$ ]]; then
+    echo "--prebuilt: IDEAPOT_GATE_BROWSER_IMAGE must be ideapot-gate-browser:<40-hex sha>, got '$browser'." >&2
+    return 2
+  fi
+  if [[ "${kit#*:}" != "${browser#*:}" ]]; then
+    echo "--prebuilt: the two images come from different checkouts (${kit#*:} and ${browser#*:})." >&2
+    return 2
+  fi
 }
 
 # shard_last i/N: prints true for the shard that also runs `sharing-defaults`.
@@ -68,13 +90,16 @@ select_backend() {
 }
 
 print_commands() {
+  # Prebuilt runs drop --build and nothing else.
+  local build=' --build'
+  if [[ "${3:-false}" == true ]]; then build=''; fi
   printf 'docker compose --profile %s down -v\n' "$profile"
   if [[ "${1:-false}" == true ]]; then
-    printf 'docker compose --profile %s run --rm --build %s /bin/sh -ec %q\n' "$profile" "$service" "$SMOKE_SHELL"
+    printf 'docker compose --profile %s run --rm%s %s /bin/sh -ec %q\n' "$profile" "$build" "$service" "$SMOKE_SHELL"
   elif [[ -n "${2:-}" ]]; then
-    printf 'docker compose --profile %s run --rm --build %s /bin/sh -ec %q %q %q\n' "$profile" "$service" "$SHARD_SHELL" "$2" "$(shard_last "$2")"
+    printf 'docker compose --profile %s run --rm%s %s /bin/sh -ec %q %q %q\n' "$profile" "$build" "$service" "$SHARD_SHELL" "$2" "$(shard_last "$2")"
   else
-    printf 'docker compose --profile %s run --rm --build %s\n' "$profile" "$service"
+    printf 'docker compose --profile %s run --rm%s %s\n' "$profile" "$build" "$service"
   fi
 }
 
@@ -124,13 +149,16 @@ fetch_tool() {
   fi
 }
 
+# prepare_dxtools [dir]: the tools land in dir (default: the gate's own context).
 prepare_dxtools() {
   # Linux x86_64 matches both the CI runner and the rust:1.99-bookworm build image.
   if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
     echo 'The pinned compose gate tool context requires Linux x86_64.' >&2
     return 1
   fi
-  local root=${DXTOOLS_CONTEXT%/tools} staging
+  local context=${1:-$DXTOOLS_CONTEXT} root staging
+  # The staging directory is a sibling so the final move stays on one filesystem.
+  root=$(dirname "$context")
   mkdir -p "$root"
   staging=$(mktemp -d "$root/preparing.XXXXXX")
   trap 'rm -rf "$staging"' EXIT
@@ -155,8 +183,8 @@ prepare_dxtools() {
   chmod 755 "$staging/tools/binaryen-129/bin/wasm-opt" "$staging/tools/wasm-bindgen-0.2.126/wasm-bindgen" \
     "$staging/tools/esbuild-0.27.3/esbuild" "$staging/tools/tailwindcss-v4.1.5/tailwindcss"
   # Never merge a half-populated personal cache into the reproducible build context.
-  if [[ -e "$DXTOOLS_CONTEXT" ]]; then rm -rf "$DXTOOLS_CONTEXT"; fi
-  mv "$staging/tools" "$DXTOOLS_CONTEXT"
+  if [[ -e "$context" ]]; then rm -rf "$context"; fi
+  mv "$staging/tools" "$context"
   rm -rf "$staging"
   trap - EXIT
   echo 'Prepared digest-pinned dxtools for dioxus-cli 0.7.10.'
@@ -178,7 +206,7 @@ run_logged() {
 }
 
 configure_environment() {
-  export COMPOSE_FILE=$GATE_COMPOSE_FILE
+  if [[ "${1:-false}" == true ]]; then export COMPOSE_FILE=$GATE_IMAGES_COMPOSE_FILE; else export COMPOSE_FILE=$GATE_COMPOSE_FILE; fi
   export BUILDX_BAKE_ENTITLEMENTS_FS=0
   export IDEAPOT_DXTOOLS_CONTEXT=$DXTOOLS_CONTEXT
   export LOG_DIR=${LOG_DIR:-$PWD/test-results/compose-gate-$(date -u +%Y%m%dT%H%M%SZ)-$$}
@@ -246,14 +274,17 @@ resolve_bind_root() {
 # Local runs stop at the first failure. CI always attempts a project-scoped
 # teardown afterwards, keeps the first failure and fails if only teardown failed.
 compose_stages() {
-  local backend=$1 profile=$2 service=$3 ci_env=$4 smoke=${5:-false} shard=${6:-} status=0 cleanup_status=0
+  local backend=$1 profile=$2 service=$3 ci_env=$4 smoke=${5:-false} shard=${6:-} prebuilt=${7:-false} status=0 cleanup_status=0
+  # Prebuilt images are never rebuilt: --build would replace them with a build of this runner.
+  local -a build=(--build)
+  if [[ "$prebuilt" == true ]]; then build=(); fi
   run_logged "${backend}-down" docker compose --profile "$profile" down -v || status=$?
   if [[ "$status" == 0 && "$smoke" == true ]]; then
-    run_logged "${backend}-smoke" docker compose --profile "$profile" run --rm --build "$service" /bin/sh -ec "$SMOKE_SHELL" || status=$?
+    run_logged "${backend}-smoke" docker compose --profile "$profile" run --rm "${build[@]}" "$service" /bin/sh -ec "$SMOKE_SHELL" || status=$?
   elif [[ "$status" == 0 && -n "$shard" ]]; then
-    run_logged "${backend}-shard-${shard%/*}of${shard#*/}" docker compose --profile "$profile" run --rm --build "$service" /bin/sh -ec "$SHARD_SHELL" "$shard" "$(shard_last "$shard")" || status=$?
+    run_logged "${backend}-shard-${shard%/*}of${shard#*/}" docker compose --profile "$profile" run --rm "${build[@]}" "$service" /bin/sh -ec "$SHARD_SHELL" "$shard" "$(shard_last "$shard")" || status=$?
   elif [[ "$status" == 0 ]]; then
-    run_logged "${backend}-playwright" docker compose --profile "$profile" run --rm --build "$service" || status=$?
+    run_logged "${backend}-playwright" docker compose --profile "$profile" run --rm "${build[@]}" "$service" || status=$?
   fi
   if [[ "$ci_env" == true ]]; then
     # Capture service logs while the project still exists; never mask the original failure.
@@ -312,6 +343,74 @@ self_test() (
     || { echo 'self-test FAILED: shard script' >&2; return 1; }
   # Gate runs publish no host port of the database: parallel PostgreSQL projects would collide on 5432.
   grep -Fq 'ports: !reset []' e2e/compose-gate-override.yml || { echo 'self-test FAILED: postgres host port reset' >&2; return 1; }
+  # Prebuilt dry-runs are the default text without --build; the default text itself must keep --build.
+  for backend in pg turso; do
+    for key in '' --smoke '--shard 2/4'; do
+      # Intentional splitting: $key is zero or more option words.
+      expected=$("$script" --dry-run $key "$backend")
+      [[ "$expected" == *' run --rm --build '* ]] || { echo "self-test FAILED: default $backend $key must build" >&2; return 1; }
+      actual=$("$script" --ci-env --prebuilt --dry-run $key "$backend")
+      [[ "$actual" != *--build* && "$actual" == "${expected/ --build / }" ]] \
+        || { echo "self-test FAILED: prebuilt $backend $key dry-run" >&2; return 1; }
+      [[ $("$script" --prebuilt --dry-run --ci-env $key "$backend") == "$actual" ]] || { echo 'self-test FAILED: prebuilt argument order' >&2; return 1; }
+    done
+  done
+  # The default environment has no overlay; --prebuilt adds it after the normal override and nowhere else.
+  [[ "$GATE_IMAGES_COMPOSE_FILE" == "$GATE_COMPOSE_FILE:e2e/compose-gate-images.yml" ]] || { echo 'self-test FAILED: overlay order' >&2; return 1; }
+  [[ $(configure_environment > /dev/null; printf %s "$COMPOSE_FILE") == "$GATE_COMPOSE_FILE" \
+    && $(configure_environment false > /dev/null; printf %s "$COMPOSE_FILE") == "$GATE_COMPOSE_FILE" \
+    && $(configure_environment true > /dev/null; printf %s "$COMPOSE_FILE") == "$GATE_IMAGES_COMPOSE_FILE" ]] \
+    || { echo 'self-test FAILED: compose file selection' >&2; return 1; }
+  # The overlay maps all eight kit services and both Playwright services, never builds or pulls.
+  for key in app-e2e app-e2e-turso seed connector-fake rustfs-init rustfs-turso-init rustfs-recovery-init rustfs-turso-recovery-init playwright playwright-turso; do
+    grep -Eq "^  $key: \*gate-(kit|browser)$" e2e/compose-gate-images.yml || { echo "self-test FAILED: overlay misses $key" >&2; return 1; }
+  done
+  [[ $(grep -c '^  build: !reset null$' e2e/compose-gate-images.yml) == 2 && $(grep -c '^  pull_policy: never$' e2e/compose-gate-images.yml) == 2 ]] \
+    || { echo 'self-test FAILED: overlay build reset or pull policy' >&2; return 1; }
+  local good_sha=0123456789abcdef0123456789abcdef01234567 other_sha=fedcba9876543210fedcba9876543210fedcba98
+  # Each refusal exits 2 before Docker is touched; the first line is the positive control (valid tags get past it).
+  mkdir -p "$directory/bin"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$STUB_LOG"\nexit 1\n' > "$directory/bin/docker"
+  chmod +x "$directory/bin/docker"
+  export STUB_LOG="$directory/refusal.log"
+  : > "$STUB_LOG"
+  status=0
+  PATH="$directory/bin:$PATH" IDEAPOT_GATE_KIT_IMAGE=ideapot-gate-kit:$good_sha IDEAPOT_GATE_BROWSER_IMAGE=ideapot-gate-browser:$good_sha \
+    "$script" --ci-env --prebuilt pg > /dev/null 2>&1 || status=$?
+  [[ "$status" == 1 && $(cat "$STUB_LOG") == "image inspect ideapot-gate-kit:$good_sha" ]] \
+    || { echo 'self-test FAILED: valid tags must reach the image check and stop on a missing image' >&2; return 1; }
+  : > "$STUB_LOG"
+  for key in \
+    "--prebuilt pg|$good_sha|$good_sha" "--prebuilt --smoke turso|$good_sha|$good_sha" "--ci-env --prebuilt --prebuilt pg|$good_sha|$good_sha" \
+    "--ci-env --prebuilt pg||" "--ci-env --prebuilt pg|$good_sha|" "--ci-env --prebuilt pg||$good_sha" \
+    "--ci-env --prebuilt pg|${good_sha:1}|$good_sha" "--ci-env --prebuilt pg|$good_sha|${good_sha}0" \
+    "--ci-env --prebuilt pg|${good_sha^^}|${good_sha^^}" "--ci-env --prebuilt pg|${good_sha/0/g}|${good_sha/0/g}" \
+    "--ci-env --prebuilt pg|$good_sha|$other_sha" "--ci-env --prebuilt --smoke turso|$other_sha|$good_sha"; do
+    IFS='|' read -r actual original value <<< "$key"
+    status=0
+    # Intentional splitting supplies the option words. An empty sha makes the whole tag variable empty (missing).
+    PATH="$directory/bin:$PATH" IDEAPOT_GATE_KIT_IMAGE=${original:+ideapot-gate-kit:$original} IDEAPOT_GATE_BROWSER_IMAGE=${value:+ideapot-gate-browser:$value} \
+      "$script" $actual > /dev/null 2>&1 || status=$?
+    [[ "$status" == 2 ]] || { echo "self-test FAILED: '$key' must exit 2" >&2; return 1; }
+  done
+  # A kit tag on the browser variable (swapped names) is malformed too.
+  status=0
+  PATH="$directory/bin:$PATH" IDEAPOT_GATE_KIT_IMAGE=ideapot-gate-browser:$good_sha IDEAPOT_GATE_BROWSER_IMAGE=ideapot-gate-kit:$good_sha \
+    "$script" --ci-env --prebuilt pg > /dev/null 2>&1 || status=$?
+  [[ "$status" == 2 ]] || { echo 'self-test FAILED: swapped image names must exit 2' >&2; return 1; }
+  [[ ! -s "$STUB_LOG" ]] || { echo 'self-test FAILED: a refused handoff reached Docker' >&2; return 1; }
+  for actual in '--prepare-dxtools' '--prepare-dxtools d extra' '--prepare-dxtools d pg' '--prepare-dxtools d --dry-run' '--ci-env --prepare-dxtools d' '--prebuilt --dry-run pg' '--ci-env --prebuilt --dry-run --shard 1/2 --smoke pg'; do
+    status=0
+    "$script" $actual > /dev/null 2>&1 || status=$?
+    [[ "$status" == 2 ]] || { echo "self-test FAILED: '$actual' must exit 2" >&2; return 1; }
+  done
+  status=0
+  "$script" --prepare-dxtools '' > /dev/null 2>&1 || status=$?
+  [[ "$status" == 2 ]] || { echo 'self-test FAILED: empty --prepare-dxtools directory must exit 2' >&2; return 1; }
+  status=0
+  mkdir "$directory/kept"
+  "$script" --prepare-dxtools "$directory/kept" > /dev/null 2>&1 || status=$?
+  [[ "$status" == 2 && -d "$directory/kept" ]] || { echo 'self-test FAILED: an existing --prepare-dxtools directory must exit 2 and stay' >&2; return 1; }
   status=0
   "$script" --shard '' pg > /dev/null 2>&1 || status=$?
   [[ "$status" == 2 ]] || { echo 'self-test FAILED: empty --shard value must exit 2' >&2; return 1; }
@@ -458,11 +557,20 @@ STUB
 )
 
 main() {
-  local ci_env=false dry_run=false smoke=false shard_given=false shard='' backend='' profile service
+  local ci_env=false dry_run=false smoke=false shard_given=false shard='' backend='' profile service prebuilt=false
   if [[ $# == 1 && "$1" == --self-test ]]; then self_test; return; fi
+  # Standalone mode for the hosted producer: nothing else is accepted or run.
+  if [[ "${1:-}" == --prepare-dxtools ]]; then
+    [[ $# == 2 && -n "$2" ]] || { usage; return 2; }
+    # prepare_dxtools replaces its target, which is only safe for the gate's own cache path.
+    [[ ! -e "$2" && ! -L "$2" ]] || { echo "--prepare-dxtools: $2 already exists; name a new directory" >&2; return 2; }
+    prepare_dxtools "$2"
+    return
+  fi
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --ci-env) [[ "$ci_env" == false ]] || { usage; return 2; }; ci_env=true ;;
+      --prebuilt) [[ "$prebuilt" == false ]] || { usage; return 2; }; prebuilt=true ;;
       --dry-run) [[ "$dry_run" == false ]] || { usage; return 2; }; dry_run=true ;;
       --smoke) [[ "$smoke" == false ]] || { usage; return 2; }; smoke=true ;;
       --shard) [[ "$shard_given" == false && $# -ge 2 ]] || { usage; return 2; }; shard_given=true; shard=$2; shift ;;
@@ -472,12 +580,23 @@ main() {
     shift
   done
   [[ -n "$backend" ]] || { usage; return 2; }
+  # Prebuilt images come from a hosted handoff; a local run must build its own.
+  [[ "$prebuilt" == false || "$ci_env" == true ]] || { echo '--prebuilt needs --ci-env.' >&2; usage; return 2; }
   if [[ "$shard_given" == true ]]; then
     [[ "$smoke" == false ]] && valid_shard "$shard" || { usage; return 2; }
   fi
   select_backend "$backend"
-  configure_environment
-  if [[ "$dry_run" == true ]]; then print_commands "$smoke" "$shard"; return; fi
+  configure_environment "$prebuilt"
+  if [[ "$dry_run" == true ]]; then print_commands "$smoke" "$shard" "$prebuilt"; return; fi
+  if [[ "$prebuilt" == true ]]; then
+    # Tag checks first: a bad handoff must not reach Docker, not even to look for the images.
+    valid_prebuilt_tags
+    export IDEAPOT_GATE_KIT_IMAGE IDEAPOT_GATE_BROWSER_IMAGE
+    local image
+    for image in "$IDEAPOT_GATE_KIT_IMAGE" "$IDEAPOT_GATE_BROWSER_IMAGE"; do
+      docker image inspect "$image" > /dev/null 2>&1 || { echo "--prebuilt: image $image is not loaded; load the handoff first." >&2; return 1; }
+    done
+  fi
   IDEAPOT_E2E_BIND_ROOT=$(resolve_bind_root "$ci_env") || { echo 'Cannot determine the checkout path visible to the Docker daemon.' >&2; return 1; }
   export IDEAPOT_E2E_BIND_ROOT
   mkdir -p "$LOG_DIR"
@@ -489,8 +608,12 @@ main() {
   printf 'COMPOSE_FILE=%s\nBUILDX_BAKE_ENTITLEMENTS_FS=%s\nIDEAPOT_DXTOOLS_CONTEXT=%s\nLOG_DIR=%s\nIDEAPOT_E2E_BIND_ROOT=%s\n%s' \
     "$COMPOSE_FILE" "$BUILDX_BAKE_ENTITLEMENTS_FS" "$IDEAPOT_DXTOOLS_CONTEXT" "$LOG_DIR" "$IDEAPOT_E2E_BIND_ROOT" \
     "${COMPOSE_PROJECT_NAME:+COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME$'\n'}" | tee "$LOG_DIR/environment.log"
-  run_logged prepare-dxtools prepare_dxtools
-  compose_stages "$backend" "$profile" "$service" "$ci_env" "$smoke" "$shard"
+  if [[ "$prebuilt" == true ]]; then
+    printf 'IDEAPOT_GATE_KIT_IMAGE=%s\nIDEAPOT_GATE_BROWSER_IMAGE=%s\n' "$IDEAPOT_GATE_KIT_IMAGE" "$IDEAPOT_GATE_BROWSER_IMAGE" | tee -a "$LOG_DIR/environment.log"
+  else
+    run_logged prepare-dxtools prepare_dxtools
+  fi
+  compose_stages "$backend" "$profile" "$service" "$ci_env" "$smoke" "$shard" "$prebuilt"
 }
 
 main "$@"

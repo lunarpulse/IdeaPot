@@ -1,0 +1,24 @@
+# Prebuilt gate images: appended after e2e/compose-gate-override.yml only by
+# `e2e/compose-e2e.sh --ci-env --prebuilt`. Every e2e and turso-e2e service that
+# builds gets the image the hosted producer built and loaded; nothing is built or
+# pulled here (`pull_policy: never`), so a missing image fails instead of being
+# replaced. postgres and RustFS keep their pinned registry images.
+x-gate-kit: &gate-kit
+  build: !reset null
+  image: ${IDEAPOT_GATE_KIT_IMAGE:?Set IDEAPOT_GATE_KIT_IMAGE (e2e/compose-e2e.sh --prebuilt sets it)}
+  pull_policy: never
+x-gate-browser: &gate-browser
+  build: !reset null
+  image: ${IDEAPOT_GATE_BROWSER_IMAGE:?Set IDEAPOT_GATE_BROWSER_IMAGE (e2e/compose-e2e.sh --prebuilt sets it)}
+  pull_policy: never
+services:
+  app-e2e: *gate-kit
+  app-e2e-turso: *gate-kit
+  seed: *gate-kit
+  connector-fake: *gate-kit
+  rustfs-init: *gate-kit
+  rustfs-turso-init: *gate-kit
+  rustfs-recovery-init: *gate-kit
+  rustfs-turso-recovery-init: *gate-kit
+  playwright: *gate-browser
+  playwright-turso: *gate-browser

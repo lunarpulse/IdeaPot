@@ -1,29 +1,67 @@
 # Compose-only build input, ported from the local gate's temporary Dockerfile.
-FROM rust:1.99-bookworm AS builder
+# Stage graph: tools -> workspace -> {bundle, cli-builder, test-kit-builder, production-builder}.
+# Only `runtime` reaches production-builder; the browser and test-kit targets never compile it.
+
+# No workspace sources here: a Rust or docs change leaves this stage cached.
+FROM rust:1.99-bookworm AS tools
 RUN apt-get update \
     && apt-get install -y --no-install-recommends cmake pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install dioxus-cli --version 0.7.10 --locked
-WORKDIR /src
-COPY . .
 COPY --from=dxtools . /root/.local/share/.dx/tools
+
+# Only the compile inputs, at their repository paths. Docs, e2e, demo and the
+# browser specs stay out, so a change there keeps every compile step cached.
+# crates/ holds the crates, the migration and golden files they include, and
+# crates/server/public (the Tailwind scan root, as dx runs it in the package
+# directory). style/ and config/ are the Tailwind input and the embedded JSON.
+FROM tools AS workspace
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml Dioxus.toml ./
+COPY .cargo/ .cargo/
+COPY .sqlx/ .sqlx/
+COPY crates/ crates/
+COPY xtask/ xtask/
+COPY config/ config/
+COPY migrations/ migrations/
+COPY migrations-turso/ migrations-turso/
+COPY resources/ resources/
+COPY public/ public/
+COPY style/ style/
+
+FROM workspace AS bundle
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    dx bundle --release --platform web --package ideapot-server --out-dir /app/dist \
-    && cargo build --release -p ideapot-server --features otel \
-    && cargo build --release -p ideapot-daemon -p ideapot-cli \
-    && mkdir -p /out \
-    && cp target/release/ideapot-server target/release/ideapot-daemon target/release/ideapot-cli /out/
+    dx bundle --release --platform web --package ideapot-server --out-dir /app/dist
 
-FROM builder AS test-kit-builder
+# One build for both, as in the production Dockerfile: Cargo unifies the features of the packages it builds
+# together, so a CLI built alone would not be the CLI that ships.
+FROM workspace AS cli-builder
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --locked --release -p ideapot-daemon -p ideapot-cli \
+    && mkdir -p /out \
+    && cp target/release/ideapot-daemon target/release/ideapot-cli /out/
+
+FROM workspace AS test-kit-builder
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target-test-kit,sharing=locked \
-    CARGO_TARGET_DIR=/src/target-test-kit cargo build --release -p ideapot-server --features "test-kit" \
+    CARGO_TARGET_DIR=/src/target-test-kit cargo build --locked --release -p ideapot-server --features "test-kit" \
     && mkdir -p /out-test-kit \
     && cp /src/target-test-kit/release/ideapot-server /src/target-test-kit/release/ideapot-connector-fake /out-test-kit/
+
+# The production server, for `runtime` only.
+FROM workspace AS production-builder
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,target=/src/target,sharing=locked \
+    cargo build --locked --release -p ideapot-server --features otel \
+    && mkdir -p /out \
+    && cp target/release/ideapot-server /out/
 
 FROM debian:bookworm-slim AS test-kit-runtime
 RUN apt-get update \
@@ -32,8 +70,8 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=test-kit-builder /out-test-kit/ideapot-server /app/server
 COPY --from=test-kit-builder /out-test-kit/ideapot-connector-fake /app/connector-fake
-COPY --from=builder /out/ideapot-cli /app/cli
-COPY --from=builder /app/dist/public /app/public
+COPY --from=cli-builder /out/ideapot-cli /app/cli
+COPY --from=bundle /app/dist/public /app/public
 ENV IP=0.0.0.0 PORT=8080
 EXPOSE 8080
 CMD ["/app/server"]
@@ -43,10 +81,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libssl3 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY --from=builder /out/ideapot-server /app/server
-COPY --from=builder /out/ideapot-daemon /app/daemon
-COPY --from=builder /out/ideapot-cli /app/cli
-COPY --from=builder /app/dist/public /app/public
+COPY --from=production-builder /out/ideapot-server /app/server
+COPY --from=cli-builder /out/ideapot-daemon /app/daemon
+COPY --from=cli-builder /out/ideapot-cli /app/cli
+COPY --from=bundle /app/dist/public /app/public
 ENV IP=0.0.0.0 PORT=8080
 EXPOSE 8080
 CMD ["/app/server"]
@@ -56,7 +94,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libnss3-tools postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /e2e
-COPY --from=builder /out/ideapot-cli /app/cli
+COPY --from=cli-builder /out/ideapot-cli /app/cli
 ENV IDEAPOT_CLI=/app/cli
 
 FROM mcr.microsoft.com/playwright:v1.64.1-noble AS playwright
@@ -65,5 +103,5 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /e2e
-COPY --from=builder /out/ideapot-cli /app/cli
+COPY --from=cli-builder /out/ideapot-cli /app/cli
 ENV IDEAPOT_CLI=/app/cli
