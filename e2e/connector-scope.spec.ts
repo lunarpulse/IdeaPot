@@ -206,6 +206,8 @@ test("every address outside the grants, however it differs, is refused with the 
     const followed = await onlinePreview(owner, { source: docsSource, address: `${docsOrigin}${bounce}`, title: `Redirected in ${unique}` });
     expect(followed.response.ok(), followed.text).toBe(true);
     expect(JSON.parse(followed.text)).toMatchObject({ outcome: "fetched", final_address: `${docsOrigin}${final}` });
+    await expect(followed.preview.getByText(`Address: ${docsOrigin}${bounce}`, { exact: true })).toBeVisible();
+    await expect(followed.preview.getByText(`Fetched from: ${docsOrigin}${final}`, { exact: true })).toBeVisible();
     expect(await fakeHits(final)).toBe(1);
 
     // A forged registration of an outside address, after a good preview, writes nothing and fetches nothing.
