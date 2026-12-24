@@ -3,14 +3,14 @@ title: '14.11 A last unit taken by another tab ends the automatic run exhausted,
 type: 'bugfix'
 ticket: '11'
 created: '2026-12-23'
-status: 'draft'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '7015f44'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -53,8 +53,8 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `crates/application/tests/automatic_questions.rs` -- let `Recording` run one prepared session commit just before the admission of a chosen step; add failing tests for the race at each of the three steps, then tests for the free refusal, for the conflict with budget left, for a stop during the race, and for continuing after a raised limit. Show that the race tests fail before the fix.
-- [ ] `crates/application/src/services/automatic_questions.rs` -- in `run_step`, treat an uncharged `Conflict` of an existing run with a subject like the budget refusal when a fresh read shows `budget_block`; share one code path with the `BudgetExhausted` case.
+- [x] `crates/application/tests/automatic_questions.rs` -- let `Recording` run one prepared session commit just before the admission of a chosen step; add failing tests for the race at each of the three steps, then tests for the free refusal, for the conflict with budget left, for a stop during the race, and for continuing after a raised limit. Show that the race tests fail before the fix.
+- [x] `crates/application/src/services/automatic_questions.rs` -- in `run_step`, treat an uncharged `Conflict` of an existing run with a subject like the budget refusal when a fresh read shows `budget_block`; share one code path with the `BudgetExhausted` case.
 
 **Acceptance Criteria:**
 - Given the race at any of the three steps, when the step's admission conflicts, then the run is exhausted with that step as its next check, the debit count is unchanged and the provider was not called for it.
@@ -67,6 +67,20 @@ context: []
 ## Plan Change Log
 
 ## Review Triage Log
+
+Pass 1 (quick lens, 2026-12-24).
+
+| Verdict | Route | Finding | Fix |
+|---|---|---|---|
+| high | patch | a failed re-read replaced the conflict with a storage error, which does not settle the run: it stayed generating | the conflict is kept unless the read shows the limit reached |
+| medium | patch | the budget-left test also passed for a stranded run | asserts the run is interrupted |
+| medium | patch | no test for a topic change during the race | added |
+
+## Auto Run Result
+
+**Summary.** When another command takes the last unit between a step's read and its admission, the automatic run now ends exhausted with that step as its next check. Conflicts with budget left, stops and topic changes end as before.
+
+**Verification (2026-12-24, after the review fixes; exit status 0 for each).** Before the fix the four race tests failed. After it: `automatic_questions` 59 passed and `ai_session` 54 passed; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --exclude ideapot-web -- -D warnings`; `cargo xtask conformance`: all 3 backends passed, transcripts identical; `cargo xtask verify`: `ALL GUARDS PASSED`. The plan's narrower clippy command fails without the adapter features that the workspace build turns on; it was replaced by the workspace one.
 
 ## Design Notes
 

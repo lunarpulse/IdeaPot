@@ -100,6 +100,19 @@ struct Recorder {
 }
 
 impl Recorder {
+    fn new() -> Self {
+        Recorder {
+            requests: Mutex::new(Vec::new()),
+            mode: Mutex::new(Mode::Distinct),
+            held: Mutex::new(false),
+            fail_purpose: Mutex::new(None),
+            empty_findings: Mutex::new(false),
+            names: Mutex::new(Names::Nothing),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        }
+    }
+
     fn calls(&self) -> usize {
         self.requests.lock().len()
     }
@@ -226,9 +239,18 @@ impl ModelPort for Recorder {
     }
 }
 
+/// Another command that commits to the session just before a chosen
+/// admission: the admission batch whose command type ends with `suffix`.
+struct Race {
+    suffix: &'static str,
+    run:
+        Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send>,
+}
+
 struct Recording {
     store: Arc<MemoryCommitPort>,
     batches: Mutex<Vec<CommitBatch>>,
+    race: Mutex<Option<Race>>,
 }
 
 #[async_trait]
@@ -260,6 +282,26 @@ impl CommitPort for Recording {
 
     async fn commit(&self, batch: CommitBatch) -> Result<CommitReceipt, PortError> {
         self.batches.lock().push(batch.clone());
+        let admits = batch.events.iter().any(|recorded| {
+            matches!(
+                recorded.event,
+                DomainEvent::AiSession(AiSessionEvent::ModelCallAdmitted(_))
+            )
+        });
+        if admits {
+            let due = {
+                let mut race = self.race.lock();
+                match race.as_ref() {
+                    Some(r) if batch.idempotency.key.command_type.ends_with(r.suffix) => {
+                        race.take()
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(race) = due {
+                (race.run)().await;
+            }
+        }
         self.store.commit(batch).await
     }
 }
@@ -287,22 +329,14 @@ impl World {
             commit: Recording {
                 store: store.clone(),
                 batches: Mutex::new(Vec::new()),
+                race: Mutex::new(None),
             },
             store,
             blobs: MemoryBlobStore::new(),
             extraction: StubExtractionPort::new(),
             ids: FakeId::new(1_000_000, 1_000),
             clock: Arc::new(FakeClock::new(1_700_000_000_000)),
-            model: Recorder {
-                requests: Mutex::new(Vec::new()),
-                mode: Mutex::new(Mode::Distinct),
-                held: Mutex::new(false),
-                fail_purpose: Mutex::new(None),
-                empty_findings: Mutex::new(false),
-                names: Mutex::new(Names::Nothing),
-                entered: tokio::sync::Notify::new(),
-                release: tokio::sync::Notify::new(),
-            },
+            model: Recorder::new(),
             topic: Uuid::nil(),
             session: Uuid::nil(),
             commands: AtomicU64::new(0),
@@ -2968,4 +3002,255 @@ async fn a_material_too_large_for_the_input_budget_is_left_out_without_failing_o
     stop_share(&w, shares[0]).await;
     let after = w.present().await.remove(0).questions.remove(0);
     assert!(after.question.is_some() && after.answerable);
+}
+
+// Another tab commits to the session between a step's read and its admission.
+
+impl World {
+    /// Before the admission whose command type ends with `suffix`, another
+    /// command asks one manual question (taking a unit) and, when `stop` names
+    /// a run, the owner stops it.
+    fn race_before(&self, suffix: &'static str, stop: Option<Uuid>) {
+        self.race_with(suffix, stop, false);
+    }
+
+    /// As `race_before`, and when `move_topic` is set the topic version moves
+    /// too (a new member is admitted).
+    fn race_with(&self, suffix: &'static str, stop: Option<Uuid>, move_topic: bool) {
+        let topic = self.topic;
+        let store = self.store.clone();
+        let clock = self.clock.clone();
+        let session = self.session;
+        let command = Uuid::from_u128(0xFACE_0000);
+        let run = Box::new(move || {
+            Box::pin(async move {
+                let ids = FakeId::new(9_000_000_000, 9_000_000_000);
+                let model = Recorder::new();
+                ask_question_with_progress(
+                    &AiSessionModelPorts {
+                        commit: store.as_ref(),
+                        reader: store.as_ref(),
+                        workbench: store.as_ref(),
+                        content: store.as_ref(),
+                        model: &model,
+                        ids: &ids,
+                        clock: clock.as_ref(),
+                    },
+                    &human(OWNER),
+                    AskQuestionRequest {
+                        session_id: session,
+                        command_id: command,
+                        question: "race question".into(),
+                        objection_id: None,
+                        facilitation_mode: None,
+                        model_id: MODEL,
+                        input_budget: Some(BUDGET),
+                    },
+                    &NoProgress,
+                )
+                .await
+                .expect("the racing question");
+                if move_topic {
+                    handle_membership(
+                        store.as_ref(),
+                        store.clone(),
+                        &ids,
+                        clock.as_ref(),
+                        &human(OWNER),
+                        MembershipRequest {
+                            command_id: Uuid::from_u128(0xFACE_0002),
+                            topic_id: topic,
+                            member_id: id(3),
+                            action: MembershipAction::Admit,
+                        },
+                    )
+                    .await
+                    .expect("the racing membership");
+                }
+                if let Some(run_id) = stop {
+                    stop_automatic_questions(
+                        &AiSessionCommandPorts {
+                            commit: store.as_ref(),
+                            reader: store.as_ref(),
+                            ids: &ids,
+                            clock: clock.as_ref(),
+                        },
+                        &human(OWNER),
+                        StopAutomaticQuestionsRequest {
+                            session_id: session,
+                            run_id,
+                            command_id: Uuid::from_u128(0xFACE_0001),
+                        },
+                    )
+                    .await
+                    .expect("the racing stop");
+                }
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+        });
+        *self.commit.race.lock() = Some(Race { suffix, run });
+    }
+}
+
+#[tokio::test]
+async fn the_last_unit_taken_before_the_review_ends_the_run_exhausted_at_the_review() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.race_before("AnswerReview", None);
+    let result = w
+        .answer_with(w.command(), run, question, "kept answer")
+        .await
+        .expect("the saved state is the normal result");
+    assert_eq!(result.remaining, 0);
+    assert_eq!(w.model.calls(), 1, "the review never reached the provider");
+    assert_eq!(w.used().await, 2, "only the racing question is charged");
+    assert_eq!(w.admitted_calls(), 2);
+    w.assert_exhausted_at(question, CheckStep::AnswerReview, &[])
+        .await;
+    assert_eq!(
+        w.view().await.automatic_runs[0].questions[0]
+            .answer
+            .as_deref(),
+        Some("kept answer")
+    );
+}
+
+#[tokio::test]
+async fn the_last_unit_taken_before_the_context_check_ends_the_run_exhausted_at_the_check() {
+    let w = World::new(true, 3).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.race_before("ContextCheck", None);
+    let answer = format!("answer {MARKER}");
+    w.answer_with(w.command(), run, question, &answer)
+        .await
+        .expect("the saved state is the normal result");
+    assert_eq!(
+        w.model.purposes(),
+        ["automatic-question", "automatic-answer-review"]
+    );
+    assert_eq!(w.used().await, 3);
+    assert_eq!(w.admitted_calls(), 3);
+    w.assert_exhausted_at(
+        question,
+        CheckStep::ContextCheck,
+        &[CheckStep::AnswerReview],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_last_unit_taken_before_the_next_question_ends_the_run_exhausted_at_the_question() {
+    let w = World::new(true, 3).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.race_before("AnswerModelCall", None);
+    w.answer_with(w.command(), run, question, "plain answer")
+        .await
+        .expect("the saved state is the normal result");
+    assert_eq!(
+        w.model.purposes(),
+        ["automatic-question", "automatic-answer-review"]
+    );
+    assert_eq!(w.used().await, 3);
+    assert_eq!(w.admitted_calls(), 3);
+    w.assert_exhausted_at(
+        question,
+        CheckStep::NextQuestion,
+        &[CheckStep::AnswerReview],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_conflict_with_budget_left_is_never_shown_as_exhausted() {
+    let w = World::new(true, 6).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.race_before("AnswerReview", None);
+    let refused = w
+        .answer_with(w.command(), run, question, "kept answer")
+        .await;
+    assert_eq!(refused, Err(Error::Conflict));
+    assert_eq!(w.model.calls(), 1, "the step is never retried");
+    assert_eq!(w.used().await, 2);
+    let view = w.view().await;
+    assert_eq!(
+        view.automatic_runs[0].state.status,
+        AutomaticRunStatus::Interrupted
+    );
+    assert_eq!(view.automatic_runs[0].state.next_check, None);
+}
+
+#[tokio::test]
+async fn a_topic_change_during_the_race_ends_the_run_interrupted_with_no_next_check() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.race_with("AnswerReview", None, true);
+    let refused = w
+        .answer_with(w.command(), run, question, "kept answer")
+        .await;
+    assert_eq!(refused, Err(Error::Conflict));
+    assert_eq!(w.model.calls(), 1, "no provider call");
+    assert_eq!(w.used().await, 2, "only the racing question is charged");
+    let view = w.view().await;
+    assert_eq!(
+        view.automatic_runs[0].state.status,
+        AutomaticRunStatus::Interrupted
+    );
+    assert_eq!(view.automatic_runs[0].state.next_check, None);
+}
+
+#[tokio::test]
+async fn a_stop_during_the_race_stays_and_records_no_next_check() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.race_before("AnswerReview", Some(run));
+    let refused = w
+        .answer_with(w.command(), run, question, "kept answer")
+        .await;
+    assert_eq!(refused, Err(Error::Conflict));
+    assert_eq!(w.model.calls(), 1);
+    let view = w.view().await;
+    assert_eq!(
+        view.automatic_runs[0].state.status,
+        AutomaticRunStatus::Stopped
+    );
+    assert_eq!(view.automatic_runs[0].state.next_check, None);
+}
+
+#[tokio::test]
+async fn a_first_start_that_loses_the_last_unit_is_refused_free_and_leaves_no_run() {
+    let w = World::new(true, 1).await;
+    w.race_before("StartModelCall", None);
+    let refused = w.start().await;
+    assert_eq!(refused, Err(Error::Conflict));
+    assert_eq!(w.model.calls(), 0);
+    assert_eq!(w.used().await, 1, "only the racing question is charged");
+    assert!(w.view().await.automatic_runs.is_empty());
+}
+
+#[tokio::test]
+async fn a_run_exhausted_by_the_race_continues_at_the_review_after_the_limit_is_raised() {
+    let w = World::new(true, 2).await;
+    w.start().await.expect("start");
+    let (run, question, _) = w.run().await;
+    w.race_before("AnswerReview", None);
+    w.answer_with(w.command(), run, question, "plain answer")
+        .await
+        .expect("the saved state is the normal result");
+    w.raise_and_resume(6).await;
+    let calls = w.model.calls();
+    w.start().await.expect("new explicit start");
+    assert_eq!(
+        w.model.purposes()[calls..],
+        ["automatic-answer-review", "automatic-question"],
+        "the review is the first admitted call"
+    );
+    let shown = w.present().await;
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[0].next_check, Some(CheckStepWire::AnswerReview));
+    assert_eq!(shown[1].continued, Some(CheckStepWire::AnswerReview));
 }

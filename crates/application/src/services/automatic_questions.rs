@@ -2132,29 +2132,41 @@ async fn run_step(
                     command_id,
                 )
                 .await;
-            } else if error == AiSessionCommandError::BudgetExhausted && existing_run.is_some() {
+            } else if matches!(
+                error,
+                AiSessionCommandError::BudgetExhausted | AiSessionCommandError::Conflict
+            ) && existing_run.is_some()
+            {
                 // The slot went to another command first: the refusal is
-                // free, and the skipped step becomes the run's next check.
+                // free, and the skipped step becomes the run's next check. A
+                // lost session version names no cause, so a conflict counts
+                // only when a fresh read shows the question limit reached.
                 if let Some(subject) = &subject {
-                    let fresh = reader
-                        .session_content(session_id)
-                        .await
-                        .map_err(map_commit)?
-                        .ok_or(AiSessionCommandError::NotFound)?;
-                    return end_exhausted(
-                        model_ports,
-                        principal,
-                        owner,
-                        &fresh,
-                        topic_snapshot.facts.version,
-                        run_id,
-                        subject.question_id,
-                        step,
-                        key,
-                        request_digest,
-                        command_id,
-                    )
-                    .await;
+                    let fresh = match reader.session_content(session_id).await {
+                        Ok(Some(fresh)) => fresh,
+                        // A failed re-read leaves a conflict a conflict.
+                        _ if error == AiSessionCommandError::Conflict => return Err(error),
+                        Ok(None) => return Err(AiSessionCommandError::NotFound),
+                        Err(read) => return Err(map_commit(read)),
+                    };
+                    if error == AiSessionCommandError::BudgetExhausted
+                        || budget_block(&fresh.state) == Some(BudgetBlock::QuestionLimit)
+                    {
+                        return end_exhausted(
+                            model_ports,
+                            principal,
+                            owner,
+                            &fresh,
+                            topic_snapshot.facts.version,
+                            run_id,
+                            subject.question_id,
+                            step,
+                            key,
+                            request_digest,
+                            command_id,
+                        )
+                        .await;
+                    }
                 }
             }
             return Err(error);
