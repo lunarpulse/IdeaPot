@@ -3,7 +3,7 @@ title: '17.9 A late focus move no longer takes over after paging'
 type: 'bugfix'
 ticket: '9'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: 'f1ce5c7'
 route: 'full'
 route_source: 'auto'
@@ -65,6 +65,8 @@ context: []
 ## Implementation Notes
 
 **Reproduction (before the change, Turso, `understanding-journey.spec.ts`):** the test holds the focus move that `Next question` schedules and records focusin, input, pointer, mouse, click and submit events. With the move released after three typed characters of the reason, the move's `focusin` landed on `check-understanding-answer-1`, the remaining characters went into that answer, and the reason ended as `"Late "` instead of the full text. A missed press was **not** reproduced: with the move released right after the button's `pointerdown`, the check was sent once. The cause of the lost check in full runs is still not known.
+
+**Cause proven (hosted CI, 2026-12-24, after the build).** Run 51565323488 at `f1ce5c7`, before this change, failed on PostgreSQL in `alignment-stance.spec.ts:31` with the same sign: the press on Check understanding sent nothing for 90 seconds. Its page snapshot shows the reason's text appended to the second answer, the reason empty, and "Reason is required". So the press was not lost: the late move had put the text in the wrong field and the form refused. The two sentences below and above that call the cause unknown were written before this.
 
 **Change:** `JS_FOCUS_ELEMENT_SCRIPT` (`machine_text.rs`) counts what the person does after the move is scheduled (capture-phase `pointerdown`, non-repeat `keydown`, `input`, `click`) and gives up when the count changed; the work-mode handoff check stays first. Where the focus is does not decide. Every user of `focus_element_when_settled` gets it. Tests: a unit test in `section_scroll.rs`; in `understanding-journey.spec.ts` typing, press (separate pointer down and up), a key held down, keyboard paging, and two quick steps. No spec follows a link to a sent request from another area (the attention list that links to it is drawn on the overview only); `expert-and-checks.spec.ts` already asserts the focus ends on the record after the attention link is followed from the overview, and it passes with the new rule.
 

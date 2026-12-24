@@ -6,6 +6,7 @@ covers: [I4, CAP-8, CAP-10, CAP-11]
 after: []
 assignee: ""
 risk: high
+status: done
 ---
 
 # AI 주도성: 진행 상태 표시, 초안 제안, 자동 질문 경로
@@ -85,4 +86,5 @@ Not: 화면 구조와 보조 패널(epic-experience-conformance), 모델 프롬�
 - Decision: Done when 5의 "PG·Turso compose 배포 프로필 e2e"는 initiative Notes의 2026-12-23 결정대로 읽는다: PostgreSQL 전체 suite와 Turso conformance·smoke 묶음은 스토리마다, Turso 전체 suite는 epic 종료 때 한 번이다 (사용자 결정, 2026-12-23).
 - Decision: 엔트리 10(14.10)과 E7, Done when 6을 epic-pilot-run(엔트리 2, R4, Done when 4)으로 옮긴다. SM-C1은 아직 사람이 확인하지 않았고 이 이동은 확인도 면제도 아니다. 이전 기록의 14.10은 16.2다 (사용자 결정, 2026-12-23).
 - 종료 검사(2026-12-23): 닫지 않는다. Done when 3과 E4에 틈이 하나 있다. 다른 탭이 마지막 한도 단위를 먼저 쓰면 자동 질문이 다음 확인 대상을 남기지 않고 멈춘다(`story-untitled-9-plan.md`의 잔여 위험). Done when 5의 현재 revision 증거와 함께 수정할지 면제할지 사용자가 정한다.
+- Decision: 이 epic을 닫는다 (사용자 결정, 2026-12-24). 틈이던 14.11을 고쳤다. Done when 1–4는 이전 증거와 14.11의 시험이, Done when 5는 PG·Turso 전체 suite(각 388 passed, `67ca25e9`)가 덮는다. Done when 6은 epic-pilot-run에 있고 아직 확인되지 않았다.
 - Decision: 14.10의 SM-C1 기록은 참가자별로 남기고, 초안 요청은 실제 화면대로 비공개 패널에서 시작해 채택할 때 주장 폼으로 옮긴다. 가이드의 집계 예시와 근거·주장 영역 서술은 이에 맞춘다 (사용자 승인, 2026-12-12; 위 두 Source conflict를 닫는다).

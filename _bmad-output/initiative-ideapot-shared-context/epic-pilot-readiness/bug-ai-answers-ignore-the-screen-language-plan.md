@@ -3,7 +3,7 @@ title: '13.24 AI output follows the screen language'
 type: 'bugfix'
 ticket: '24'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: '96c8ba1'
 route: 'full'
 route_source: 'auto'

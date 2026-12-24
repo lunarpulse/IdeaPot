@@ -3,7 +3,7 @@ title: '17.7 The work-mode sweep waits for the home attention list'
 type: 'bugfix'
 ticket: '7'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: '7015f44'
 route: 'full'
 route_source: 'auto'

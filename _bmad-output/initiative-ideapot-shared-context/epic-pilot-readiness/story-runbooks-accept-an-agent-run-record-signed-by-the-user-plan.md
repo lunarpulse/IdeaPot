@@ -3,7 +3,7 @@ title: '13.22 Runbooks accept an agent-run record signed by the user'
 type: 'chore'
 ticket: '22'
 created: '2026-12-23'
-status: 'built'
+status: done
 baseline_revision: '7e03d8f39c4b2a519a60c03b0ba1513535d66a6a'
 route: 'full'
 route_source: 'auto'

@@ -3,7 +3,7 @@ title: '17.2 Turso conformance leaves the default test run'
 type: 'chore'
 ticket: '2'
 created: '2026-12-23'
-status: 'built'
+status: done
 baseline_revision: '1aa51bd62d37a95bc08950909c46e91d24eccb94'
 route: 'oneshot'
 route_source: 'auto'

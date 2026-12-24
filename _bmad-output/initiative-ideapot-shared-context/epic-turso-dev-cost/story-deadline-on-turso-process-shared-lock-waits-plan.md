@@ -3,7 +3,7 @@ title: '17.3 Deadline on Turso process-shared lock waits'
 type: 'bugfix'
 ticket: '3'
 created: '2026-12-23'
-status: 'built'
+status: done
 baseline_revision: '8219799a8b6c6a9f0c8d2dfce9aaec6a4eac8c35'
 route: 'full'
 route_source: 'auto'

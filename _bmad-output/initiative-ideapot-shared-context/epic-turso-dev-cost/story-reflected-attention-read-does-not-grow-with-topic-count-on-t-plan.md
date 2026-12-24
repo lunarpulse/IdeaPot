@@ -3,7 +3,7 @@ title: '17.4 Reflected attention read does not grow with topic count on Turso'
 type: 'bugfix'
 ticket: '4'
 created: '2026-12-23'
-status: 'built'
+status: done
 baseline_revision: '31976d3072ba95c77e3f7a2dbbbed46f8150c05a'
 route: 'full'
 route_source: 'auto'

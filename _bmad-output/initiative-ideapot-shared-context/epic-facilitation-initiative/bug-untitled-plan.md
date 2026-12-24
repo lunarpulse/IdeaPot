@@ -3,7 +3,7 @@ title: '14.11 A last unit taken by another tab ends the automatic run exhausted,
 type: 'bugfix'
 ticket: '11'
 created: '2026-12-23'
-status: 'built'
+status: done
 baseline_revision: '7015f44'
 route: 'full'
 route_source: 'auto'

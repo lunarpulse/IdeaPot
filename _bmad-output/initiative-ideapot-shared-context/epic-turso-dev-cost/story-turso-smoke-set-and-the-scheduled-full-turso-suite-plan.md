@@ -3,7 +3,7 @@ title: '17.1 Turso smoke set and the scheduled full Turso suite'
 type: 'feature'
 ticket: '1'
 created: '2026-12-23'
-status: 'built'
+status: done
 baseline_revision: '9b1020ccfe5f07d70b5c40784606da2e664a167c'
 route: 'full'
 route_source: 'auto'

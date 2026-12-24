@@ -3,7 +3,7 @@ title: '13.23 The deletion row reads its progress again until the removal shows'
 type: 'bugfix'
 ticket: '23'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: '7015f44'
 route: 'full'
 route_source: 'auto'

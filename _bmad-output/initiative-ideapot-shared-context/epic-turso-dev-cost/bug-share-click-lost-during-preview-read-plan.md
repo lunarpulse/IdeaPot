@@ -3,7 +3,7 @@ title: '17.8 A Share press during a preview read has a result'
 type: 'bugfix'
 ticket: '8'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: '96c8ba1'
 route: 'full'
 route_source: 'auto'
