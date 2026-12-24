@@ -416,7 +416,7 @@ pub(crate) use JS_FOCUS_WHEN_SHOWN_SCRIPT;
 
 macro_rules! JS_FOCUS_ELEMENT_SCRIPT {
     () => {
-        "const handoff = (window.__ideapotFocusHandoff ?? 0); requestAnimationFrame(() => requestAnimationFrame(() => {{ if ((window.__ideapotFocusHandoff ?? 0) !== handoff) return; document.getElementById('{id}')?.focus(); }}));"
+        "const handoff = (window.__ideapotFocusHandoff ?? 0); if (window.__ideapotActions === undefined) {{ window.__ideapotActions = 0; const act = () => {{ window.__ideapotActions += 1; }}; document.addEventListener('pointerdown', act, true); document.addEventListener('input', act, true); document.addEventListener('click', act, true); document.addEventListener('keydown', event => {{ if (!event.repeat) act(); }}, true); }} const actions = window.__ideapotActions; requestAnimationFrame(() => requestAnimationFrame(() => {{ if ((window.__ideapotFocusHandoff ?? 0) !== handoff) return; if (window.__ideapotActions !== actions) return; document.getElementById('{id}')?.focus(); }}));"
     };
 }
 pub(crate) use JS_FOCUS_ELEMENT_SCRIPT;

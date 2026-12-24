@@ -496,6 +496,36 @@ mod tests {
     }
 
     #[test]
+    fn a_scheduled_focus_gives_up_after_something_the_person_did() {
+        let script = focus_element_script("check-understanding-answer-1");
+        let frames = script.find("requestAnimationFrame").unwrap();
+        // The count of the person's actions is taken when asked, before the frames.
+        let takes = script
+            .find("const actions = window.__ideapotActions;")
+            .unwrap();
+        assert!(takes < frames, "{script}");
+        // Pointer presses, typing, clicks and key presses (not auto-repeats) are counted.
+        for listener in [
+            "addEventListener('pointerdown', act, true)",
+            "addEventListener('input', act, true)",
+            "addEventListener('click', act, true)",
+            "addEventListener('keydown', event => { if (!event.repeat) act(); }, true)",
+        ] {
+            assert!(script.contains(listener), "{listener}: {script}");
+        }
+        // The callback compares it after the handoff check and before it focuses.
+        let handoff = script.find("!== handoff").unwrap();
+        let compares = script.find("window.__ideapotActions !== actions").unwrap();
+        let focus = script.find(".focus()").unwrap();
+        assert!(
+            frames < handoff && handoff < compares && compares < focus,
+            "{script}"
+        );
+        // Where the focus is does not decide.
+        assert!(!script.contains("activeElement"), "{script}");
+    }
+
+    #[test]
     fn an_explicit_handoff_ends_the_focus_requests_made_before_it() {
         let bump = "window.__ideapotFocusHandoff = (window.__ideapotFocusHandoff ?? 0) + 1;";
         let take = "const handoff = (window.__ideapotFocusHandoff ?? 0);";

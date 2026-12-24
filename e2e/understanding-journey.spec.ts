@@ -455,3 +455,141 @@ test("Re-check now is a link to the understanding step and a button only where i
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+/**
+ * Holds the focus moves that paging schedules (two animation frames after the press): the inner frame callback, the one that would focus, waits until
+ * `release`, which runs it synchronously.
+ * Every focus, input, pointer, click and submit event of the page is recorded in `window.__events`.
+ */
+async function holdFocusMoves(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { __held: (() => void)[]; __events: string[]; __holding: boolean; __release: () => void };
+    w.__held = [];
+    w.__events = [];
+    w.__holding = true;
+    const native = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => native(time => {
+      const source = String(callback);
+      if (w.__holding && /\.focus\(\)/.test(source) && !source.includes("requestAnimationFrame")) w.__held.push(() => callback(time));
+      else callback(time);
+    });
+    w.__release = () => {
+      w.__holding = false;
+      for (const run of w.__held.splice(0)) run();
+    };
+    const note = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      w.__events.push(`${event.type}:${target?.id || target?.tagName}`);
+    };
+    for (const type of ["focusin", "input", "pointerdown", "mousedown", "mouseup", "click", "submit"]) document.addEventListener(type, note, true);
+  });
+}
+const releaseFocusMoves = (page: Page) => page.evaluate(() => (window as unknown as { __release: () => void }).__release());
+const heldFocusMoves = (page: Page) => page.evaluate(() => (window as unknown as { __held: unknown[] }).__held.length);
+const recordedEvents = (page: Page) => page.evaluate(() => (window as unknown as { __events: string[] }).__events);
+
+/** The check form with two questions, opened and answered on its first step, and the focus move of its next press on `Next question` held. */
+async function checkWithHeldMove(browser: Browser, label: string) {
+  const fixture = await setup(browser, label);
+  const { page, topic, unique } = fixture;
+  await addQuestions(page, [`What is the scope ${unique}?`, `Who decides ${unique}?`]);
+  const check = await openCheckFromSummary(page, topic, await topicVersion(page));
+  await answerField(check, 0).fill(`Scope ${unique}`);
+  await holdFocusMoves(page);
+  await checkNextQuestion(check).click();
+  await expect(checkStepStatus(check)).toHaveText("Question 2 of 2");
+  await expect.poll(() => heldFocusMoves(page)).toBe(1);
+  await answerField(check, 1).fill(`Decider ${unique}`);
+  await page.evaluate(() => { (window as unknown as { __events: string[] }).__events = []; });
+  return { ...fixture, check };
+}
+
+test("a focus move still waiting after paging does not take the focus from the reason being typed", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const fixture = await checkWithHeldMove(browser, "late-focus-typing");
+  try {
+    const { page, check, unique } = fixture;
+    const reason = check.getByLabel("Reason", { exact: true });
+    const typed = `Late move ${unique}`;
+    await reason.click();
+    await page.keyboard.type(typed.slice(0, 3));
+    // The held move arrives in the middle of the typing.
+    await releaseFocusMoves(page);
+    await page.keyboard.type(typed.slice(3));
+    await expect(reason, `the reason lost characters; events ${(await recordedEvents(page)).join(" ")}`).toHaveValue(typed);
+    await expect(reason).toBeFocused();
+    expect(await recordedEvents(page)).not.toContain("focusin:check-understanding-answer-1");
+  } finally { await fixture.close(); }
+});
+
+test("a focus move still waiting after paging does not take over from the press on Check understanding", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const fixture = await checkWithHeldMove(browser, "late-focus-press");
+  try {
+    const { page, check, unique } = fixture;
+    await check.getByLabel("Reason", { exact: true }).fill(`Late press ${unique}`);
+    const submit = check.getByRole("button", { name: "Check understanding", exact: true });
+    const posts = countPosts(page, "submit_understanding");
+    const box = (await submit.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    // The held move arrives between the press and its release: it must not take the focus from the button.
+    await releaseFocusMoves(page);
+    await expect(submit, `the move took the focus; events ${(await recordedEvents(page)).join(" ")}`).toBeFocused();
+    expect(await recordedEvents(page)).not.toContain("focusin:check-understanding-answer-1");
+    await page.mouse.up();
+    await expect.poll(posts, { message: `the press sent no check; events ${(await recordedEvents(page)).join(" ")}` }).toBe(1);
+  } finally { await fixture.close(); }
+});
+
+test("paging with the keyboard alone lands on the new step's answer; two quick steps land on the last", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const fixture = await setup(browser, "late-focus-lands");
+  try {
+    const { page, topic, unique } = fixture;
+    await addQuestions(page, [`What is the scope ${unique}?`, `Who decides ${unique}?`, `What stays ${unique}?`]);
+    const check = await openCheckFromSummary(page, topic, await topicVersion(page));
+    // Nothing else is done after the key press: the focus lands on the new answer.
+    await checkNextQuestion(check).focus();
+    await page.keyboard.press("Enter");
+    await expect(checkStepStatus(check)).toHaveText("Question 2 of 3");
+    await expect(answerField(check, 1)).toBeFocused();
+    await checkPreviousQuestion(check).focus();
+    await page.keyboard.press("Enter");
+    await expect(checkStepStatus(check)).toHaveText("Question 1 of 3");
+    await expect(answerField(check, 0)).toBeFocused();
+
+    // Two steps with both moves waiting: only the last lands.
+    await holdFocusMoves(page);
+    await checkNextQuestion(check).click();
+    await expect(checkStepStatus(check)).toHaveText("Question 2 of 3");
+    await checkNextQuestion(check).click();
+    await expect(checkStepStatus(check)).toHaveText("Question 3 of 3");
+    await expect.poll(() => heldFocusMoves(page)).toBe(2);
+    await releaseFocusMoves(page);
+    await expect(answerField(check, 2)).toBeFocused();
+    expect(await recordedEvents(page)).not.toContain("focusin:check-understanding-answer-1");
+  } finally { await fixture.close(); }
+});
+
+test("a key held down while a focus move waits is not interrupted by the move", async ({ browser }) => {
+  test.setTimeout(300_000);
+  const fixture = await setup(browser, "late-focus-key");
+  try {
+    const { page, topic, unique } = fixture;
+    await addQuestions(page, [`What is the scope ${unique}?`, `Who decides ${unique}?`, `What stays ${unique}?`]);
+    const check = await openCheckFromSummary(page, topic, await topicVersion(page));
+    await holdFocusMoves(page);
+    await checkNextQuestion(check).focus();
+    await page.keyboard.press("Enter");
+    await expect(checkStepStatus(check)).toHaveText("Question 2 of 3");
+    await expect.poll(() => heldFocusMoves(page)).toBe(1);
+    await expect(checkNextQuestion(check)).toBeFocused();
+    // Space goes down while the move waits; the move arrives; Space goes up on the button: the step advances.
+    await page.keyboard.down("Space");
+    await releaseFocusMoves(page);
+    await expect(checkNextQuestion(check)).toBeFocused();
+    await page.keyboard.up("Space");
+    await expect(checkStepStatus(check)).toHaveText("Question 3 of 3");
+  } finally { await fixture.close(); }
+});

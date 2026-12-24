@@ -82,6 +82,8 @@ No separate review: the change replaces a copied text by the shared one, and the
 
 After the full runs, 13.24 renamed one type without a change of behavior; workspace tests, clippy, guards, conformance and 26 browser tests on each backend passed again.
 
+After ticket 17.9 the full suite passed in 4 shards on both backends: 388 tests each.
+
 **Effect of 17.4.** In the quiet serial Turso run 5 of 1,887 home attention reads took 1 s or more (longest 1.3 s), against 31 of 1,904 (longest 3.4 s) before.
 
 ## Design Notes
