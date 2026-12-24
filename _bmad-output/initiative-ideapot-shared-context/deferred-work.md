@@ -1187,3 +1187,19 @@
   evidence: the index of 17.4 narrows by event type, then `json_extract` filters by topic; the growth test holds no artifact links, so this part is not measured.
   location: `crates/adapters/src/turso/topic_store.rs` (`workbench_snapshot`)
   severity: low
+
+## 17.7 Work-mode sweep: deferred item (2026-12-24)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-turso-dev-cost/bug-work-mode-baseline-before-attention-plan.md`
+  summary: `work-mode.spec.ts` records the controls of the overview and of the impact review without waiting for their own attention lists, the race 17.7 fixed on the home.
+  evidence: read from the code in the 17.7 review; no run has failed there, because each test uses a new topic.
+  location: `e2e/work-mode.spec.ts` (the overview and impact `roundTrip` calls)
+  severity: low
+
+## 13.23 Deletion progress row: deferred item (2026-12-24)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-pilot-readiness/bug-deletion-progress-reads-once-plan.md`
+  summary: When an automatic read finds the deletion confirmed while the keyboard focus is on "Check again", the button goes away and the focus falls back to the document.
+  evidence: read from the code in the 13.23 review. It needs the operator to attest the copy inventory within the 15 seconds of automatic reads.
+  location: `crates/web/src/materials.rs` (`PendingDeletionRecord`)
+  severity: low

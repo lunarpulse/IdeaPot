@@ -331,6 +331,134 @@ test("checking a requested deletion again by keyboard announces the result and k
   await checkAgainByKeyboard(browser, "ko");
 });
 
+const progressPattern = "**/*read_workbench_deletion_progress*";
+
+/** Answers the progress read as the server's real answer with the stage changed to "removing" while `early` says so; the other reads pass through. */
+async function answerRemoving(page: Page, early: (read: number) => boolean) {
+  let reads = 0;
+  await page.route(progressPattern, async route => {
+    const read = ++reads;
+    if (!early(read)) return route.continue();
+    const response = await route.fetch();
+    const body = await response.json() as { stage: string };
+    body.stage = "Removing";
+    await route.fulfill({ response, json: body });
+  });
+  return () => reads;
+}
+
+test("a row drawn before the removal ended reads its progress again and shows the new state without a press or a focus change", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-material-deletion-early-"));
+  const context = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const title = `Early read memo ${unique}`;
+    const { topic, materials: [id] } = seed(directory, unique, "early", [title]);
+    const stage = deletionStage.en;
+    const page = await context.newPage();
+    await signIn(page, "tracer_owner", ownerPassword!);
+    await openEvidence(page, topic);
+    const record = page.locator(`#${recordAnchor("material", id)}`);
+    // Only the first answer is the early one: the stage the server derives later is the real one.
+    const reads = await answerRemoving(page, read => read === 1);
+    const request = await form(record, requestName, { title });
+    await commit(page, request, requestName);
+    await expect(record.getByRole("heading", { name: pendingDeletionHeading, exact: true })).toBeVisible();
+    await expect(materialState(record)).toContainText(stage.remaining);
+    // Nothing was pressed: the one read that was early was followed by an automatic one, and the focus did not move.
+    expect(reads()).toBeGreaterThanOrEqual(2);
+    await expect(record).toBeFocused();
+    await expect(record.getByRole("status").filter({ hasText: stage.checked })).toHaveCount(0);
+    await expect(record).not.toContainText(stage.removing);
+  } finally {
+    await context.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a row whose removal never ends stops reading after six reads and the check button still works", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-material-deletion-endless-"));
+  const context = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const title = `Endless removal memo ${unique}`;
+    const { topic, materials: [id] } = seed(directory, unique, "endless", [title]);
+    const stage = deletionStage.en;
+    const page = await context.newPage();
+    await signIn(page, "tracer_owner", ownerPassword!);
+    await openEvidence(page, topic);
+    const record = page.locator(`#${recordAnchor("material", id)}`);
+    const reads = await answerRemoving(page, () => true);
+    const request = await form(record, requestName, { title });
+    await commit(page, request, requestName);
+    await expect(materialState(record)).toContainText(stage.removing);
+    // The first read and the five repeats after 0.5, 1, 2, 4 and 8 seconds; then none.
+    await expect.poll(reads, { timeout: 40_000 }).toBe(6);
+    // A schedule that kept doubling would send the seventh read 16 s after the sixth.
+    await page.waitForTimeout(17_000);
+    expect(reads()).toBe(6);
+    await expect(materialState(record)).toContainText(stage.removing);
+    // The check is the person's: its answer (not rewritten) is shown and announced.
+    const retry = record.getByRole("button", { name: stage.retry, exact: true });
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(record.getByRole("status").filter({ hasText: stage.checked })).toBeVisible();
+    await expect(materialState(record)).toContainText(stage.remaining);
+    expect(reads()).toBe(6);
+  } finally {
+    await context.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a check pressed while an automatic read waits for its answer keeps its own state, notice and focus when the late answer says removing", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const directory = mkdtempSync(join(tmpdir(), "ideapot-material-deletion-late-"));
+  const context = await browser.newContext();
+  try {
+    const unique = randomUUID();
+    const title = `Late read memo ${unique}`;
+    const { topic, materials: [id] } = seed(directory, unique, "late", [title]);
+    const stage = deletionStage.en;
+    const page = await context.newPage();
+    await signIn(page, "tracer_owner", ownerPassword!);
+    await openEvidence(page, topic);
+    const record = page.locator(`#${recordAnchor("material", id)}`);
+    // The first answer is early; the second (the first automatic repeat) is held and, when released, still says "removing".
+    const gate = Promise.withResolvers<void>();
+    let reads = 0;
+    await page.route(progressPattern, async route => {
+      const read = ++reads;
+      if (read > 2) return route.continue();
+      const response = await route.fetch();
+      if (read === 2) await gate.promise;
+      const body = await response.json() as { stage: string };
+      body.stage = "Removing";
+      await route.fulfill({ response, json: body });
+    });
+    const request = await form(record, requestName, { title });
+    await commit(page, request, requestName);
+    await expect.poll(() => reads).toBe(2);
+    const retry = record.getByRole("button", { name: stage.retry, exact: true });
+    await retry.focus();
+    await page.keyboard.press("Enter");
+    await expect(record.getByRole("status").filter({ hasText: stage.checked })).toBeVisible();
+    await expect(materialState(record)).toContainText(stage.remaining);
+    await expect(retry).toBeFocused();
+    gate.resolve();
+    await page.waitForTimeout(1_000);
+    await expect(materialState(record)).toContainText(stage.remaining);
+    await expect(materialState(record)).not.toContainText(stage.removing);
+    await expect(record.getByRole("status").filter({ hasText: stage.checked })).toHaveCount(1);
+    await expect(retry).toBeFocused();
+  } finally {
+    await context.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("confirming a deletion request by keyboard lands on the row at every contracted width in English", async ({ browser }) => {
   await confirmByKeyboard(browser, "en");
 });

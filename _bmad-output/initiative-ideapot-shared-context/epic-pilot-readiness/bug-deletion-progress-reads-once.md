@@ -19,9 +19,11 @@ severity: P2
 
 ## Reproduction
 
-1. PG 또는 Turso 브라우저 환경에서 `offline-records.spec.ts`만 실행한다.
-2. 실제: `:254` 시험이 삭제 요청 뒤 15초 동안 "Removing, not confirmed yet"만 보고 실패한다.
+1. 전체 브라우저 시험을 4개로 나눠 실행한다(`scripts/verify-browser.sh . <증거 디렉터리> turso --shards 4`).
+2. 실제: `material-deletion.spec.ts`의 시험 하나 이상이 삭제 요청 뒤 15초 동안 "Removing, not confirmed yet"만 보고 실패한다. 매번 같은 시험은 아니다.
 3. 기대: 확인 버튼 없이 "Removal confirmed, steps remain"으로 바뀐다.
+
+`offline-records.spec.ts:254`의 단독 실패는 같은 화면 상태를 보이지만 원인이 다르다(Notes의 정정).
 
 ## Cause Hypothesis
 
@@ -53,5 +55,6 @@ severity: P2
 
 ## Notes
 
+- 정정 (2026-12-24): 처음에는 `offline-records.spec.ts:254`의 단독 실패도 이 결함으로 보았으나 틀렸다. 그 시험은 원장이 파일 저장소에 묶이지 않은 환경에서 돌아 `BlobsNotRemoved`가 계속 남았고, 확인 버튼을 눌러도 바뀌지 않았다. 전체 실행에서는 앞선 `deletion-audit-flow.spec.ts`가 저장소를 묶어 주어 드러나지 않았다. 시험이 스스로 묶도록 고쳤으며, 이것은 제품 결함이 아니라 시험 준비의 빠진 단계다.
 - 17.5(나눠 실행하는 브라우저 시험)가 이 수정을 기다린다.
 - 삭제의 안전성은 영향받지 않는다. 읽기 차단은 요청이 커밋될 때 바로 적용되고, 틀린 것은 표시뿐이다.

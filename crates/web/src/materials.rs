@@ -1690,6 +1690,19 @@ pub(crate) fn DeletionProgressView(
     }
 }
 
+/// The waits before each automatic re-read of a row that still shows the
+/// removing stage; after the last one the row is read only on a check.
+const REMOVING_REREAD_MS: [u32; 5] = [500, 1000, 2000, 4000, 8000];
+
+async fn wait_before_reread(_ms: u32) {
+    #[cfg(feature = "web")]
+    gloo_timers::future::TimeoutFuture::new(_ms).await;
+    // Server rendering never reads again: the future never resolves and the
+    // render drops it.
+    #[cfg(not(feature = "web"))]
+    std::future::pending::<()>().await;
+}
+
 /// A material whose original text is being confirmed for deletion: the same
 /// `material-{id}` article, with no title, text, version or action, because
 /// none of them is read any more.
@@ -1732,10 +1745,34 @@ fn PendingDeletionRecord(
             if generation() != mine {
                 return;
             }
+            let mut removing = matches!(&answer, Ok(p) if p.stage == DeletionStageWire::Removing);
             read.set(match answer {
                 Ok(progress) => ProgressRead::Shown(progress),
                 Err(_) => ProgressRead::Unreadable,
             });
+            // The live update can draw the row before the removal has ended:
+            // while the stage is still "removing", read again a bounded number
+            // of times. An automatic read changes only what is shown; a failed
+            // one keeps the last state and still counts.
+            for wait in REMOVING_REREAD_MS {
+                if !removing {
+                    return;
+                }
+                wait_before_reread(wait).await;
+                if generation() != mine {
+                    return;
+                }
+                let answer =
+                    read_workbench_deletion_progress(topic_id.to_string(), material_id.to_string())
+                        .await;
+                if generation() != mine {
+                    return;
+                }
+                if let Ok(progress) = answer {
+                    removing = progress.stage == DeletionStageWire::Removing;
+                    read.set(ProgressRead::Shown(progress));
+                }
+            }
         });
     }));
     let onretry = EventHandler::new(move |()| {

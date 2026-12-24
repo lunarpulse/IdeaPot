@@ -266,6 +266,9 @@ test("S-05 a direct record is corrected as a new version carrying its scan under
   const ownerContext = await browser.newContext();
   const memberContext = await browser.newContext();
   try {
+    // A file original counts as removed only from the blob store the ledger is bound to (8.30). Binding is the operator's one-time step, and it is idempotent:
+    // without it this test's deletion stays at "Removing, not confirmed yet" when the spec runs alone (a full run binds first, in deletion-audit-flow).
+    execFileSync(cli!, ["deletion-store", "bind", "--confirm-original-store"], { encoding: "utf8", env: process.env, stdio: ["ignore", "pipe", "pipe"] });
     const topic = seedTopic(directory, `offline-correction-${unique}`, `Offline correction ${unique}`);
     const recordId = registerDirectRecord(directory, topic, title, "Topic members", context, quote, interpretation);
     const privateId = registerDirectRecord(directory, topic, privateTitle, "Only me", context, quote, interpretation);

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page, Request } from "@playwright/test";
+import type { AttentionListRead } from "./support";
 import {
-  areaRoot, artifactPanel, ask, captureSources, choose, clientRelay, clientReady, commandId,
+  areaRoot, artifactPanel, ask, attentionRead, expectGateAttentionApplied, captureSources, choose, clientRelay, clientReady, commandId,
   conceptsPanel, contextHeader, contextSummary, cookieOf, createConcept, decisionPanel, endKey, expectFormOutcome, expectFormStatus,
   expectWorkModeConfirm, expectWorkModePlace, exportedHandoff, exportResult, form, formOpener, formRegion,
   formUnknown, generatePrd, goToArea, handoffPanel, homeViaNavigation, impactReview, live,
@@ -102,7 +103,10 @@ test("simple view on the home, the overview and the main-flow areas leaves only 
   try {
     const [page] = fixture.pages;
     const { topic, unique } = fixture;
+    // Record the baseline only once the home's attention list the page asked for is drawn, so unread items left on the shared accounts are in it.
+    const settled = attentionRead<AttentionListRead>(page, null, () => true);
     await openHome(page);
+    await expectGateAttentionApplied(page, "home", (await settled).list);
     await roundTrip(page, page.locator("main"), ["Open a topic"]);
     await openTopic(page, topic);
     // Overview may have no remaining attention action; the full sweep is still captured before the absence assertion.

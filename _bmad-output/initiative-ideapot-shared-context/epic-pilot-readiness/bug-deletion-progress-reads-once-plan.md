@@ -3,14 +3,14 @@ title: '13.23 The deletion row reads its progress again until the removal shows'
 type: 'bugfix'
 ticket: '23'
 created: '2026-12-24'
-status: 'draft'
-baseline_revision: ''
+status: 'built'
+baseline_revision: '7015f44'
 route: 'full'
 route_source: 'auto'
 risk: 'medium'
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: 'pinned'
+lenses_ran: ['quick']
 review_loop_iteration: 0
 context: []
 ---
@@ -54,9 +54,9 @@ context: []
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `crates/web/src/materials.rs` -- add the bounded repeated read in `PendingDeletionRecord`, guarded by the existing generation.
-- [ ] `e2e/material-deletion.spec.ts` -- one test where the first progress answer is the early one and the row corrects itself without a press or a focus change; one where every answer is "removing" and the reads stop after six, with the check button still working.
-- [ ] `README.md` -- change the known-results rows this fixes and describe the behavior where the deletion journey is documented.
+- [x] `crates/web/src/materials.rs` -- add the bounded repeated read in `PendingDeletionRecord`, guarded by the existing generation.
+- [x] `e2e/material-deletion.spec.ts` -- one test where the first progress answer is the early one and the row corrects itself without a press or a focus change; one where every answer is "removing" and the reads stop after six, with the check button still working.
+- [x] `README.md` -- change the known-results rows this fixes and describe the behavior where the deletion journey is documented.
 
 **Acceptance Criteria:**
 - Given `offline-records.spec.ts` run alone, when it runs on PostgreSQL and on Turso, then it passes on both.
@@ -67,7 +67,24 @@ context: []
 
 ## Plan Change Log
 
+- 2026-12-24: the Code Map's claim that `offline-records.spec.ts:254` is the failing test of this defect was wrong. That test failed because its environment never bound the ledger to the file store (`deletion-store bind`), a step an earlier spec did in the full suite; the check button did not change the state either. The implementer added the bind step to the test, a file this plan did not list. No assertion changed. The defect itself stands: it is what `material-deletion.spec.ts` meets.
+
 ## Review Triage Log
+
+Pass 1 (quick lens, 2026-12-24).
+
+| Verdict | Route | Finding | Fix or reason |
+|---|---|---|---|
+| medium | patch | the README called the late outcome record fixed, but that race shows as "steps remain", where the repeats stop | the row says it stays open |
+| medium | patch | the six-read test ended before a doubling schedule would send a seventh read | waits past that point |
+| medium | patch | the check button was pressed only after all repeats, so the guard was untested | a test releases a held older answer after the check |
+| low | defer | an automatic read that confirms the deletion removes a focused check button | needs an operator attestation within 15 seconds; in deferred-work |
+
+## Auto Run Result
+
+**Summary.** A row that shows "Removing, not confirmed yet" reads its progress again up to five times over about 15 seconds and shows the real state without a press.
+
+**Verification (2026-12-24, after the review fixes; exit status 0 unless said).** `cargo fmt --all -- --check`; clippy of `ideapot-web` for the server and for wasm; `cargo test -p ideapot-web --features server`: 1,591 passed; `cargo xtask verify`: `ALL GUARDS PASSED`; full browser suite in 4 shards: PostgreSQL 384 passed, Turso 383 of 384 and then 384 of 384. The one failure (`deletion-dependents:244`) is another race, ticket 17.8. Not checked: that the late-answer test fails without the generation guard.
 
 ## Design Notes
 
