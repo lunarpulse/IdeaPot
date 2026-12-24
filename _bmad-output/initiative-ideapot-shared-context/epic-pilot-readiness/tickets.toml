@@ -1,7 +1,7 @@
 # tickets.toml — epic-pilot-readiness의 엔트리 (에픽 13 인셉션, 사용자 승인 2026-11-12, change-ux-conformance-pilot-first §4.4 E-6·부록 C)
 # 표의 순서가 build 순서다. id는 순서가 아니다.
 # 엔트리 21은 2026-12-23에 epic-pilot-run 엔트리 3으로 옮겼다. 21은 다시 쓰지 않는다.
-next_id = 25
+next_id = 26
 
 [[entry]]
 id = 1
@@ -256,13 +256,26 @@ risk = "medium"
 severity = "P2"
 
 [[entry]]
+id = 25
+type = "bug"
+title = "영어 화면에서도 AI 생성 표지가 한국어로 보인다"
+description = "AI가 만든 내용에 붙는 '생성된 내용(검증 아님)' 표지가 영어 화면에서도 한국어라, 한국어를 읽지 못하는 구성원은 검증되지 않았다는 경고를 알 수 없다. epic 12의 계획이 고정 표지로 정한 것을 바꿔 영어 화면에서는 영어로 보인다 (사용자 결정, 2026-12-24)."
+verify = "영어 화면의 모든 AI 출력 자리에서 표지가 영어로, 한국어 화면에서는 지금처럼 보이고, 저장된 내용은 바뀌지 않으며, 웹 시험과 표지를 읽는 브라우저 시험이 통과한다."
+covers = ["P9"]
+after = []
+hitl = false
+risk = "low"
+severity = "P3"
+refine = true
+
+[[entry]]
 id = 10
 type = "story"
 title = "Refactor sweep"
 description = "이 epic에서 건드린 배포 프로필·서버 설정·모델 호출 계약·PG adapter·SSE 인가·승인 화면의 plan과 리뷰에 기록된 정리만 시작 시 범위를 정해 수행하며 미구현 기능은 포함하지 않는다."
 verify = "정리 후 fmt·clippy·workspace test·conformance·라이선스 gate·경험 게이트와 PG·Turso compose e2e suite가 통과한다."
 covers = []
-after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20, 22, 23, 24]
+after = [1, 2, 11, 3, 4, 5, 6, 12, 13, 14, 7, 8, 9, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25]
 hitl = false
 risk = "low"
 references = ["_bmad-output/initiative-ideapot-shared-context/deferred-work.md"]
