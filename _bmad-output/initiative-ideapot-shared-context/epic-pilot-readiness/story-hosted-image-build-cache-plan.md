@@ -3,7 +3,7 @@ title: '13.27 Hosted browser jobs reuse their image build'
 type: 'chore'
 ticket: '27'
 created: '2026-12-24'
-status: 'in-review'
+status: 'built'
 baseline_revision: 'a8d1b07073851172d65eaad3bd8c44b8a40ce4cf'
 route: 'full'
 route_source: 'auto'
@@ -121,6 +121,9 @@ Pass 1 (reviewer, 2026-12-24), plus the byte comparison.
 | Commit | Input | Image job | Turso smoke (limit) | PostgreSQL full (limit) |
 |---|---|---:|---:|---:|
 | `161dfebb`, CI 51678887240 | Rust change | 29.7 | 32.0 (38) | 66.4 (95) |
+| `453cff8c`, CI 51687841320 | documents only | 1.8 | 4.0 (10) | 41.1 (67) |
+
+An empty cache was measured with one PostgreSQL job only and met its limit there. A real pull request, from a fork or not, has not been run.
 
 The shards passed 196 and 195 tests, together the 391 of the unsharded run.
 
