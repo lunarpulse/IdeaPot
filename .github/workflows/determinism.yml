@@ -106,14 +106,10 @@ jobs:
         run: cargo xtask verify
 
   golden-replay:
-    name: "Golden replay (canonical vectors, ${{ matrix.os }})"
-    # Exercised axis: OS platform (ubuntu + macOS for NFC/NFD drift). Policy-fixed axes:
+    name: "Golden replay (canonical vectors, ubuntu-latest)"
+    # The macOS half (NFC/NFD drift) runs daily in golden-replay-macos.yml. Policy-fixed axes:
     # Rust release = pinned 1.99.0; serde version = Cargo.lock.
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -144,12 +140,12 @@ jobs:
   required-golden-replay:
     name: "Required: golden replay"
     # Branch protection / repository rulesets should require this stable aggregate
-    # job name; it depends on every matrix leg above, so one required check covers
-    # the platform matrix without name-coupling to each OS leg.
+    # job name; it depends on the golden replay job above, so the required check
+    # keeps its name when that job changes.
     runs-on: ubuntu-latest
     needs: golden-replay
     steps:
-      - run: echo "golden replay matrix passed"
+      - run: echo "golden replay passed"
 
   # panic-adapter:
   #   name: "Replay panic-adapter (Story 1.3b)"

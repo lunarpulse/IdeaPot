@@ -1,0 +1,33 @@
+name: Golden replay (macOS)
+
+# The macOS half of the golden replay (NFC/NFD drift). It runs daily and by hand, not per push: GitHub often assigns no macOS
+# runner within 15 minutes and cancels the job, which marked good commits as failed. It gates nothing; a run whose test
+# fails becomes a bug ticket. The Ubuntu half runs on every push in determinism.yml.
+on:
+  schedule:
+    # 17:23 UTC is 02:23 in Seoul.
+    - cron: "23 17 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  SQLX_OFFLINE: "true"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  golden-replay:
+    name: "Golden replay (canonical vectors, macos-latest)"
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
+      - uses: Swatinem/rust-cache@v2
+      - name: Replay checked-in canonical golden vectors
+        run: cargo test -p ideapot-domain --test canonical_golden

@@ -46,15 +46,15 @@ the hosted run page for the target SHA, and the record is signed by the user onc
   remote.
 - [ ] The workflow files at the target SHA are the ones in this repository (no local edit left unpushed).
 - [ ] No repository secret is needed; none is registered for CI.
-- [ ] Actions minutes: macOS runners are billed at a higher multiplier than Linux on private repositories; the golden replay
-  runs on `macos-latest` once per push.
+- [ ] Actions minutes: macOS runners are billed at a higher multiplier than Linux on private repositories; the macOS golden
+  replay runs once a day and on manual dispatch, not per push.
 
 ## 2. Runner resources (write the observed value, not the expectation)
 
 | Need | Workflow job(s) | Observed / confirmed |
 |---|---|---|
-| `ubuntu-latest` hosted runner | every job except the macOS leg | `<administrator>` |
-| `macos-latest` hosted runner | `Golden replay (canonical vectors, macos-latest)` | `<administrator>` |
+| `ubuntu-latest` hosted runner | every job of both workflows | `<administrator>` |
+| `macos-latest` hosted runner (not a gate) | `Golden replay (canonical vectors, macos-latest)` in the daily `Golden replay (macOS)` workflow | `<administrator>` |
 | Rust 1.99.0 with `wasm32-unknown-unknown`, Clippy, rustfmt (installed by the workflow) and network to fetch them | Rust jobs | `<administrator>` |
 | `jq` on `ubuntu-latest` | `Guard A: adapters !→ domain` | `<administrator>` |
 | Network to pull `postgres:18.6`, `rustfs/rustfs:1.0.4@sha256:ed9210d6…`, the compose images, crates.io, and the digest-pinned tool downloads in `e2e/compose-e2e.sh` (binaryen, wasm-bindgen, esbuild, tailwindcss; npm registry) | conformance, the e2e jobs | `<administrator>` |
@@ -118,11 +118,14 @@ section 6, becomes a bug ticket and blocks no story or push. The scheduled and d
 | License gate (AC5: deny + about + headers) (cargo-deny 0.19.9, cargo-about 0.9.0, NOTICE diff) | `<url>` | `<state>` |
 | Positive controls (inverted assertions) | `<url>` | `<state>` |
 | Golden replay (canonical vectors, ubuntu-latest) | `<url>` | `<state>` |
-| Golden replay (canonical vectors, macos-latest) | `<url>` | `<state>` |
 | Fail-closed gate registry + conformance mutation meta-gate (Story 1.1b) | `<url>` | `<state>` |
-| Required: golden replay (needs both golden-replay legs) | `<url>` | `<state>` |
+| Required: golden replay (needs the golden replay job) | `<url>` | `<state>` |
 
 The two commented-out jobs in `determinism.yml` (`drop-rebuild`, `panic-adapter`) are stubs and are not part of the check.
+
+`Golden replay (macOS)` (`.github/workflows/golden-replay-macos.yml`) replays the same vectors on `macos-latest` daily and on
+manual dispatch. It is not a required job. A run cancelled because no runner was assigned proves nothing: start it again by
+hand. A run whose test failed becomes a bug ticket.
 
 ## 5. e2e result per backend
 
