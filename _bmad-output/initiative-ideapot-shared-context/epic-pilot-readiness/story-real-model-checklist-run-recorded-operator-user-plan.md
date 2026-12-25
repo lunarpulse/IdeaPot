@@ -1,7 +1,7 @@
 ---
 title: "Real-model checklist run recorded (operator/user)"
 ticket: 20
-status: in-progress
+status: done
 ---
 
 ## Implementation Notes

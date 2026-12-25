@@ -401,7 +401,7 @@ CI 자체를 면제한 것이 아니라 증거 확보 시점을 미룬 것이다
 
 - 2026-11-30 (13.8): Gitea Actions [CI #3](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/3)의 `2b0bf213cf048e0a51125a22339d283d9768e3dc` conformance job이 대기열에 들어갔다. 통과 로그가 없어 F7은 열린 상태다.
 - 2026-12-01 (13.8): Gitea Actions [CI #5 persistence conformance](https://gitea.cosmohub.work/myoungki/IdeaPot/actions/runs/5/jobs/6)가 `3dbcfc47cc1ba0b27fca7337f4fa160711f86ad8`에서 26분 12초에 통과했다. F7의 hosted conformance 증거이며, 13.8 전체의 통과 증거는 아니다.
-- 2026-12-24 (13.8): GitHub Actions에서 두 workflow가 `3405b8b60210384aa83acc7f6cd10b22e2113c08`에 모두 통과했다: [CI 51588962934](https://github.com/lunarpulse/IdeaPot/actions/runs/51588962934)(세 backend conformance 동일, PG 전체 388 passed, Turso smoke 6 passed)와 [Determinism Guards 51588962877](https://github.com/lunarpulse/IdeaPot/actions/runs/51588962877). 에이전트가 수행했고 사용자의 서명을 기다린다.
+- 2026-12-24 (13.8): GitHub Actions에서 두 workflow가 `3405b8b60210384aa83acc7f6cd10b22e2113c08`에 모두 통과했다: [CI 51588962934](https://github.com/lunarpulse/IdeaPot/actions/runs/51588962934)(세 backend conformance 동일, PG 전체 388 passed, Turso smoke 6 passed)와 [Determinism Guards 51588962877](https://github.com/lunarpulse/IdeaPot/actions/runs/51588962877). 에이전트가 수행했고 사용자가 2026-12-25에 서명했다.
 
 ## Open questions
 
