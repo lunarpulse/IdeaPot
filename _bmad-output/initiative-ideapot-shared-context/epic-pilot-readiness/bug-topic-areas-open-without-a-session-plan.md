@@ -3,7 +3,7 @@ title: '13.29 Topic area addresses do not send a signed-out visitor to sign-in'
 type: 'bugfix'
 ticket: '29'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: '49ca382edeb67f07492ddcec7a996b672931223e'
 route: 'one-shot'
 route_source: 'auto'

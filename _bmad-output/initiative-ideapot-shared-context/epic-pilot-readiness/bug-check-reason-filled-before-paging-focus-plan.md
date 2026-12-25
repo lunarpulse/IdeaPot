@@ -3,7 +3,7 @@ title: '13.30 The check reason can land in the answer when a test fills it right
 type: 'bugfix'
 ticket: '30'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: 'd4d7a923e3c8f1d50d2864dc4208d2ad4655401a'
 route: 'one-shot'
 route_source: 'auto'

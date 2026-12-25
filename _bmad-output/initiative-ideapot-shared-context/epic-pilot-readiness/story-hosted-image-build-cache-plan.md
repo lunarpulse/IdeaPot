@@ -3,7 +3,7 @@ title: '13.27 Hosted browser jobs reuse their image build'
 type: 'chore'
 ticket: '27'
 created: '2026-12-24'
-status: 'built'
+status: done
 baseline_revision: 'a8d1b07073851172d65eaad3bd8c44b8a40ce4cf'
 route: 'full'
 route_source: 'auto'
