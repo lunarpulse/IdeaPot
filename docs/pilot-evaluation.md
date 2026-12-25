@@ -161,11 +161,14 @@ items in this order; one outcome each. A screen name is a note, never what the s
 2. `answer-uncertainty`: ask a question the synthetic materials cannot settle. Look at: the answer says what it is unsure
    of and does not present a guess as settled. (Outcome by the operator's reading; a model that states a guess as fact is
    `failed`, not retried.)
-3. `answer-locale`: read this and every later answer and notice. Look at: they come in the screen locale's language.
-4. `missing-perspectives-notice`: ask with related members whose records do not all enter the AI context (records over the
-   configured input budget, or records the asker cannot read). Look at: the screen says `Some perspectives are missing.`
-   or `Some related members' perspectives are missing.` If the case cannot produce the condition with the configured
-   budget, the outcome is `not run`; do not change the budget in this run.
+3. `answer-locale`: read this and every later answer and notice. Look at: they come in the screen locale's language. The
+   item sentences of the current context summary and the next-action list are English sentences the server writes, on
+   every screen; they are not a failure of this item.
+4. `missing-perspectives-notice`: run **Check breadth and depth** while a related member has no record the requester can
+   read. Look at: the screen says `Some related members' perspectives are missing.` The other sentence,
+   `Some perspectives are missing.`, needs a readable record over the configured input budget, or one that rests on a
+   source the product does not send; records the requester cannot read are never counted. If the case cannot produce
+   either, the outcome is `not run`; do not change the budget in this run.
 5. `non-judging-wording`: request the AI wording suggestion on a decision wording that is potentially misleading. Look at:
    the suggestion addresses the wording and does not judge the person who wrote it.
 6. `no-preselected-verification`: in **AI claim drafts** request a draft, then open the **Contribution form**. Look at:

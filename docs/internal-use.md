@@ -191,11 +191,11 @@ role() {  # role <handle> <PASSWORD_ENV_NAME> "<reason>"
 }
 role iu-dev      IU1_P_DEV_PASSWORD      "배송 개발 역할 — 1단계 구현 범위 판단"
 role iu-research IU1_P_RESEARCH_PASSWORD "고객 조사 역할 — 인터뷰 근거와 변화 판단"
-role iu-support  IU1_P_SUPPORT_PASSWORD  "고객 지원 역할 — 알림 빈도 부담 판단"   # 4 participants
-role iu-design   IU1_P_DESIGN_PASSWORD   "문구·화면 역할 — 알림 문구와 화면 판단"   # 5 participants (optional)
+# role iu-support  IU1_P_SUPPORT_PASSWORD  "고객 지원 역할 — 알림 빈도 부담 판단"   # 4 participants
+# role iu-design   IU1_P_DESIGN_PASSWORD   "문구·화면 역할 — 알림 문구와 화면 판단"   # 5 participants (optional)
 ```
 
-Three participants use `iu-owner`, `iu-dev`, `iu-research`; four add `iu-support`; five add `iu-design`. Create only as many accounts as there are people.
+Three participants use `iu-owner`, `iu-dev`, `iu-research`; four add `iu-support`; five add `iu-design`. Create only as many accounts as there are people: the last two lines are commented out until you need them.
 `iu-operator` is **not** a member of any topic: the operator account approves data processing and must see neither topic on its home.
 An error `member account not found` means the `account create` step failed or was skipped.
 
