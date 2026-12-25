@@ -1,6 +1,6 @@
 ---
 title: '13.29 Topic area addresses do not send a signed-out visitor to sign-in'
-type: 'bug'
+type: 'bugfix'
 ticket: '29'
 created: '2026-12-24'
 status: 'built'
