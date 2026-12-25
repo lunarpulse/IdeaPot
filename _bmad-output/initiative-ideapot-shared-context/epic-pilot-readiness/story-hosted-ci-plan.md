@@ -41,6 +41,12 @@ oneshot 경로: 에이전트 몫은 문서 한 개(점검표·결과 양식)와 
 
 결과: workflow·스크립트의 실제 불일치는 없어 `.github/workflows/*.yml`과 `scripts/`는 바꾸지 않았다. 티켓 `story-hosted-ci.md`의 Notes·Open question은 Gitea 기준 서술이 남아 있다(이번 범위 밖, 결정은 위에 기록). 위험: GitHub 호스티드 Ubuntu runner의 디스크가 Rust 빌드와 e2e Docker 빌드에 충분한지는 실행하기 전에는 알 수 없다. 2026-12-01 Gitea 실행의 `ENOSPC`는 그 runner의 문제였고 GitHub runner에 대한 증거가 아니다.
 
+## Review Triage Log
+
+No review was run (`review: 'none'`): the agent's part was one document and a read-only comparison, so there are no findings to triage.
+
+2026-12-25: the hosted runs passed on 2026-12-24 and the user signed the record. The ticket is done; the result below is the state of 2026-12-16.
+
 ## Verification
 
 **Manual checks:**

@@ -2,6 +2,7 @@
 title: "Real-model checklist run recorded (operator/user)"
 ticket: 20
 status: done
+created: '2026-12-19'
 ---
 
 ## Implementation Notes
