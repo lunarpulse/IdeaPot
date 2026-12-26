@@ -1220,3 +1220,11 @@
   evidence: `progress-all-jobs.spec.ts:731` at `02d98f0`, 2026-12-24 05:57:36 to 05:57:51 UTC, no warning in the server log. A second full suite and a cargo build ran at the same time. The quiet run after it had one call of 3.0 s and none longer.
   location: not known; the Turso port calls on the blocking pool (12.41) are the first place to look if it comes back on a quiet machine
   severity: low
+
+## 13.15 host preparation: deferred item (2026-12-26)
+
+- source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-pilot-readiness/story-host-certificate-plan.md`
+  summary: The pilot host's `.env` must carry random values for eight e2e and demo secrets that no pilot service reads, because `docker-compose.yml` requires them for profiles the pilot never starts.
+  evidence: Rehearsal of 2026-12-26: with only the pilot variables, `pilot-release.sh recovery-init` stopped at `required variable IDEAPOT_E2E_S3_SECRET_ACCESS_KEY is missing a value`.
+  location: `docker-compose.yml` (`${...:?}` of the e2e, turso-e2e and demo services); `docs/pilot-host-certificate.md` section 0.4 fills them
+  severity: low

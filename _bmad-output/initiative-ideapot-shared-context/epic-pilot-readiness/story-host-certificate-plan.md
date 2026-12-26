@@ -20,7 +20,7 @@ context:
 warnings: []
 deferred: []
 blocked_at: "2026-12-19"
-blocked_reason: "Agent checklist and record form done; the operator has not prepared the real host name and certificate or confirmed the browser result yet"
+blocked_reason: "Host steps, pilot CA and checks prepared and rehearsed (2026-12-26); waiting for SSH access to the pilot server, its private address and the two S3 stores"
 ---
 
 ## Implementation Notes
@@ -30,6 +30,10 @@ oneshot route: the agent's part of 13.15 is one document, the checklist and the 
 **Made.** `docs/pilot-host-certificate.md`: rules (no certificate, chain, key, password, token or session value; observed values only; the operator's statement is the evidence), pre-conditions (13.2 profile, name resolves to `IDEAPOT_PILOT_BIND`, SAN covers the name, chain order, key readability, root CA trusted on the participant device, the `IDEAPOT_PILOT_*` variables by name only), read-only host checks (not-before/not-after dates, SAN match, chain verification against the root CA, served end date equals the file's), the browser confirmation (no warning, login, synthetic topic, `ip_session` cookie flags `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/` in the storage inspector, plain HTTP and port 8080 refused), a failure table (expired, name mismatch, untrusted issuer, incomplete chain), the result record form, and where to record it (the operator's deployment record outside the repository; 13.16, 13.17 and 11.14 wait for it; later renewals go to `rotation-tls` in `pilot-records.md`).
 
 **Checks against the repository.** The profile variables, file names, cookie attributes, ports and the reload command follow `docs/pilot-https.md`. No `xtask verify` guard or `check-pilot-records.sh` rule covers other `docs/pilot-*.md` files (only the `pilot-records.md` template), so no guard was added. The openssl commands beyond those in `pilot-https.md` (`-startdate`, `-checkhost`, `s_client -CAfile … -verify_hostname … -verify_return_error`) were run once against a throwaway CA and certificate in a temporary directory (OpenSSL printed `Hostname … does match certificate` and `Verify return code: 0 (ok)`; a wrong name printed `does NOT match`). README has no pointer to `hosted-ci-evidence.md`, so none was added for this document.
+
+**Host preparation (2026-12-26).** Asked by the user, who chose the host name `pilot.ideapot.internal` and keeps the DF-8 RustFS as the object store. Added `scripts/pilot-ca.sh` (root, intermediate and leaf; both CA certificates are name-constrained to `ideapot.internal` and exclude IP addresses) and section 0 of the runbook (host check, code and image transfer, `.env`, start, test account). The pilot CA and the leaf are in `~/ideapot-pilot-ca` on the agent's machine, the server login key in `~/ideapot-pilot-access`, the browser check in `~/ideapot-records/13.15`; none of them is in the repository.
+
+Rehearsed with a local directory standing in for the host, a clean environment, the real CA and a throwaway RustFS: the host steps ran to `promote: done`, the section 2 checks returned `Verify return code: 0`, and Chromium refused the site without the CA, then logged in, opened a synthetic topic and saw `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`; ports 80 and 8080 refused. This is no evidence for the real host. Not rehearsed: SSH and `scp`, a host without registry access, the real RustFS with two keys, name resolution and a firewall. The rehearsal found that the host check reported port 443 free when `ss` was missing, and that the base Compose file requires unrelated e2e and demo values; both are handled in the runbook.
 
 ## Review Triage Log
 

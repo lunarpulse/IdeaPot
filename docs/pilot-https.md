@@ -84,6 +84,8 @@ shows a secure connection with no warning.
   ```
 
   Participants need nothing as long as the root CA is unchanged.
+  With the pilot CA (`scripts/pilot-ca.sh`), issue the new leaf into a new directory
+  (`scripts/pilot-ca.sh leaf <ca-dir> <host> <new-dir>`) and copy its two files over the old ones.
 - Check the expiry of the file and of what is really served (after a reload the two must agree):
 
   ```bash

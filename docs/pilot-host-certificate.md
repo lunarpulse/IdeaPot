@@ -13,9 +13,10 @@ the throwaway test CA and `pilot.test` checks of `scripts/verify-pilot.sh` are n
 - An agent may run and observe every machine step of this sheet: the read-only checks of section 2 and the browser
   confirmation of section 3. The operator may run them instead; the record says which with `run-by` (`agent` or
   `operator`).
-- The user supplies first (see Before you start): access to the pilot host, the host name, the host certificate chain, the
-  matching leaf private key (placed on the host by path, never pasted), the public root certificate, the bind address and
-  the pilot test accounts. The CA's private key is never handed over.
+- The user supplies first: access to the pilot host, the host name, the bind address, and the two S3 stores of section 0
+  (attachments and recovery record, each with its own bucket and key). The certificate chain, the leaf key and the public
+  root come either from the user's own internal CA or from the pilot CA of section 0.1. A CA private key never goes to the
+  pilot host or into a record.
 - The user signs the record once: `user-signed` is an ISO date, not in the future. An agent never fills it. A record
   without it is complete as a run and is not a pass.
 - A browser observation is made in a real browser engine the agent drives, with the internal CA in that browser's trust
@@ -33,13 +34,104 @@ the throwaway test CA and `pilot.test` checks of `scripts/verify-pilot.sh` are n
   go on.
 - Use a synthetic topic and a pilot test account. Do not open a real participant's topic for this check.
 
+## 0. Prepare the host
+
+Run these from a checkout on the operator's (or agent's) machine. The host is reached with SSH and no secret is typed into a
+command. Set the four names first:
+
+```bash
+H=<user>@<server> KEY=<ssh private key> TAG=<release tag> CA=$HOME/ideapot-pilot-ca
+on() { ssh -i "$KEY" "$H" "$@"; }
+```
+
+### 0.1 The pilot CA (once, when the user has no internal CA)
+
+```bash
+scripts/pilot-ca.sh init "$CA" ideapot.internal
+scripts/pilot-ca.sh leaf "$CA" pilot.ideapot.internal "$CA/pilot.ideapot.internal"
+```
+
+A client that trusts this CA's `ca.pem` accepts certificates from it only for names under `ideapot.internal`, never for
+another site or an IP address. Move `$CA/root.key` to offline storage and remove it from the machine; renewals need only the
+intermediate. The leaf lasts 397 days.
+
+### 0.2 Check the host (read-only)
+
+```bash
+on 'uname -m; . /etc/os-release && echo "$PRETTY_NAME"
+docker version --format "docker {{.Server.Version}}"; docker compose version --short
+node --version; for t in flock openssl curl tar gunzip ss; do command -v $t >/dev/null || echo "missing $t"; done
+df -h "$HOME" | tail -1; free -h | sed -n 2p
+if ! command -v ss >/dev/null; then echo "443 unknown (no ss)"
+elif ss -Hltn "sport = :443" | grep -q .; then echo "443 in use"; else echo "443 free"; fi'
+```
+
+Needed: `x86_64` (the image is built on the operator's machine), Docker Compose 2.24.4 or later (the override uses
+`!reset` and `!override`), Node (the release script writes its record with it), port 443 free, a login that may run
+`docker`, and registry access for the pinned `postgres` and `caddy` images.
+
+### 0.3 Code, image and certificate
+
+```bash
+git archive HEAD | on 'mkdir -p ideapot && tar -x -C ideapot'
+docker build --target runtime -t "ideapot-pilot:$TAG" .
+docker save "ideapot-pilot:$TAG" | gzip | on 'gunzip | docker load'
+on 'install -d -m 700 ideapot-certs'
+scp -p -i "$KEY" "$CA/pilot.ideapot.internal/fullchain.pem" "$CA/pilot.ideapot.internal/privkey.pem" "$H:ideapot-certs/"
+```
+
+### 0.4 The host's `.env`
+
+The database password and the cursor key are made on the host. An existing `.env` is left alone.
+
+```bash
+on 'cd ideapot && if [ -e .env ]; then echo ".env exists, left unchanged"; else umask 077; {
+  echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
+  echo "CURSOR_KEY=$(openssl rand -hex 32)"
+  echo "IDEAPOT_PILOT_HOST=pilot.ideapot.internal"
+  echo "IDEAPOT_PILOT_CERT_DIR=$HOME/ideapot-certs"
+  echo "IDEAPOT_PILOT_BIND="
+  for k in ENDPOINT BUCKET ACCESS_KEY_ID SECRET_ACCESS_KEY; do echo "IDEAPOT_S3_$k="; echo "IDEAPOT_RECOVERY_S3_$k="; done
+  echo "IDEAPOT_S3_ALLOW_HTTP=false"
+  echo "IDEAPOT_RECOVERY_S3_ALLOW_HTTP=false"
+  # docker-compose.yml does not load without these e2e and demo values; no pilot service reads them.
+  for k in IDEAPOT_E2E_S3_SECRET_ACCESS_KEY DEMO_JIMIN_PASSWORD DEMO_JUNHO_PASSWORD DEMO_MINSEO_PASSWORD TRACER_OWNER_PASSWORD TRACER_OBSERVER_PASSWORD TRACER_CONSULTANT_PASSWORD TRACER_SCOPE_ADMIN_PASSWORD; do
+    echo "$k=$(openssl rand -hex 16)"; done
+} > .env; fi'
+```
+
+Compose takes a variable exported in the login shell before the same name in `.env`, even when it is empty, so the host's
+shell exports none of these names. Fill the empty lines in that file on the host: the private address to listen on, and for
+each store its endpoint, bucket and key. The stores are not created by the pilot: both buckets exist beforehand, without versioning or object lock, and the
+recovery bucket is not the attachment bucket ([pilot-operations.md](pilot-operations.md), Recovery record). Set
+`ALLOW_HTTP=true` only for a plain-HTTP endpoint on the private network. `OPENAI_API_KEY` is not needed for this ticket;
+add it when the pilot uses the model.
+
+Then check that the host reaches both stores (any HTTP status will do; `000` means it does not):
+
+```bash
+on 'cd ideapot && for k in IDEAPOT_S3_ENDPOINT IDEAPOT_RECOVERY_S3_ENDPOINT; do
+  curl -sS -m 5 -o /dev/null -w "$k %{http_code}\n" "$(sed -n "s/^$k=//p" .env)"; done'
+```
+
+### 0.5 Start the profile and make a test account
+
+```bash
+on "cd ideapot && scripts/pilot-release.sh recovery-init $TAG && scripts/pilot-release.sh promote $TAG"
+on 'cd ideapot && umask 077 && PILOT_PASSWORD=$(openssl rand -hex 16) && export PILOT_PASSWORD &&
+  printf "pilot_test %s\n" "$PILOT_PASSWORD" > "$HOME/ideapot-test-account" &&
+  scripts/pilot-release.sh compose exec -T -e PILOT_PASSWORD app /app/cli admin account create --handle pilot_test --password-env PILOT_PASSWORD'
+```
+
+`recovery-init` runs once per installation; skip it on a later release. Each participant device, and the machine that runs
+the browser confirmation, resolves `pilot.ideapot.internal` to `IDEAPOT_PILOT_BIND` (a record in the private DNS, or a hosts
+file entry), and the host's firewall lets them reach port 443.
+
 ## 1. Before you start
 
-- [ ] The user supplied: access to the pilot host, the host name, the host certificate chain, the matching leaf private key
-  (placed on the host by path), the public root certificate, the bind address and the pilot test accounts. The CA's private
-  key is not handed over.
-- [ ] The pilot profile of 13.2 runs on the pilot host (`scripts/pilot-release.sh promote <tag>`,
-  [pilot-operations.md](pilot-operations.md)).
+- [ ] The user supplied: access to the pilot host, the host name, the bind address and the two S3 stores; the certificate
+  chain, leaf key and public root come from the user's CA or from section 0.1.
+- [ ] The pilot profile of 13.2 runs on the pilot host (section 0, [pilot-operations.md](pilot-operations.md)).
 - [ ] The host name resolves on the private network, from the participant device, to `IDEAPOT_PILOT_BIND`.
 - [ ] The leaf certificate's subject alternative name contains that host name, its key usage allows `serverAuth`, and its
   lifetime is at most 398 days ([pilot-https.md](pilot-https.md), Certificate lifetime and renewal).
