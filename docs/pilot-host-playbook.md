@@ -4,6 +4,10 @@ Makes `https://pilot.ideapot.internal/` work in a browser of the workstation tha
 runs on the **host's Docker**, not inside the devcontainer: the devcontainer publishes no port, has its own Docker daemon and
 is recreated at will. Once the steps are done, the pilot no longer depends on the devcontainer.
 
+The host needs no Node package: the Node that `scripts/pilot-release.sh` uses runs in a Distrobox box named
+`ideapot-pilot`. Docker, the containers, port 443, `~/ideapot-pilot/`, the hosts line and the browser certificate are on the
+host itself.
+
 This is the form of [pilot-host-certificate.md](pilot-host-certificate.md) for that one host. It listens on `127.0.0.1`, so
 only this computer can open it; other devices are [optional step A](#optional-a-participant-devices-on-the-network).
 
@@ -16,13 +20,13 @@ Nothing listens for it. The earlier rehearsal of the pilot profile ran inside th
 
 | # | Change | Step | Needs sudo | Undone by |
 |---|---|---|---|---|
-| 1 | Directory `~/ideapot-pilot/` (mode 700): a copy of the committed code, the leaf key and chain, `.env` with new random secrets, the release record, a test account password | 1, 2, 4 | no | Undo |
+| 1 | Directory `~/ideapot-pilot/` (mode 700): a copy of the committed code, the leaf key and chain, `.env` with new random secrets, the release record, a test account password, the `bin/node` wrapper | 1, 2, 4 | no | Undo |
 | 2 | Docker image `ideapot-pilot:13.15` (about 0.6 GB); pulled images `postgres`, `caddy`, `rustfs` | 1, 3 | no | Undo (pulled images stay) |
 | 3 | Compose project `ideapot-pilot`: containers `postgres`, `app`, `daemon`, `proxy`, `s3-attach`, `s3-recovery`, their network, and volumes for the database, the two object stores and Caddy | 3, 4 | no | Undo |
 | 4 | TCP port 443 on `127.0.0.1` only. No port 80, 8080 or 5432 | 4 | no | Undo |
 | 5 | One line in `/etc/hosts`: `127.0.0.1 pilot.ideapot.internal` | 5 | **yes** | Undo |
 | 6 | The pilot root certificate trusted in **one browser's own store**, not the system store | 5 | no | Undo |
-| 7 | Only if missing: packages `nodejs` (release script) and `nss` (`certutil`) | 0 | **yes** | by hand |
+| 7 | Distrobox box `ideapot-pilot` (Node) and its image, in rootless Podman storage. Only if missing: package `nss` (`certutil`) | 0 | only for `nss` | Undo (the box image stays) |
 
 Nothing changes the devcontainer's configuration, the repository, the firewall or the system-wide trust store. The root
 certificate can vouch only for names under `ideapot.internal`, never for another site.
@@ -35,6 +39,9 @@ certificate can vouch only for names under `ideapot.internal`, never for another
 - Ask the user before any `sudo` command, any package install and anything under Undo.
 - Never print a private key, a password or the contents of `.env` into the chat or a log.
 - Do not commit anything. Nothing from `~/ideapot-pilot/` belongs in the repository.
+- If you feed a step's block to `bash` on stdin, no command in it may read that stdin, or it swallows the rest of the
+  block. Observed with `distrobox enter`; for `docker compose run -T` and `exec -T` in Steps 3 and 4 it is an inference.
+  Run the block from a file, or give those commands `</dev/null`.
 
 ## Step 0: preflight (read-only)
 
@@ -46,15 +53,27 @@ if [ -n "$DEV" ]; then echo "devcontainer $DEV"; else echo "STOP: the devcontain
 if [ -f "$REPO/docs/pilot-host-playbook.md" ]; then echo "repo ok"; else echo "STOP: repository not at $REPO"; fi
 docker version --format 'docker {{.Server.Version}}'; docker compose version --short
 if docker info --format '{{.SecurityOptions}}' | grep -q rootless; then echo "STOP: rootless Docker cannot listen on 443"; fi
-for t in git node flock openssl curl ss certutil; do command -v "$t" >/dev/null || echo "missing $t"; done
+for t in git flock openssl curl ss certutil distrobox podman; do command -v "$t" >/dev/null || echo "missing $t"; done
 echo "listeners on 443:"; ss -Hltn 'sport = :443'
 echo "earlier attempt:"; ls -d "$HOME/ideapot-pilot" 2>/dev/null; docker volume ls -q | grep '^ideapot-pilot_' || true
 echo "name today:"; getent hosts pilot.ideapot.internal || echo "not resolved"
 ```
 
 Required: `host ok`, a devcontainer id, `repo ok`, Docker Compose 2.24.4 or later, nothing listed after `listeners on 443:`
-on `0.0.0.0`, `*`, `[::]` or `127.0.0.1`, and nothing after `earlier attempt:`. For `missing node` or `missing certutil`, ask
-the user and install `nodejs` or `nss` (`sudo pacman -S --needed nodejs nss` on this Arch-based host).
+on `0.0.0.0`, `*`, `[::]` or `127.0.0.1`, and nothing after `earlier attempt:`. No Node is needed on the host. For
+`missing certutil`, ask the user and install `nss` (`sudo pacman -S --needed nss` on this Arch-based host). For
+`missing distrobox` or `missing podman`, stop.
+
+Then the box. **The user runs these two commands, once, in a normal terminal**: an agent shell with `NoNewPrivs=1` cannot
+create a box (`newuidmap: Could not set caps`).
+
+```bash
+distrobox create --name ideapot-pilot --image quay.io/toolbx/arch-toolbox:latest --additional-packages nodejs
+distrobox enter ideapot-pilot -- node --version
+```
+
+Required: the second command prints a Node version (`v26.15.1` was observed). Do not create `~/ideapot-pilot` here: the
+check above would then report an earlier attempt.
 
 ## Step 1: code, image and certificate
 
@@ -74,12 +93,25 @@ chmod 600 "$P/certs/privkey.pem"
 docker image inspect ideapot-pilot:13.15 --format '{{.Created}} {{.Architecture}}'
 openssl x509 -noout -fingerprint -sha256 -in "$P/certs/ca.pem"
 openssl x509 -noout -enddate -checkhost pilot.ideapot.internal -in "$P/certs/fullchain.pem"
+install -d -m 700 "$P/bin"
+cat > "$P/bin/node" <<'SH'
+#!/bin/sh
+# The host has no Node: run it in the Distrobox box "ideapot-pilot".
+# - podman exec, not "distrobox enter": enter copies the whole host environment (passwords included) onto the command
+#   line and drops values with a quote or "$" (pilot-release.sh passes JSON in J).
+# - /usr/bin/node: never this wrapper again.
+# - 9>&-: fd 9 is pilot-release.sh's lock; a box started from here must not keep it.
+podman start ideapot-pilot >/dev/null 9>&- || exit
+exec podman exec --user "$(id -u):$(id -g)" --env J --env RECORD_FILE ideapot-pilot /usr/bin/node "$@" 9>&-
+SH
+chmod 700 "$P/bin/node"
 ```
 
 Required: the image line starts with `2026-12-25T12:51:39` and ends with `amd64`; the fingerprint is
 `ED:DF:3D:FB:42:52:A1:A9:0B:F8:D8:DC:45:AD:DA:CF:6F:3D:DE:4D:7D:C5:B2:A3:F7:60:D7:89:0A:D4:0A:B2`; the host name matches. If
 the image is gone from the devcontainer, build it here instead: `docker build --target runtime -t ideapot-pilot:13.15 "$P/app"`
-(about 10 minutes), and skip the date check.
+(about 10 minutes), and skip the date check. The wrapper forwards only `J` and `RECORD_FILE`, the two variables
+`pilot-release.sh` and `scripts/lib/` hand to Node.
 
 ## Step 2: configuration and secrets
 
@@ -147,6 +179,7 @@ cat > "$P/pilot.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 P=$HOME/ideapot-pilot
+export PATH="$P/bin:$PATH"  # node: the wrapper for the Distrobox "ideapot-pilot"
 cd "$P/app"
 for v in $(grep -ohE '\$\{[A-Z_][A-Z_0-9]*' docker-compose.yml docker-compose.pilot.yml | cut -c3- | sort -u); do
   [ "$v" = HOME ] || unset "$v"
@@ -204,10 +237,12 @@ The name, with the user's consent (sudo):
 
 ```bash
 grep -q 'pilot\.ideapot\.internal' /etc/hosts || echo '127.0.0.1 pilot.ideapot.internal' | sudo tee -a /etc/hosts
-getent hosts pilot.ideapot.internal
+getent -s files hosts pilot.ideapot.internal
 ```
 
-Required: `127.0.0.1 pilot.ideapot.internal`.
+Required: `127.0.0.1 pilot.ideapot.internal`. Ask the hosts file alone (`-s files`): with systemd-resolved (`resolve` before
+`files` in the `hosts:` line of `/etc/nsswitch.conf`) plain `getent hosts` printed `127.0.0.1 localhost`, and
+`getent ahosts` also listed `::1`, although the line was correct and Step 6 passed.
 
 The certificate, in the browser the user will use (`xdg-settings get default-web-browser`; ask if unsure). Close that browser
 completely first.
@@ -276,7 +311,8 @@ only if the user says this workstation is the pilot host.
 | Stop (the data stays) | `~/ideapot-pilot/pilot.sh compose stop` |
 
 After a reboot only the proxy and the object stores come back by themselves, so the pilot answers 502 until it is started
-again. `promote` alone does not start the stores and refuses when they are down.
+again (not yet tried with a real reboot). `promote` alone does not start the stores and refuses when they are down. The
+release commands run Node in the box; the wrapper starts a stopped box itself.
 
 ## If it does not work
 
@@ -288,6 +324,7 @@ again. `promote` alone does not start the stores and refuses when they are down.
 | `promote` refuses with `store-unavailable` | The object stores are stopped | Start again, above |
 | Certificate warning, untrusted issuer | The root is not in the store this browser reads | Step 5 for that browser or profile, then restart it |
 | Login refused | Wrong password, or another host name or port was opened | Open exactly `https://pilot.ideapot.internal/` |
+| Every `pilot.sh` command fails, the site still answers | The box was removed; the running containers do not need it | The user creates the box again (Step 0) |
 
 ## Optional A: participant devices on the network
 
@@ -307,7 +344,8 @@ the devcontainer.
 
 The attachment store, the recovery record and the database are on one disk of one workstation. That is enough to open the
 pilot and to run ticket 13.15. It is not the separate backup storage of ticket 13.17, and no real participant material belongs
-here before 13.16 and 13.17.
+here before 13.16 and 13.17. The `bin/node` wrapper covers `pilot-release.sh` only: `scripts/pilot-backup.sh` hands three
+more variables to Node (`RECOVERY_HEAD`, `RELEASE_JSON`, `DB_STATE_JSON`), so extend its `--env` list before 13.17.
 
 ## Undo
 
@@ -319,8 +357,10 @@ docker compose -p ideapot-pilot down
 docker volume ls -q --filter label=com.docker.compose.project=ideapot-pilot | xargs -r docker volume rm
 docker image rm ideapot-pilot:13.15
 certutil -d "sql:$HOME/.pki/nssdb" -D -n ideapot-pilot-ca 2>/dev/null || true
+distrobox rm --force ideapot-pilot
 rm -rf "$HOME/ideapot-pilot"
 ```
 
-Then remove the name (`sudo sed -i '/pilot\.ideapot\.internal/d' /etc/hosts`) and, for a Firefox profile or an imported
-certificate, delete `ideapot-pilot-ca` in the browser's certificate settings.
+Then remove the name (`sudo sed -i '/pilot\.ideapot\.internal/d' /etc/hosts`). The `certutil` line above covers only
+`~/.pki/nssdb`: for a Firefox profile run `certutil -d "sql:<profile directory>" -D -n ideapot-pilot-ca` (the profile on
+this host was under `~/.config/mozilla/firefox/`), and delete an imported certificate in the browser's certificate settings.
