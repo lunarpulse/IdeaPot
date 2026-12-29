@@ -1,0 +1,32 @@
+# Pilot monitoring: the grafana/otel-lgtm container (Grafana, Prometheus, Loki, Tempo, OTLP collector) beside the pilot.
+# A further override after docker-compose.yml and docker-compose.pilot.yml, named in IDEAPOT_PILOT_EXTRA_COMPOSE_FILES:
+#
+#   scripts/pilot-release.sh compose up -d --wait lgtm
+#
+# The app exports traces, logs and metrics to it over OTLP, and its Prometheus scrapes app:8080/metrics as the job
+# `ideapot` with the rules of config/pilot/alerts.rules.yml. The app picks the endpoint up at the next promote.
+# Ports are on loopback only and differ from a shared LGTM's (3000, 4318): Grafana 13000, Prometheus 19090 (which has no
+# login). No OTLP port is published. Grafana has no anonymous access; its `admin` password is set on the first start of
+# the data volume. See docs/pilot-operations.md, Observability.
+services:
+  lgtm:
+    profiles: !reset []
+    image: grafana/otel-lgtm:0.38.0@sha256:75cdf892daffadf3763ef61c16a6d7f8586216fce0b40bba7874a0b053121084
+    restart: unless-stopped
+    ports: !override
+      - "127.0.0.1:13000:3000"
+      - "127.0.0.1:19090:9090"
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${IDEAPOT_PILOT_GRAFANA_PASSWORD:?Set IDEAPOT_PILOT_GRAFANA_PASSWORD}
+    volumes:
+      - ./config/pilot/prometheus.yaml:/otel-lgtm/prometheus.yaml:ro
+      - ./config/pilot/alerts.rules.yml:/otel-lgtm/alerts.rules.yml:ro
+      - lgtm-data:/data
+
+  app:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+
+volumes:
+  lgtm-data:

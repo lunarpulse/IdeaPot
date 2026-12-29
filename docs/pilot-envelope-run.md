@@ -6,6 +6,8 @@ host, and one alert that actually fired is recorded. The measurement script is `
 procedures themselves are in [pilot-operations.md](pilot-operations.md); this sheet holds what was observed and never
 repeats them.
 
+For the workstation pilot, the commands are in [pilot-host-envelope-playbook.md](pilot-host-envelope-playbook.md).
+
 This sheet is an **unfilled template**. Nothing here is a pass. The evidence is what was observed when the steps ran on the
 real host, by an agent or by the operator, signed by the user once (see Who runs it); the product cannot verify it, and the
 rehearsals of `scripts/verify-pilot-ops.sh` on synthetic data are not evidence for the pilot host.

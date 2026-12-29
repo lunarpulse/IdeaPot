@@ -201,8 +201,13 @@ backup into a fresh project (see Backups and Restore below).
   `http_server_request_duration_seconds`; `/health` and `/metrics` requests are not counted. `/metrics` bypasses the
   session layer in the app, so the proxy answers 404 for `/metrics` (`config/pilot/Caddyfile`): scrape `app:8080` from inside the
   Compose network.
-- Prometheus must scrape the app directly inside the Compose network, with the job named `ideapot` (the alert rules
-  select it):
+- `docker-compose.pilot-monitoring.yml` adds a `grafana/otel-lgtm` container that does both: OTLP export from the app and
+  the scrape job with the alert rules (`config/pilot/prometheus.yaml`). Name the file in
+  `IDEAPOT_PILOT_EXTRA_COMPOSE_FILES`, set `IDEAPOT_PILOT_GRAFANA_PASSWORD`, run
+  `scripts/pilot-release.sh compose up -d --wait lgtm` and promote again. Grafana is on `127.0.0.1:13000`, Prometheus
+  (no login) on `127.0.0.1:19090`. On the workstation pilot: [pilot-host-envelope-playbook.md](pilot-host-envelope-playbook.md).
+- With another Prometheus, it must scrape the app directly inside the Compose network, with the job named `ideapot` (the
+  alert rules select it):
 
   ```yaml
   scrape_configs:
