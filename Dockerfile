@@ -6,10 +6,14 @@ RUN rustup target add wasm32-unknown-unknown \
     && cargo install dioxus-cli --version 0.7.10 --locked
 WORKDIR /src
 COPY . .
+# Every RUN that compiles into a cached target first touches the sources. Cargo decides by file time, the cache is shared
+# by all builds on this daemon, and a source older than a cached artifact (git archive, an older worktree) was silently
+# not rebuilt. In the same RUN: a touch in its own cached layer would keep its old time.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    dx bundle --release --platform web --package ideapot-server --out-dir /app/dist \
+    find . \( -path ./target -o -path ./target-test-kit \) -prune -o -type f -exec touch {} + \
+    && dx bundle --release --platform web --package ideapot-server --out-dir /app/dist \
     && cargo build --release -p ideapot-server --features otel \
     && cargo build --release -p ideapot-daemon -p ideapot-cli \
     && mkdir -p /out \
@@ -19,7 +23,8 @@ FROM builder AS test-kit-builder
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target-test-kit,sharing=locked \
-    CARGO_TARGET_DIR=/src/target-test-kit cargo build --release -p ideapot-server --features "test-kit" \
+    find . \( -path ./target -o -path ./target-test-kit \) -prune -o -type f -exec touch {} + \
+    && CARGO_TARGET_DIR=/src/target-test-kit cargo build --release -p ideapot-server --features "test-kit" \
     && mkdir -p /out-test-kit \
     && cp /src/target-test-kit/release/ideapot-server /src/target-test-kit/release/ideapot-connector-fake /out-test-kit/
 

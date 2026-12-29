@@ -306,9 +306,16 @@ only if the user says this workstation is the pilot host.
 | Want | Command |
 |---|---|
 | State | `~/ideapot-pilot/pilot.sh status` |
-| Start again, after a reboot or a stop | `~/ideapot-pilot/pilot.sh compose start s3-attach s3-recovery && ~/ideapot-pilot/pilot.sh promote 13.15` |
+| Start again, after a reboot or a stop | the two lines below |
 | Logs | `~/ideapot-pilot/pilot.sh compose logs --tail 100 app proxy` |
 | Stop (the data stays) | `~/ideapot-pilot/pilot.sh compose stop` |
+
+Start again, with the release that was last in use:
+
+```bash
+~/ideapot-pilot/pilot.sh compose start s3-attach s3-recovery
+~/ideapot-pilot/pilot.sh promote "$(grep -o '"current": *"[^"]*"' ~/ideapot-pilot/state/releases.json | cut -d'"' -f4)"
+```
 
 After a reboot only the proxy and the object stores come back by themselves, so the pilot answers 502 until it is started
 again (not yet tried with a real reboot). `promote` alone does not start the stores and refuses when they are down. The
@@ -330,7 +337,7 @@ release commands run Node in the box; the wrapper starts a stopped box itself.
 
 Only with the user's consent: this makes the pilot reachable from the network. Docker's published ports bypass host firewalls
 such as `ufw`, so the address is the only limit. In `~/ideapot-pilot/app/.env` set `IDEAPOT_PILOT_BIND` to this host's private
-network address, change the `/etc/hosts` line to the same address, run `~/ideapot-pilot/pilot.sh promote 13.15`, and repeat
+network address, change the `/etc/hosts` line to the same address, run the start-again lines above, and repeat
 step 6 (the only 443 listener is now that address). Each participant device needs that name to resolve to the address and
 `ca.pem` trusted ([pilot-https.md](pilot-https.md)). The `https://pilot.ideapot.internal/` address stays the same.
 
@@ -355,7 +362,7 @@ With the user's consent. **This deletes the pilot's data.**
 set -uo pipefail
 docker compose -p ideapot-pilot down
 docker volume ls -q --filter label=com.docker.compose.project=ideapot-pilot | xargs -r docker volume rm
-docker image rm ideapot-pilot:13.15
+docker images -q ideapot-pilot | sort -u | xargs -r docker image rm -f
 certutil -d "sql:$HOME/.pki/nssdb" -D -n ideapot-pilot-ca 2>/dev/null || true
 distrobox rm --force ideapot-pilot
 rm -rf "$HOME/ideapot-pilot"

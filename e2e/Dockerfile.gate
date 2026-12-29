@@ -30,11 +30,14 @@ COPY resources/ resources/
 COPY public/ public/
 COPY style/ style/
 
+# Each compile step below first touches the sources, in the same RUN: Cargo decides by file time, the target cache is
+# shared by all builds on this daemon, and a source older than a cached artifact was silently not rebuilt (Dockerfile).
 FROM workspace AS bundle
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    dx bundle --release --platform web --package ideapot-server --out-dir /app/dist
+    find . \( -path ./target -o -path ./target-test-kit \) -prune -o -type f -exec touch {} + \
+    && dx bundle --release --platform web --package ideapot-server --out-dir /app/dist
 
 # One build for both, as in the production Dockerfile: Cargo unifies the features of the packages it builds
 # together, so a CLI built alone would not be the CLI that ships.
@@ -42,7 +45,8 @@ FROM workspace AS cli-builder
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --locked --release -p ideapot-daemon -p ideapot-cli \
+    find . \( -path ./target -o -path ./target-test-kit \) -prune -o -type f -exec touch {} + \
+    && cargo build --locked --release -p ideapot-daemon -p ideapot-cli \
     && mkdir -p /out \
     && cp target/release/ideapot-daemon target/release/ideapot-cli /out/
 
@@ -50,7 +54,8 @@ FROM workspace AS test-kit-builder
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target-test-kit,sharing=locked \
-    CARGO_TARGET_DIR=/src/target-test-kit cargo build --locked --release -p ideapot-server --features "test-kit" \
+    find . \( -path ./target -o -path ./target-test-kit \) -prune -o -type f -exec touch {} + \
+    && CARGO_TARGET_DIR=/src/target-test-kit cargo build --locked --release -p ideapot-server --features "test-kit" \
     && mkdir -p /out-test-kit \
     && cp /src/target-test-kit/release/ideapot-server /src/target-test-kit/release/ideapot-connector-fake /out-test-kit/
 
@@ -59,7 +64,8 @@ FROM workspace AS production-builder
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    cargo build --locked --release -p ideapot-server --features otel \
+    find . \( -path ./target -o -path ./target-test-kit \) -prune -o -type f -exec touch {} + \
+    && cargo build --locked --release -p ideapot-server --features otel \
     && mkdir -p /out \
     && cp target/release/ideapot-server /out/
 

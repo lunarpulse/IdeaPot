@@ -6,7 +6,7 @@ here unchanged.
 
 | Part | What | Needs from the user first |
 |---|---|---|
-| A | Add the monitoring container, make one alert fire | the alert thresholds, owner and notification channel (section 5 of the form) |
+| A | Update the pilot to release `13.16` (its data stays), add the monitoring container, make one alert fire | for A4 only: the alert thresholds, owner and notification channel (section 5 of the form) |
 | B | Measure the material sample | a directory with the sample |
 | C | Deploy with a migration, roll back | the OQ-5 values decided from Part B, and consent to delete the pilot's data |
 
@@ -20,14 +20,17 @@ Run them in this order. Part C comes last because the run must end on a release 
 | 2 | Pulled image `grafana/otel-lgtm:0.38.0` (about 3.7 GB), container `lgtm`, volume `ideapot-pilot_lgtm-data` | A | same |
 | 3 | TCP ports 13000 (Grafana) and 19090 (Prometheus, no login) on `127.0.0.1` only | A | same |
 | 4 | The app sends traces, logs and metrics to `lgtm` inside the Compose network. They stay on this computer | A | remove the file from `pilot.sh`, then `promote` |
-| 5 | Images `ideapot-pilot:13.16-a` and `13.16` | C | `docker image rm` |
+| 5 | Image `ideapot-pilot:13.16` (A), images `13.16-a` and `13.16-b` (C). `13.15` stays for a rollback | A, C | `docker image rm` |
 | 6 | **The pilot's database, both object stores and the release record are deleted** (test account and synthetic topics) | C | cannot be undone |
 
 No `sudo`, no package and no change to the system is needed.
 
-## Part A: monitoring and one alert
+## Part A: update, monitoring and one alert
 
-### A1: update the copy of the code
+A1 to A3 keep the pilot's data. Release `13.16` is the current code, compiled only from its own sources; `13.15` was built on a
+cache shared with other sources, so what it contains is not proven.
+
+### A1: get the image and the code
 
 ```bash
 set -euo pipefail
@@ -35,14 +38,20 @@ P=$HOME/ideapot-pilot REPO=${REPO:-$HOME/Projects/Tools/MagicPot/IdeaPot}
 for f in docker-compose.pilot-monitoring.yml config/pilot/prometheus.yaml; do
   git -C "$REPO" cat-file -e "HEAD:$f" 2>/dev/null || { echo "STOP: $f is not committed in $REPO"; exit 1; }
 done
+DEV=$(docker ps -q --filter volume=MagicPot_micro-service-home)
+docker exec -u lunarpulse "$DEV" docker save ideapot-pilot:13.16 | docker load
+docker image inspect ideapot-pilot:13.16 --format '{{.Id}}'
+docker run --rm --entrypoint /app/cli ideapot-pilot:13.16 db-state --embedded
 git -C "$REPO" archive HEAD | tar -x -C "$P/app"
 git -C "$REPO" rev-parse HEAD
 "$P/pilot.sh" status | tail -8
 ```
 
-Required: a commit id (record it), and the pilot's services as before. `.env` is not part of the archive and stays.
+Required: the image id `sha256:60caa9aeda5bd461eb752791f32778f702a5ba0c81828791c937e16076ff4308` (built on 2026-12-29 from the
+sources of commit `7e709206` with the corrected `Dockerfile`), `"migrations_embedded_max":24`, a commit id (record it), and
+the pilot's services as before. `.env` is not part of the archive and stays.
 
-### A2: start the monitoring container
+### A2: start the monitoring container and release 13.16
 
 ```bash
 set -euo pipefail
@@ -52,12 +61,15 @@ grep -q '^IDEAPOT_PILOT_GRAFANA_PASSWORD=' "$P/app/.env" ||
 grep -q 'pilot-monitoring' "$P/pilot.sh" ||
   sed -i 's#IDEAPOT_PILOT_EXTRA_COMPOSE_FILES="$P/host.yml"#IDEAPOT_PILOT_EXTRA_COMPOSE_FILES="$P/host.yml $P/app/docker-compose.pilot-monitoring.yml"#' "$P/pilot.sh"
 grep -c 'pilot-monitoring' "$P/pilot.sh"
+"$P/pilot.sh" compose start s3-attach s3-recovery
 "$P/pilot.sh" compose up -d --wait lgtm
-"$P/pilot.sh" promote 13.15
+"$P/pilot.sh" promote 13.16
 ```
 
-Required: `1`, `lgtm` healthy (the first start downloads the image and takes a few minutes), and `promote 13.15: done`. The
-`promote` recreates the app so that it exports to `lgtm`.
+Required: `1`, `lgtm` healthy (the first start downloads the image and takes a few minutes), `live state (migrations 24, …) is
+within what 13.16 supports`, and `promote 13.16: done`. The site is away for about a minute. If `promote` fails, report the
+output; `~/ideapot-pilot/pilot.sh promote 13.15` brings the earlier release back (both embed migrations up to 24 and event
+schema 1, so the guard accepts it).
 
 ### A3: checks
 
@@ -75,6 +87,8 @@ ss -Hltn 'sport = :13000 or sport = :19090 or sport = :4318 or sport = :3000'
 Required: `up` has the value `"1"`; three rule names (`IdeaPotHttp5xxRatioHigh`, `IdeaPotInstanceNotScraped`,
 `IdeaPotTargetMissing`); the `target_info` count is `"1"` or more (the app's OTLP export arrives); `401`; 13000 and 19090
 listen on `127.0.0.1` only. A listener on 3000 or 4318 that was there before is not the pilot's.
+
+The user then opens `https://pilot.ideapot.internal/`, logs in as `pilot_test` as before, and sees the earlier topic.
 
 The user may look at Grafana at `http://127.0.0.1:13000/`, user `admin`, with the password on the
 `IDEAPOT_PILOT_GRAFANA_PASSWORD` line of `~/ideapot-pilot/app/.env`. Do not print it.
@@ -131,7 +145,7 @@ Part C.
 
 ## Part C: deploy with a migration, roll back
 
-Release **A** is `13.16-a`, built from commit `ee2a0948`: it embeds migrations up to 23. Release **B** is `13.16`, the
+Release **A** is `13.16-a`, built from commit `ee2a0948`: it embeds migrations up to 23. Release **B** is `13.16-b`, the
 current code with the decided budget: up to 24. The pilot's database is already at 24, so it has to be empty to start at A.
 
 **Ask the user for consent before C2: it deletes the pilot's data.**
@@ -143,13 +157,13 @@ set -euo pipefail
 P=$HOME/ideapot-pilot REPO=${REPO:-$HOME/Projects/Tools/MagicPot/IdeaPot}
 DEV=$(docker ps -q --filter volume=MagicPot_micro-service-home)
 git -C "$REPO" archive HEAD | tar -x -C "$P/app"
-for t in 13.16-a 13.16; do docker exec -u lunarpulse "$DEV" docker save "ideapot-pilot:$t" | docker load; done
-for t in 13.16-a 13.16; do docker run --rm --entrypoint /app/cli "ideapot-pilot:$t" db-state --embedded; done
+for t in 13.16-a 13.16-b; do docker exec -u lunarpulse "$DEV" docker save "ideapot-pilot:$t" | docker load; done
+for t in 13.16-a 13.16-b; do docker run --rm --entrypoint /app/cli "ideapot-pilot:$t" db-state --embedded; done
 ```
 
 Required: `"migrations_embedded_max":23` then `"migrations_embedded_max":24`. If an image is missing from the devcontainer,
-ask the devcontainer agent to build it. **Do not build an old commit on the devcontainer's or this host's build cache as it
-is**: the Dockerfile's `target` cache is shared, and old sources built after new ones failed with mixed artifacts.
+ask the devcontainer agent to build it. **Build an old commit with the current `Dockerfile`** (`docker build -f <current
+checkout>/Dockerfile …`): the one in commits up to `7e709206` can reuse artifacts compiled from other sources.
 
 ### C2: empty the pilot, then release A
 
@@ -184,13 +198,13 @@ Required: both buckets `ready`, `embeds migrations up to 23`, `fresh database`, 
 ```bash
 set -euo pipefail
 P=$HOME/ideapot-pilot
-"$P/pilot.sh" promote 13.16
+"$P/pilot.sh" promote 13.16-b
 "$P/pilot.sh" status | tail -8
-config=$(grep -A8 '"13.16": *{' "$P/state/releases.json" | grep -o '"config_dir": *"[^"]*"' | cut -d'"' -f4)
+config=$(grep -A8 '"13.16-b": *{' "$P/state/releases.json" | grep -o '"config_dir": *"[^"]*"' | cut -d'"' -f4)
 cmp "$config/pilot/input-budget.json" "$P/app/config/pilot/input-budget.json" && echo "budget snapshot equals the committed file"
 ```
 
-Required: `embeds migrations up to 24`, `live state (migrations 23, …) is within what 13.16 supports`, `promote 13.16: done`,
+Required: `embeds migrations up to 24`, `live state (migrations 23, …) is within what 13.16-b supports`, `promote 13.16-b: done`,
 services healthy, `budget snapshot equals the committed file`. No pre-promotion backup exists yet (13.17): record that.
 
 The user then logs in as `pilot_test` (password in `~/ideapot-pilot/test-account`), creates a synthetic topic, and uploads
@@ -211,20 +225,18 @@ mk within.pdf "$limit"
 set -uo pipefail
 P=$HOME/ideapot-pilot
 "$P/pilot.sh" rollback 13.16-a; echo "exit $?"
+"$P/pilot.sh" promote 13.16-b
 "$P/pilot.sh" promote 13.16
-"$P/pilot.sh" promote 13.15
-"$P/pilot.sh" rollback 13.16; echo "exit $?"
+"$P/pilot.sh" rollback 13.16-b; echo "exit $?"
 "$P/pilot.sh" status | tail -8
-config=$(grep -A8 '"13.16": *{' "$P/state/releases.json" | grep -o '"config_dir": *"[^"]*"' | cut -d'"' -f4)
+config=$(grep -A8 '"13.16-b": *{' "$P/state/releases.json" | grep -o '"config_dir": *"[^"]*"' | cut -d'"' -f4)
 cmp "$config/pilot/input-budget.json" "$P/app/config/pilot/input-budget.json" && echo "budget snapshot equals the committed file"
 curl -sS -m 5 --cacert "$P/certs/ca.pem" -o /dev/null -w 'https %{http_code}\n' https://pilot.ideapot.internal/
 ```
 
 Required, in order: `rollback to 13.16-a REFUSED:` naming `migrations_applied_max`, then `exit 1` (the guard observation);
-`promote 13.16: done` and `promote 13.15: done`; `rollback 13.16: done` with `exit 0` (an accepted rollback); `13.16` is
+`promote 13.16-b: done` and `promote 13.16: done`; `rollback 13.16-b: done` with `exit 0` (an accepted rollback); `13.16-b` is
 `current`; `budget snapshot equals the committed file`; `https 303`. Delete `over.pdf` and `within.pdf`.
-
-The start-again command of the first playbook now names release `13.16`.
 
 ## The record
 
