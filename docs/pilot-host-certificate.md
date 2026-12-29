@@ -34,6 +34,9 @@ the throwaway test CA and `pilot.test` checks of `scripts/verify-pilot.sh` are n
   go on.
 - Use a synthetic topic and a pilot test account. Do not open a real participant's topic for this check.
 
+When the pilot host is the workstation that runs the devcontainer, follow
+[pilot-host-playbook.md](pilot-host-playbook.md) instead of section 0.
+
 ## 0. Prepare the host
 
 Run these from a checkout on the operator's (or agent's) machine. The host is reached with SSH and no secret is typed into a
