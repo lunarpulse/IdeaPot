@@ -57,6 +57,8 @@ Not: 원문 삭제 완료와 서명된 checkpoint(epic-audit-and-deletion), conn
 
 ## Notes
 
+- Assumption (2026-12-30): Ticket 13.31 was created after the fix to link its unticketed plan. This epic owns the pilot release procedure used by 13.16.
+
 - Waits on epic-experience-conformance because: 승인 화면은 공용 컨트롤과 경험 게이트 위에 놓이고, legacy 접근면 축소는 a11y 게이트가 제품 화면으로 옮겨진 뒤(12.12)에 하며, hosted CI는 compose e2e job을 돌리고, 평가 절차는 내부 사용 기록(12.14)을 입력으로 쓴다.
 - Waits on epic-facilitation-initiative because: 프롬프트 분리는 그 epic이 더한 초안 제안·자동 질문 호출과 가짜 모델까지 덮어야 하고(14.8 뒤), 승인 화면은 그 epic이 바꾼 S-12(14.6, 14.7) 뒤에 놓이며, 실제 모델 점검표는 진행 상태와 한도 소진을 확인한다.
 - Decision: 평가 절차와 실제 모델 점검(엔트리 9)은 기본 로케일(영어)로 한다. 한국어 기본 전환을 이월했으므로 epic-locale-completion을 기다리지 않는다 (사용자 결정, 2026-11-22).

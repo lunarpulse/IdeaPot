@@ -1233,6 +1233,6 @@
 
 - source_plan: `_bmad-output/initiative-ideapot-shared-context/epic-pilot-readiness/story-envelope-alert-plan.md`
   summary: `docker build` of an older commit after a newer one mixes artifacts, because the `target` cache mount of the `Dockerfile` is shared across sources.
-  evidence: 2026-12-29: `--target runtime` of `ee2a0948` and of `e6241f8c` failed with 9 type errors in `ideapot-web` on the shared cache; `ee2a0948` built with its own cache id (`id=ideapot-target-a`). A minimal reproduction showed that a build can also succeed with the other source's code inside. Fixed by `plan-docker-stale-artifacts.md`.
+  evidence: 2026-12-29: `--target runtime` of `ee2a0948` and of `e6241f8c` failed with 9 type errors in `ideapot-web` on the shared cache; `ee2a0948` built with its own cache id (`id=ideapot-target-a`). A minimal reproduction showed that a build can also succeed with the other source's code inside. Fixed by `epic-pilot-readiness/bug-docker-images-can-run-code-from-another-revision-plan.md` (ticket 13.31).
   location: `Dockerfile` (`--mount=type=cache,target=/src/target`); a release image built from a checkout or `git archive` whose file times are older than the cached artifacts is the case to check
   severity: medium

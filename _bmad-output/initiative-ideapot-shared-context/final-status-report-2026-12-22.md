@@ -8,19 +8,19 @@ The other session that was working on `main` produced no commit, no uncommitted 
 
 | Measure | 2026-12-22 | 2026-12-23 (`7e03d8f`) | 2026-12-30 (`98fbfb51`) |
 |---|---|---|---|
-| Tickets total | 218 | 239 | 250 |
-| Done | 207 | 218 | 242 |
+| Tickets total | 218 | 239 | 251 (after ticket 13.31) |
+| Done | 207 | 218 | 243 |
 | In review | 0 | 4 | 0 |
 | In progress | 6 | 7 | 3 (13.16, 11.14, 16.2) |
 | Planned | 4 | 7 | 4 (13.17, 16.3, 16.4, 16.1) |
 | Backlog | 0 | 2 | 0 |
 | Dropped | 1 | 1 | 1 (11.10) |
 | Order conflicts | none | none | none |
-| Problems | none | none | 1 (see below) |
+| Problems | none | none | none (the unlinked Docker plan is now ticket 13.31) |
 
-Done is 97% of all tickets (242 of 250). Everything in review or backlog on 2026-12-23 is now done.
+Done is 97% of all tickets (243 of 251). Everything in review or backlog on 2026-12-23 is now done. Ticket 13.31 was created after the fact on 2026-12-30 to link the Docker stale-artifact plan; it records the fix of commit `98fbfb51` and did not add work.
 
-One `tickets.py status` problem is open: `initiative-ideapot-shared-context/plan-docker-stale-artifacts.md` has `ticket: ''`, so the tool names no entry for it and skips it. The plan is for a high-risk bugfix ("A Docker build never reuses artifacts compiled from other sources"), is marked `status: built`, and matches commit `98fbfb51`. No ticket entry for that work exists in `tickets.py status`. This session did not create it and did not review the fix; the owner needs to give it a ticket or move the plan into one.
+The unlinked Docker plan reported earlier is now ticket 13.31 in epic-pilot-readiness (done). The plan records a successful devcontainer upgrade, not a pilot-host upgrade, and records no `cargo xtask verify` result; it does not establish that the 13.15 release held stale code. This session did not review the fix itself.
 
 ## 2. Epics
 
@@ -40,7 +40,7 @@ One `tickets.py status` problem is open: `initiative-ideapot-shared-context/plan
 | locale-completion | 2 / 2 | done |
 | audit-and-deletion | 41 / 41 | done |
 | turso-dev-cost | 9 / 9 | done (17.1 to 17.9) |
-| pilot-readiness | 27 / 29 | in progress (13.16 in progress, 13.17 planned) |
+| pilot-readiness | 28 / 30 | in progress (13.16 in progress, 13.17 planned) |
 | connector-inputs | 12 / 14 (+1 dropped) | in progress (11.14 in progress) |
 | pilot-run | 0 / 4 | in progress (16.2 in progress; 16.1, 16.3, 16.4 planned) |
 

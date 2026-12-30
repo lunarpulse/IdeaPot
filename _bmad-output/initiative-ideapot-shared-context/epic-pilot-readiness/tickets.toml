@@ -328,6 +328,18 @@ risk = "low"
 severity = "P2"
 
 [[entry]]
+id = 31
+type = "bug"
+title = "Docker images can run code from another revision"
+description = "A pilot release or local gate image can build successfully but run code from a previous build on the same Docker daemon."
+verify = "Build older sources after newer ones on the same target cache. Check which migrations the resulting release embeds, then build the gate test-kit image."
+covers = ["P2"]
+after = []
+hitl = false
+risk = "high"
+severity = "P2"
+
+[[entry]]
 id = 10
 type = "story"
 title = "Refactor sweep"
