@@ -3,7 +3,7 @@ title: 'The client relay success message outlives the landing, and a connector t
 type: 'bugfix'
 ticket: '32'
 created: '2026-12-31'
-status: built
+status: done
 baseline_revision: '3cb8ba1e'
 route: 'oneshot'
 route_source: 'auto'
@@ -65,4 +65,5 @@ Do not repeat `connector-failures.spec.ts` five times on its own: the test accou
 - After the fix: both specs five times, 40 passed on PostgreSQL and 40 passed on Turso. After the last edit of the connector test: both specs once, 8 passed on each backend, and `connector-failures.spec.ts:84` 5 of 5 on PostgreSQL and 3 of 3 on Turso.
 - One run of `connector-failures.spec.ts` alone, five times on PostgreSQL, had 2 failures from the import limit above. The logs of the two failed hosted runs hold no such refusal.
 - Web unit tests 1597 passed; `cargo fmt --check`, both clippy commands and `cargo xtask verify` passed.
-- The rerun of the failed hosted job (attempt 2 of run 52907654975, without this fix) passed. The fix itself has not run on hosted CI yet.
+- The rerun of the failed hosted job (attempt 2 of run 52907654975, without this fix) passed.
+- Hosted CI on `db52dada`, which carries the fix: CI run 52963246817 (attempt 1) and Determinism Guards run 52963246851 passed, including both PostgreSQL browser shards and the Turso smoke set. The full Turso suite does not run on a push and was skipped.
