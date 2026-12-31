@@ -1,6 +1,6 @@
 # IdeaPot shared-context initiative: final status report
 
-First written 2026-12-22. Refreshed 2026-12-23 and again 2026-12-30. This version is a snapshot of commit `98fbfb51` (`Never reuse artifacts of other sources in a Docker build, and update the pilot playbook`, 2026-12-29 23:07). Source: `tickets.py status` and `tickets.py next` on `main` at that commit, plus the checks listed in section 5. Numbers are counts from those outputs or from the runs cited; nothing is estimated.
+First written 2026-12-22. Refreshed 2026-12-23 and again 2026-12-30. This version is a snapshot of commit `98fbfb51` (`Never reuse artifacts of other sources in a Docker build, and update the pilot playbook`, 2026-12-29 23:07). Source: `tickets.py status` and `tickets.py next` on `main` at that commit, plus the checks listed in section 5; the ticket counts also include 13.31, added afterwards (`bfcd287c`). Numbers are counts from those outputs or from the runs cited; nothing is estimated. Stale cross-references were corrected on 2026-12-31; counts and ticket states still describe the snapshot.
 
 The other session that was working on `main` produced no commit, no uncommitted file and no cargo or browser run for at least 55 minutes before this snapshot (the work tree was clean and the last commit was 48 minutes old), so it is treated as finished. That is an inference from inactivity, not a confirmation from the session.
 
@@ -44,7 +44,7 @@ The unlinked Docker plan reported earlier is now ticket 13.31 in epic-pilot-read
 | connector-inputs | 12 / 14 (+1 dropped) | in progress (11.14 in progress) |
 | pilot-run | 0 / 4 | in progress (16.2 in progress; 16.1, 16.3, 16.4 planned) |
 
-The `status` field inside some epic files is empty; the table above is computed from ticket states.
+At the snapshot, the epic files of the three unfinished epics had no `status` field; `status: in-progress` was added to them on 2026-12-31. The table above is computed from ticket states.
 
 ## 3. Remaining tickets (7)
 
@@ -81,7 +81,7 @@ By the other session since `bfe7efbb` (38 commits, read from `git log` and `tick
 - **Real-model run:** `bdb947eb` and `96c8ba1f` record the real-model check of ticket 13.24 and the 13.20 run.
 - **CI:** the full browser suite runs in parallel shards, the browser-test images are built once with cached layers, the hosted PostgreSQL suite runs in two shards (13.27), and the macOS golden replay runs daily instead of per push.
 - **Pilot host:** a private CA script (`c48d4de0`), host preparation from an SSH login and a host agent playbook (13.15), pilot monitoring and the 13.16 host playbook (`7e709206`).
-- **Docker builds never reuse artifacts of other sources** (`98fbfb51`); see the open problem in section 1.
+- **Docker builds never reuse artifacts of other sources** (`98fbfb51`), recorded as ticket 13.31 (section 1).
 
 ## 5. Verification
 
@@ -91,7 +91,7 @@ Run by this session at HEAD `98fbfb51` on 2026-12-30, with the work tree clean:
 |---|---|
 | `cargo fmt --all -- --check` | pass |
 | `cargo xtask verify` | pass (`ALL GUARDS PASSED`) |
-| `tickets.py status` | no order conflicts, no drift, no unpinned dependencies; one problem (section 1) |
+| `tickets.py status` | no order conflicts, no drift, no unpinned dependencies; one problem at that run, the unlinked Docker plan, since resolved by ticket 13.31 (section 1) |
 
 Run by this session earlier (2026-12-22) at HEAD `0867eed`, not repeated since:
 
@@ -114,7 +114,6 @@ Not run by this session on `98fbfb51`: the workspace tests and any browser suite
 - **Still on the serving thread:** the attachment store, connectors, the LLM client, and the account and session stores.
 - **Worktree `wt-ideapot-p083`** was kept on 2026-12-22 because it had uncommitted changes. A later check found no `/mnt/build/wt-ideapot*` directory and an empty `cargo-ideapot-wt-p083` target. Who removed it, and what happened to its uncommitted changes, is not recorded.
 - **`/mnt/build/cargo-ra`**, a retired tripwire that should exist as a file, was missing on 2026-12-22 and 2026-12-23. The cleanup did not remove it (it is not in the prune log or the helper's action log). It was not recreated, per the repository rules, and was not re-checked on 2026-12-30.
-- **Ticket hygiene:** the Docker-artifact bugfix plan has no ticket (section 1).
 
 ## 7. Build disk and Docker
 

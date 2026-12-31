@@ -6,6 +6,7 @@ covers: []
 after: []
 assignee: ""
 risk: high
+status: in-progress
 ---
 
 # 파일럿 준비: 실자료 gate

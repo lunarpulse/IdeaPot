@@ -6,6 +6,7 @@ covers: [I2]
 after: []
 assignee: ""
 risk: high
+status: in-progress
 ---
 
 # 외부 connector 입력: 온라인·GitHub·Slack

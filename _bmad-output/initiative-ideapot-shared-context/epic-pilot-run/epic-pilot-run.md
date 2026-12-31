@@ -6,6 +6,7 @@ covers: []
 after: []
 assignee: ""
 risk: high
+status: in-progress
 ---
 
 # 실제 사안 파일럿: 당사자 검토로 성공 신호 확인
