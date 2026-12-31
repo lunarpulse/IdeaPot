@@ -44,8 +44,8 @@ applies them; the alert thresholds, owner and channel (section 5) are decided by
 
 ## 1. Sample measurement and the OQ-5 decision
 
-OQ-5 is the input budget of the pilot profile: the limits of `config/pilot/input-budget.json` (version 5, `basis` now
-`fixture`; [pilot-operations.md](pilot-operations.md), The two pilot files). Choose the sample first: a few dozen of the
+OQ-5 is the input budget of the pilot profile: the limits of `config/pilot/input-budget.json` (version 5; the decision in
+force is in [pilot-operations.md](pilot-operations.md), The two pilot files). Choose the sample first: a few dozen of the
 real materials, in the formats the pilot will take, copied into one directory that nobody else needs to read. Then run,
 from the checkout (offline; it reads the directory, writes nothing into it and keeps its temporary files under `$TMPDIR`,
 removed on exit). The sample must not change while the script runs:

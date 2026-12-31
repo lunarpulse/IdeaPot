@@ -1,17 +1,17 @@
 {
   "version": 5,
-  "basis": "fixture",
+  "basis": "owner-judgement-2026-12-31",
   "pdf": {
-    "max_bytes": 1048576,
-    "max_pages": 64
+    "max_bytes": 10485760,
+    "max_pages": 100
   },
   "docx": {
-    "max_bytes": 1048576,
+    "max_bytes": 10485760,
     "max_uncompressed_bytes": 8388608,
     "max_entries": 256
   },
   "image": {
-    "max_bytes": 1048576,
+    "max_bytes": 10485760,
     "max_interpretation_chars": 4000,
     "max_position_chars": 200
   },

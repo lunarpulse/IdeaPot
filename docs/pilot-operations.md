@@ -54,11 +54,22 @@ with a message when a required variable is missing.
 
 ### The two pilot files
 
-Both are copies of the committed defaults at the time of 13.11; JSON has no comments, so the notes are here.
+Both started as copies of the committed defaults at the time of 13.11; JSON has no comments, so the notes are here.
 
-- `config/pilot/input-budget.json` is version 5 with `"basis": "fixture"`: the limits are the fixture values, not
-  measured on the pilot's documents. Ticket 13.16 measures a sample, replaces the values and records the date-stamped
-  OQ-5 decision; the `basis` then changes with them.
+- `config/pilot/input-budget.json` is version 5 with `"basis": "owner-judgement-2026-12-31"`, the OQ-5 decision of the
+  product owner on 2026-12-31 (ticket 13.16):
+
+  | Key | Before | Decided | Derived from |
+  |---|---|---|---|
+  | `pdf.max_bytes` | 1048576 | 10485760 | operator judgement: the sample held no PDF; PDFs with figures often exceed 1 MiB |
+  | `pdf.max_pages` | 64 | 100 | operator judgement: the sample held no PDF |
+  | `docx.max_bytes` | 1048576 | 10485760 | operator judgement: the sample held no DOCX; the same limit as PDF |
+  | `image.max_bytes` | 1048576 | 10485760 | operator judgement: the sample's 6 images are screenshots (max 176482 bytes); phone photos are larger |
+  | every other key | | kept | operator judgement: nothing in the sample asks for a change |
+
+  The sample was 25 Markdown documents and 6 PNG screenshots, so no measurement supports the PDF and DOCX values. A
+  large PDF may still end as **Extraction unconfirmed**: `extraction.timeout_ms` (10 s) and `extraction.max_chars`
+  (200000) are unchanged.
 - `config/pilot/attachment-lifecycle.json` is version 1 (reservation TTL 3600 s, cleanup every 300 s, batches of 100).
 
 The files are versioned in the repository; changing a value means a commit, and the new values apply at the next
