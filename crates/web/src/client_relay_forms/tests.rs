@@ -6053,6 +6053,61 @@ fn the_screen_keeps_the_landing_of_a_retained_request_whose_record_the_read_no_l
     );
 }
 
+/// The new statement is already on the screen, so the focus lands before
+/// the read that shows the superseded statement again: the success sentence
+/// outlives the landing and is drawn in the statement (13.32).
+#[test]
+fn a_landing_before_the_read_that_shows_the_record_again_keeps_the_success_sentence() {
+    let (mut dom, probe) = area_dom(records_read());
+    let forms = forms_of(&dom, probe);
+    let slot = dom.in_runtime(|| forms.later.slot(number_key(2)));
+    dom.in_runtime(|| {
+        let mut open = slot.on_demand;
+        open.write().opened();
+    });
+    let request = lose(&mut dom, slot, &2, said_edits());
+    let newer = answer(4);
+    let mut without = records_read();
+    without.questions[0].answers = vec![newer.clone()];
+    apply_read(&mut dom, probe, without, false);
+    let generation = dom.in_runtime(|| slot.model.peek().generation);
+    dom.in_scope(ScopeId::ROOT, || {
+        forms.later.answered(
+            number_key(2),
+            generation,
+            &later_base(2),
+            &request,
+            Ok(ClientSupersessionResultWire {
+                statement: 4,
+                supersedes: 2,
+                cursor: "c10".into(),
+                context_topic_version: None,
+            }),
+        );
+    });
+    settle(&mut dom);
+    dom.in_runtime(|| {
+        let mut on_demand = slot.on_demand;
+        on_demand.write().focus_applied();
+    });
+    settle(&mut dom);
+    let mut superseded = answer(2);
+    superseded.superseded_by = Some(4);
+    let mut shown = records_read();
+    shown.questions[0].answers = vec![superseded, newer];
+    apply_read(&mut dom, probe, shown, false);
+    let page = html(&mut dom);
+    let outcome = between(&page, &format!("id=\"{}-outcome\"", later_base(2)), "</p>");
+    assert!(
+        outcome.contains(&esc(&en(Msg::LaterRecorded {
+            statement: 4,
+            supersedes: 2,
+            context: None,
+        }))),
+        "{outcome}"
+    );
+}
+
 // ── An evidence version a read no longer offers ───────────────────────────
 
 /// [`evidence_candidate`] at `version`.

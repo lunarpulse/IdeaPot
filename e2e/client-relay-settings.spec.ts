@@ -425,9 +425,17 @@ test("lost answers keep each client relay request through an area move and Read 
     const retainedLater = retained.getByRole("form", { name: laterForm, exact: true });
     await expect(retainedLater.getByRole("textbox", { name: "Client's words (verbatim)", exact: true })).toHaveValue(laterWords.quote);
     await consultant.unroute(relayRead, withoutStatement1);
+    // The screen already shows statement 2, so the focus lands there before the read that shows statement 1 again answers: the success is
+    // still said at statement 1 (13.32; on a slow read the landing used to take the sentence with it).
+    const afterLanding = async (route: Route) => {
+      await expect(clientStatement(consultant, 2)).toBeFocused();
+      await route.continue();
+    };
+    await consultant.route(relayRead, afterLanding);
     const laterPosted = consultant.waitForResponse(response => response.request().method() === "POST" && response.url().includes("supersede_client_statement"));
     await relaySubmit(consultant, retainedLater, laterForm, "supersede_client_statement");
     expect((await laterPosted).request().postData()).toBe(lostSupersede.body);
+    await consultant.unroute(relayRead, afterLanding);
     await expect(retained).toHaveCount(0);
     await expect(clientStatement(consultant, 1)).toBeVisible();
     await expect(formOpener(clientStatement(consultant, 1), laterForm)).toHaveCount(0);

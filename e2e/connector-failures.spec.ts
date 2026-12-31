@@ -136,12 +136,16 @@ test("every failed fetch is one fixed reason with a single hit, nothing recorded
     await noLeaks(owner, [marker, `${target}?token`]);
 
     // Positive fence: a later Topic members material is notified to both members; none of the failures was.
+    for (const page of [owner, observer]) expect(await notified(page, topic, "material"), "no failed fetch was notified").toBe(0);
     const fenceTitle = `Failure fence ${unique}`;
     register(directory, topic, fenceTitle);
     await expect(owner.getByRole("heading", { name: fenceTitle, exact: true })).toBeVisible(cliLive);
-    await expect.poll(() => notified(observer, topic, "material"), cliLive).toBe(1);
-    expect(await notified(owner, topic, "material")).toBe(1);
-    for (const page of [owner, observer]) expect(containsJsonString(await events(page), marker), "no marker in any notification").toBe(false);
+    // Each member has a stream of its own: the fence arrives on one before the other.
+    for (const page of [owner, observer]) {
+      await expect.poll(() => notified(page, topic, "material"), cliLive).toBeGreaterThanOrEqual(1);
+      expect(await notified(page, topic, "material")).toBe(1);
+      expect(containsJsonString(await events(page), marker), "no marker in any notification").toBe(false);
+    }
     await expect(materialsOf(owner).getByRole("article")).toHaveCount(1);
     await expect(owner.getByText("Channel: Online material", { exact: true })).toHaveCount(0);
   } finally { await close(online); }

@@ -3950,7 +3950,8 @@ pub(crate) fn RetainedRelayForms(
 // ── The screen's landings ──────────────────────────────────────────────────
 
 /// The records a form of which waits outside the read: seen with a request
-/// in flight or unconfirmed, kept while that lasts or its landing waits.
+/// in flight or unconfirmed, kept while that lasts, its landing waits or its
+/// success sentence is said.
 #[derive(Default)]
 struct HeldLandings {
     questions: BTreeSet<u64>,
@@ -3958,10 +3959,16 @@ struct HeldLandings {
     relays: BTreeSet<u64>,
 }
 
-/// Whether a form's request or landing still waits.
+/// Whether a form's request or landing still waits, or its success sentence
+/// is said: the focus may land before the read that shows the record again,
+/// and dropping the wait then would end the sentence before it is drawn.
 fn waits<S: FormSpec>(store: FormStore<S>, number: u64) -> bool {
     let slot = store.slot(number_key(number));
-    slot.model.read().unsettled() || slot.on_demand.read().focus_pending.is_some()
+    if slot.model.read().unsettled() {
+        return true;
+    }
+    let on_demand = slot.on_demand.read();
+    on_demand.recorded || on_demand.focus_pending.is_some()
 }
 
 /// `held` kept to the records that still wait (`waiting`), with the ones
@@ -3991,7 +3998,7 @@ fn with_held(
 /// focused, or when the screen is left. A record the read (`data`) does
 /// not show, or a screen without a read, keeps the wait of a form whose
 /// request is in flight or unconfirmed (drawn in the retained requests)
-/// until its landing is done.
+/// until its landing is done and its success sentence is no longer said.
 #[component]
 pub(crate) fn RelayLandings(data: Option<Rc<ClientRelayWire>>) -> Element {
     let forms = use_context::<TopicFrameState>().client_relay_forms;
