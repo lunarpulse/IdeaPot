@@ -19,8 +19,8 @@ context:
   - '{project-root}/config/pilot/input-budget.json'
 warnings: []
 deferred: []
-blocked_at: "2026-12-19"
-blocked_reason: "Agent record form and measurement script done; the operator has not measured the sample, deployed, rolled back or recorded an alert yet"
+blocked_at: "2026-12-31"
+blocked_reason: "Parts A and B ran on the pilot host and the OQ-5 values are committed; Part C (deployment with a migration, rollback) and the user's signature are pending"
 ---
 
 ## Implementation Notes
@@ -37,6 +37,12 @@ oneshot route: the agent's part of 13.16 is a measurement script, a record form 
 **Checks against the repository.** Keys and files follow `config/pilot/input-budget.json`, `docker-compose.pilot.yml` and `docs/pilot-operations.md`; the promote and rollback messages quoted in the form are the ones `scripts/pilot-release.sh` prints (`embeds migrations up to`, `recovery record ok`, `live state (...) is within what ... supports`, `done`, `rollback to <tag> REFUSED:`). No command was invented beyond `cmp` and the promote, rollback and status commands of `pilot-operations.md`. The alert provocation is a Prometheus configuration change (no product behaviour is invented); the repository sends no notification, which the form states. `check-pilot-records.sh` has fixed per-step fields tied to `pilot-records.md`; extending it to a second form is not small, so no checker was added and the form says nothing machine-checks it.
 
 **Workstation preparation (2026-12-29).** The user chose: empty the pilot and deploy from an older release to the current one, and monitoring with a `grafana/otel-lgtm` container as on the host. Added `docker-compose.pilot-monitoring.yml`, `config/pilot/prometheus.yaml` and `docs/pilot-host-envelope-playbook.md`. The playbook's command blocks were run in the devcontainer standing in for the host, on the real CA and throwaway data: the alert fired and cleared; release A (`ee2a0948`, migrations up to 23) was deployed, then B (up to 24); rollback to A was refused by the guard and a rollback to B was accepted. This is no evidence for the pilot host. Not rehearsed: `ss`, the image transfer with `docker save`, a browser login and upload, a real sample. Found: a build of older code on the shared `target` cache fails (see `deferred-work.md`).
+
+**Pilot host run, parts A and B (2026-12-30 and 2026-12-31).** The host agent updated the pilot to `13.16`, made `IdeaPotInstanceNotScraped` fire and clear, and measured 31 files (25 Markdown documents and 6 PNG screenshots of this repository, chosen by the devcontainer agent at the user's request). The sample held no PDF or DOCX.
+
+**Decision (2026-12-31).** The user chose PDF 10 MiB and 100 pages, DOCX 10 MiB, image 10 MiB, every other limit kept, and consented to deleting the pilot's data in Part C. Committed in `a9c4e898`; the values are operator judgement, not measured.
+
+**Rehearsal of Part C (2026-12-31, devcontainer, throwaway data).** The blocks C2, C3 and C4 were extracted from the playbook and run from a pilot at `13.16`: every Required line appeared. In a real browser through the proxy, a PDF one byte over the limit was refused with the limit message 5 times out of 5 and one of exactly 10485760 bytes was registered. Synthetic text PDFs: 100 pages in 10 MB were extracted in 0.7 s; 101 pages, and 100 pages of 2600 characters, ended as **Extraction unconfirmed** (page and character limits). This is no evidence for the pilot host. Not rehearsed: the image transfer of C1, a real PDF or DOCX, a phone photo.
 
 ## Review Triage Log
 

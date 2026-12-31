@@ -145,8 +145,10 @@ Part C.
 
 ## Part C: deploy with a migration, roll back
 
-Release **A** is `13.16-a`, built from commit `ee2a0948`: it embeds migrations up to 23. Release **B** is `13.16-b`, the
-current code with the decided budget: up to 24. The pilot's database is already at 24, so it has to be empty to start at A.
+Release **A** is `13.16-a`, built from commit `ee2a0948`: it embeds migrations up to 23. Release **B** is `13.16-b`, built
+from commit `a9c4e898`, which carries the decided budget: up to 24. The pilot's database is already at 24, so it has to be
+empty to start at A. The budget is not inside an image: `promote` snapshots it from `~/ideapot-pilot/app/config`, which C1
+updates.
 
 **Ask the user for consent before C2: it deletes the pilot's data.**
 
@@ -158,10 +160,15 @@ P=$HOME/ideapot-pilot REPO=${REPO:-$HOME/Projects/Tools/MagicPot/IdeaPot}
 DEV=$(docker ps -q --filter volume=MagicPot_micro-service-home)
 git -C "$REPO" archive HEAD | tar -x -C "$P/app"
 for t in 13.16-a 13.16-b; do docker exec -u lunarpulse "$DEV" docker save "ideapot-pilot:$t" | docker load; done
+for t in 13.16-a 13.16-b; do docker image inspect "ideapot-pilot:$t" --format '{{.Id}}'; done
 for t in 13.16-a 13.16-b; do docker run --rm --entrypoint /app/cli "ideapot-pilot:$t" db-state --embedded; done
+grep '"basis"' "$P/app/config/pilot/input-budget.json"
+git -C "$REPO" rev-parse HEAD
 ```
 
-Required: `"migrations_embedded_max":23` then `"migrations_embedded_max":24`. If an image is missing from the devcontainer,
+Required: `sha256:bd67c0b4adbdeb5e22ca4b4c2259ad6b227616a581e672ff4a02b4c8ca865a15` then
+`sha256:5031af24deaf6a6934f6a927612636587530ca1e046e93fd5c6668e0a8ebc3e0`; `"migrations_embedded_max":23` then
+`"migrations_embedded_max":24`; `"basis": "owner-judgement-2026-12-31"`; a commit id (record it). If an image is missing from the devcontainer,
 ask the devcontainer agent to build it. **Build an old commit with the current `Dockerfile`** (`docker build -f <current
 checkout>/Dockerfile …`): the one in commits up to `7e709206` can reuse artifacts compiled from other sources.
 
@@ -207,8 +214,9 @@ cmp "$config/pilot/input-budget.json" "$P/app/config/pilot/input-budget.json" &&
 Required: `embeds migrations up to 24`, `live state (migrations 23, …) is within what 13.16-b supports`, `promote 13.16-b: done`,
 services healthy, `budget snapshot equals the committed file`. No pre-promotion backup exists yet (13.17): record that.
 
-The user then logs in as `pilot_test` (password in `~/ideapot-pilot/test-account`), creates a synthetic topic, and uploads
-two synthetic files made like this: `over.pdf` must be refused, `within.pdf` accepted.
+The user then logs in as `pilot_test` (a new password, in `~/ideapot-pilot/test-account`), creates a synthetic topic, and
+registers two synthetic files made like this in **Evidence and claims** > **Register material**, choosing the
+**Audience** each time (the form does not submit without it).
 
 ```bash
 set -euo pipefail
@@ -218,6 +226,10 @@ mk() { { printf '%%PDF-1.4\n'; head -c $(($2 - 9)) /dev/zero | tr '\0' ' '; } > 
 mk over.pdf $((limit + 1))
 mk within.pdf "$limit"
 ```
+
+Required: `10485761 over.pdf` and `10485760 within.pdf`. Registering `over.pdf` answers **Not committed: The PDF exceeds the
+input size limit. Your inputs are retained.**; `within.pdf` is registered. Its **Extraction unconfirmed** is expected: the
+file holds no text.
 
 ### C4: roll back (section 4 of the form)
 
@@ -241,8 +253,9 @@ Required, in order: `rollback to 13.16-a REFUSED:` naming `migrations_applied_ma
 ## The record
 
 Copy the form's record blocks (sections 1 to 5) into `~/ideapot-pilot/13.16-record.md` and fill them only with what was
-observed. `run-by` is `agent`. Add the commit id of A1 and anything that differed from this playbook. Leave `user-signed` to
-the user. Then copy the file to `~/Projects/Tools/MagicPot/ideapot-handoff/13.16-record.md`.
+observed. `run-by` is `agent`. Add the commit ids of A1 and C1 and anything that differed from this playbook. Section 1b is
+the decision table in [pilot-operations.md](pilot-operations.md) (The two pilot files): one block per row, decided by the
+user on 2026-12-31. Leave `user-signed` to the user. Then copy the file to `~/Projects/Tools/MagicPot/ideapot-handoff/13.16-record.md`.
 
 Parts that were not run stay `<operator>`: a partly filled record does not close the ticket.
 
