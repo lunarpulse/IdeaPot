@@ -18,7 +18,10 @@ from a file, not on stdin.
 Ask for all of them before Part A. Do not choose for the user.
 
 1. **Backup destination**: a directory on **another disk** than the pilot's (an external disk, a NAS mount). A set holds
-   the pilot's whole database and every attachment, not encrypted: the disk should be.
+   the pilot's whole database and every attachment in the clear, and nothing in the run requires an encrypted disk. For
+   this workstation the user decided on 2027-01-01: `/mnt/store/ideapot-pilot-backup`, **not encrypted**. Whoever can read
+   that disk can read the pilot's data; the user accepts that risk. The decision is recorded in
+   `epic-pilot-readiness.md` (Decision of 2027-01-01) and again in the notes of E4.
 2. **Weekly time** of the scheduled backup. The pilot is away for about 2 minutes.
 3. **Place of the secrets backup**: somewhere else than the backup destination. It is encrypted with a passphrase only the
    user knows.
@@ -39,7 +42,16 @@ Ask for all of them before Part A. Do not choose for the user.
 | 5 | New values in `.env` and a new certificate in `certs/`; the old ones stop working | D | not undone |
 | 6 | A systemd **user** timer `ideapot-backup.timer` | E | `systemctl --user disable --now ideapot-backup.timer` |
 
-No `sudo` and no package is needed.
+No package is needed. `/mnt/store` belongs to root, so the user creates the destination once, before A1, in their own
+terminal. Nothing is formatted:
+
+```bash
+findmnt /mnt/store && sudo install -d -m 700 -o "$(id -un)" -g "$(id -gn)" /mnt/store/ideapot-pilot-backup
+ls -ld /mnt/store/ideapot-pilot-backup; grep -n '/mnt/store' /etc/fstab
+```
+
+Required: the mount, a `drwx------` directory of the user, and a line of `/etc/fstab`. Without that line the disk may be
+missing after a reboot, and the weekly run then refuses to start: tell the user. No other step needs `sudo`.
 
 ## Part A: prepare
 
@@ -170,7 +182,8 @@ chmod 700 "$P/s3.sh"
 ```
 
 Required: no `CHANGED` line (the next promotion would apply it: stop and report); a commit id (record it); the destination is
-on **another** device than the first two lines, or the user accepts in words that it is not; nothing on 8443; at least 8 GB
+on **another** device than the first two lines, or the user accepts in words that it is not (a destination without
+encryption is already accepted, do not ask again); nothing on 8443; at least 8 GB
 `available` memory (the pilot answered 503 once when the host ran out); `node sees the destination`; `stdin after node:
 kept`; `pilot-backup self-test ok`; the services as before, release `13.16-b`. If Node does not see the destination, the box
 does not mount that path: stop and report.
@@ -585,7 +598,8 @@ Replace every `<operator>` under the step headings with what was observed; chang
 | `cursor-key-decision` | the user |
 
 The sheet takes no extra text, so write everything that differed from this playbook, every failed attempt and the commit id
-of A1 into a second file `~/ideapot-pilot/13.17-notes.md`.
+of A1 into a second file `~/ideapot-pilot/13.17-notes.md`. Its first line is: `Backup destination not encrypted: risk
+accepted by the user on 2027-01-01.`
 
 ```bash
 "$HOME/ideapot-pilot/app/scripts/check-pilot-records.sh" --file "$HOME/ideapot-pilot/13.17-record.md"

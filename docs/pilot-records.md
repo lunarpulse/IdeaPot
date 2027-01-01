@@ -12,6 +12,9 @@ when running them on the pilot host. The committed file is an **unfilled templat
   commands. The operator may run them instead; the `record` step says which with `run-by` (`agent` or `operator`).
 - The user supplies first: access to the pilot host, backup and recovery storage access, three test accounts (the owner, A and B of the canary) and the
   new credentials the rotations install. The user decides the retention and the `CURSOR_KEY` decision.
+- The user also decides whether the backup destination is encrypted. A backup set is not encrypted itself. A destination
+  without encryption is allowed and is the user's accepted risk. The sheet has no field for it and the checker does not
+  ask: write the decision and its date in the notes kept beside the filled sheet.
 - The user signs the record once: `user-signed` in the `record` step is an ISO date, not in the future. An agent never fills
   it. A sheet without it is refused by the checker; a record without it is complete as a run and is not a pass.
 - A browser observation (the canary's step 9) is made in a real browser engine the agent drives, with the internal CA in that

@@ -295,7 +295,9 @@ invalidated by every restore.
 
 **Destination.** A directory outside the repository checkout and outside the RustFS volume, on another disk or host
 when possible, mode 0700 (the script refuses a root inside the checkout or readable by group or others, and takes an
-exclusive lock on `<backup-root>/lock`). It holds personal data of the pilot: protect it like the database.
+exclusive lock on `<backup-root>/lock`). It holds personal data of the pilot: protect it like the database. The sets are
+not encrypted. A destination disk without encryption is the user's decision and accepted risk
+([pilot-records.md](pilot-records.md), Who runs it).
 
 **Schedule (approved values).** One *scheduled* backup every week, keeping the newest 12; one *pre-promotion* backup before
 every promotion, keeping the newest 5. Prune never removes the newest backup of a kind that still verifies, never
