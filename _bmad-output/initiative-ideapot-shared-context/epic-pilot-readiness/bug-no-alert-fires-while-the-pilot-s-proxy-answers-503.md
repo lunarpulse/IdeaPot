@@ -4,7 +4,7 @@ type: bug
 title: "No alert fires while the pilot's proxy answers 503"
 parent: epic-pilot-readiness
 covers: [P2]
-after: [17]
+after: []
 assignee: ""
 refined: true
 hitl: true
@@ -96,6 +96,6 @@ The minutes in criteria 1 to 4 are the scraped time. Failure detection, scraping
 - Decision (2027-01-01, user): an intermittent outage alerts when it adds up to 2 minutes within 5 minutes.
 - Decision (2027-01-01, user): applying the change to the pilot host and observing the alert there is part of this ticket, so it is `hitl`.
 - Decision (2027-01-01, user): ticket 16.1 waits on this ticket.
-- Assumption: this ticket waits on 13.17. Both work on the pilot host, and step A1 of the 13.17 playbook expects no change to the pilot's deployment files.
+- Decision (2027-01-02, user): this ticket no longer waits on 13.17, which is set aside. Both work on the pilot host, and step A1 of the 13.17 playbook expects no change to the pilot's deployment files: apply this change to the pilot (criterion 8) before 13.17 resumes.
 - The host run's record is kept outside the repository; the reproduction above quotes it.
 - Nothing sends a notification today: a firing alert is seen only in Prometheus or Grafana.
