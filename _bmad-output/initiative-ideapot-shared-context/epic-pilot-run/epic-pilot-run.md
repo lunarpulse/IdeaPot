@@ -64,3 +64,4 @@ Not: 제품 코드의 변경(발견 사항은 새 티켓이다), 상용화 판�
 - Decision: 이 epic은 코드를 만들지 않으므로 엔트리가 넷이어도 Refactor sweep을 두지 않는다 (2026-12-23).
 - Decision: 별도의 닫는 epic으로 두는 것과 엔트리 1을 승인했다 (사용자 승인, 2026-11-12).
 - 2026-12-25: the agent prepared one session for entries 2 and 4 (`../epic-facilitation-initiative/internal-use-2/facilitator-run-sheet.md`), after a dry run of the runbook with AI off. The user finds the participants and sets the date. No participant field is filled and no session stack runs.
+- Decision: entry 1 (16.1) also waits on 13.33, so the real-case pilot does not start while a proxy outage raises no alert (user decision, 2027-01-01).
