@@ -69,7 +69,8 @@ Both started as copies of the committed defaults at the time of 13.11; JSON has 
 
   The sample was 25 Markdown documents and 6 PNG screenshots, so no measurement supports the PDF and DOCX values. A
   large PDF may still end as **Extraction unconfirmed**: `extraction.timeout_ms` (10 s) and `extraction.max_chars`
-  (200000) are unchanged.
+  (200000) are unchanged. `extraction.max_chars` counts only the text extracted from a PDF or DOCX file, so the sample's
+  longest Markdown document (476082 characters) is no reason to change it.
 - `config/pilot/attachment-lifecycle.json` is version 1 (reservation TTL 3600 s, cleanup every 300 s, batches of 100).
 
 The files are versioned in the repository; changing a value means a commit, and the new values apply at the next
@@ -1407,7 +1408,8 @@ the thresholds, the alert owner and the channel.
 
 An agent may run and observe the machine steps below instead of the operator; the user supplies the storage access, the
 test accounts and the new credentials first and signs the record once ([pilot-records.md](pilot-records.md), Who runs it).
-The user still decides the retention and the `CURSOR_KEY` decision.
+The user still decides the retention and the `CURSOR_KEY` decision. For the workstation pilot, the commands are in
+[pilot-host-records-playbook.md](pilot-host-records-playbook.md).
 
 - Choose the protected backup destination (outside the checkout and the RustFS volume, ideally another disk or host),
   install the weekly scheduled backup (keep 12) and make a pre-promotion backup (keep 5) part of every promotion; run one

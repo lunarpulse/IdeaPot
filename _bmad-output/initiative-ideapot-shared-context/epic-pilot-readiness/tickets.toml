@@ -1,7 +1,7 @@
 # tickets.toml — epic-pilot-readiness의 엔트리 (에픽 13 인셉션, 사용자 승인 2026-11-12, change-ux-conformance-pilot-first §4.4 E-6·부록 C)
 # 표의 순서가 build 순서다. id는 순서가 아니다.
 # 엔트리 21은 2026-12-23에 epic-pilot-run 엔트리 3으로 옮겼다. 21은 다시 쓰지 않는다.
-next_id = 33
+next_id = 35
 
 [[entry]]
 id = 1
@@ -349,6 +349,30 @@ covers = ["P8"]
 after = []
 hitl = false
 risk = "medium"
+severity = "P3"
+
+[[entry]]
+id = 33
+type = "bug"
+title = "No alert fires while the pilot's proxy answers 503"
+description = "On 2026-12-31 the pilot host ran out of memory. The proxy's health check of the app failed and participants got 503 for minutes, while `up{job=\"ideapot\"}` stayed 1 and no alert was active. The alert rules read only the app's own metrics, and a request the proxy refuses never reaches the app. With a paused app in the devcontainer, Caddy's `caddy_reverse_proxy_upstreams_healthy` went from 1 to 0 and back. The pilot's Prometheus scrapes the proxy's metrics and an alert fires when no upstream is healthy, or when the proxy cannot be scraped. The admin endpoint that serves these metrics listens inside the proxy container only, so the scrape needs its own path."
+verify = "With the monitoring overlay running, pausing the app makes the new alert fire after its `for` time and resuming it clears the alert. `scripts/check-pilot-alerts.sh` tests the new rules. Through the public address `/metrics` still answers 404, and neither Caddy's admin endpoint nor its metrics are published on a host port."
+covers = ["P2"]
+after = []
+hitl = false
+risk = "medium"
+severity = "P2"
+
+[[entry]]
+id = 34
+type = "bug"
+title = "Opening a private session without a configured AI model reports a session settings problem"
+description = "With an empty `OPENAI_API_KEY` the pilot answered HTTP 500 and the screen said that the private session is unavailable and to check the session settings. `open_topic_ai_session` in `crates/web/src/routes.rs` returns the general `Denied` refusal when the model, its name, the question limit or the context budget is missing, and the form shows one message for every failure. The participant can change none of these settings. The screen now says that AI is not set up on this server and that an administrator has to do it."
+verify = "A server test opens a session with no model and gets a refusal code of its own. A screen test in Korean and English shows the new text for that code and the present text for other failures. The answer to a person without access to the topic does not change."
+covers = ["P8"]
+after = []
+hitl = false
+risk = "low"
 severity = "P3"
 
 [[entry]]

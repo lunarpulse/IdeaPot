@@ -122,12 +122,16 @@ done
 q
 trap - EXIT
 target 8080
-sleep 60
+for i in $(seq 1 24); do
+  sleep 5
+  if q 2>/dev/null | grep -q '"alerts":\[\]'; then echo "cleared $(date -u +%FT%TZ)"; break; fi
+done
 q
 grep -c '"app:8080"' "$P/app/config/pilot/prometheus.yaml"
 ```
 
-Required: `firing <time>` (after 5 to 7 minutes) and the alert, then, after the restore, `"alerts":[]` and `1`. Nothing in
+Required: `firing <time>` (after 5 to 7 minutes) and the alert, then, after the restore, `cleared <time>` (within 2
+minutes), `"alerts":[]` and `1`. Both times go into section 5 of the record. Nothing in
 the pilot sends a notification: record the channel the user chose, or `none: <reason>`.
 
 ## Part B: measure the sample
