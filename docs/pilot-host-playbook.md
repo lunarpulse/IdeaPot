@@ -352,7 +352,7 @@ the devcontainer.
 The attachment store, the recovery record and the database are on one disk of one workstation. That is enough to open the
 pilot and to run ticket 13.15. It is not the separate backup storage of ticket 13.17, and no real participant material belongs
 here before 13.16 and 13.17. The `bin/node` wrapper covers `pilot-release.sh` only: `scripts/pilot-backup.sh` hands three
-more variables to Node (`RECOVERY_HEAD`, `RELEASE_JSON`, `DB_STATE_JSON`), so extend its `--env` list before 13.17.
+more variables to Node, which step A1 of [pilot-host-records-playbook.md](pilot-host-records-playbook.md) adds.
 
 ## Undo
 
