@@ -109,7 +109,10 @@ async fn missing_input_budget_denies_session_opening_without_commit_or_model_cal
     let denied = open_topic_ai_session(opened.topic_id.to_string())
         .await
         .expect_err("an unset input budget must deny session opening");
-    assert_eq!(denied.to_string(), refusal(MessageCodeWire::Denied));
+    assert_eq!(
+        denied.to_string(),
+        refusal(MessageCodeWire::AiNotConfigured)
+    );
     assert_eq!(store.event_count(), before);
     assert_eq!(model.0.load(Ordering::SeqCst), 0);
 }

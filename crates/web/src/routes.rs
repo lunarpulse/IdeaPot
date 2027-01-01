@@ -658,9 +658,24 @@ pub async fn open_topic_ai_session(topic_id: String) -> Result<AiSessionWire, Se
             .ai_context_input_budget
             .is_none_or(|budget| budget == 0)
     {
-        return Err(crate::refusal::refused(
-            ideapot_wire::MessageCodeWire::Denied,
-        ));
+        // Only a member of the topic learns that AI is not set up here;
+        // anyone else keeps the plain refusal.
+        let member = match (
+            Uuid::parse_str(&principal.actor.id),
+            Uuid::parse_str(&topic_id),
+            state.topic_access.clone(),
+        ) {
+            (Ok(actor), Ok(topic), Some(reads)) => ideapot_application::AccessService::new(reads)
+                .topic_access(actor, topic)
+                .await
+                .is_ok_and(|decision| decision.is_some_and(|decision| decision.allowed)),
+            _ => false,
+        };
+        return Err(crate::refusal::refused(if member {
+            ideapot_wire::MessageCodeWire::AiNotConfigured
+        } else {
+            ideapot_wire::MessageCodeWire::Denied
+        }));
     }
     let topic_id = Uuid::parse_str(&topic_id).map_err(|_| crate::refusal::not_found())?;
     let result = ideapot_application::open_ai_session(

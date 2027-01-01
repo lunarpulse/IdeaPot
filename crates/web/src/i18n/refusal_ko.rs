@@ -33,6 +33,7 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::RelatedMembersOnly => "관련 구성원만 이 결정의 문구를 제안하거나 입장을 낼 수 있습니다.".into(),
         C::BudgetExhausted => "이 비공개 세션의 질문 한도를 모두 썼습니다.".into(),
         C::AiUnavailable => "이번에는 AI가 답하지 못했습니다.".into(),
+        C::AiNotConfigured => "이 서버에 AI가 설정되어 있지 않습니다. 관리자가 설정해야 합니다.".into(),
         C::EvidenceChanged => "근거가 바뀌었습니다. 쓰기 전에 다시 생성하세요.".into(),
         C::NotRelated => "관련 구성원만 AI 문구 제안을 요청할 수 있습니다.".into(),
         C::NoWording => "다듬을 결정 문구가 없습니다.".into(),

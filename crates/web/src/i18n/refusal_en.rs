@@ -36,6 +36,7 @@ pub(super) fn text(code: C) -> Cow<'static, str> {
         C::RelatedMembersOnly => "Only related members can propose wording or state on this decision.".into(),
         C::BudgetExhausted => "question budget exhausted".into(),
         C::AiUnavailable => "AI response unavailable".into(),
+        C::AiNotConfigured => "AI is not set up on this server. An administrator has to set it up.".into(),
         C::EvidenceChanged => "Evidence changed — regenerate before use".into(),
         C::NotRelated => "Only related members can request an AI wording suggestion.".into(),
         C::NoWording => "There is no decision wording to clarify.".into(),

@@ -193,13 +193,16 @@ pub(crate) fn use_assistant_state() -> AssistantState {
                         });
                     }
                 }
-                (Err(_), Some(then)) => {
+                (Err(error), Some(then)) => {
                     opening.set(SessionAction::default());
                     let mut model = then.form.slot.model;
-                    crate::assistant_forms::session_not_opened(&mut model.write());
+                    crate::assistant_forms::session_not_opened(
+                        &mut model.write(),
+                        crate::assistant_forms::not_opened_message(&error),
+                    );
                 }
-                (Err(_), None) => opening.set(SessionAction {
-                    problem: Some(Msg::SessionUnavailable),
+                (Err(error), None) => opening.set(SessionAction {
+                    problem: Some(crate::assistant_forms::not_opened_message(&error)),
                     ..SessionAction::default()
                 }),
             }
@@ -1043,6 +1046,37 @@ mod tests {
         }
     }
 
+    /// 13.34: a server without an AI setup says so, in the screen's language;
+    /// any other failure to open keeps the general sentence.
+    #[test]
+    fn a_session_that_cannot_open_says_when_ai_is_not_set_up() {
+        use crate::assistant_forms::not_opened_message;
+        use crate::i18n::{Text, UiLocale};
+        use ideapot_wire::MessageCodeWire as C;
+        let said = |code, locale| {
+            let error = crate::test_support::coded(code);
+            Text::new(locale).get(not_opened_message(&error))
+        };
+        assert_eq!(
+            said(C::AiNotConfigured, UiLocale::En),
+            "AI is not set up on this server. An administrator has to set it up."
+        );
+        assert_eq!(
+            said(C::AiNotConfigured, UiLocale::Ko),
+            "이 서버에 AI가 설정되어 있지 않습니다. 관리자가 설정해야 합니다."
+        );
+        for code in [C::Denied, C::Unavailable, C::NotFound] {
+            assert_eq!(
+                said(code, UiLocale::En),
+                "A private session is unavailable. Please check the session settings."
+            );
+            assert_eq!(
+                said(code, UiLocale::Ko),
+                "비공개 세션을 열 수 없습니다. 세션 설정을 확인하세요."
+            );
+        }
+    }
+
     /// The opening tag of the element with `id`.
     fn tag<'a>(html: &'a str, id: &str) -> &'a str {
         let at = html
@@ -1391,7 +1425,8 @@ mod tests {
     #[test]
     fn asking_without_a_session_opens_it_then_sends_the_same_question() {
         use crate::assistant_forms::{
-            ask_blocked, ask_start, session_not_opened, AskDraft, AskEdit, AskField, AskStart,
+            ask_blocked, ask_start, not_opened_message, session_not_opened, AskDraft, AskEdit,
+            AskField, AskStart,
         };
         use crate::form::{FormModel, FormStatus, Submission};
         // The panel offers the ask before the session: nothing blocks it.
@@ -1463,7 +1498,8 @@ mod tests {
         assert_eq!(again.command_id, first.command_id);
         // The session could not be opened: the question form says so, nothing
         // was sent and the question stays.
-        session_not_opened(&mut model);
+        let lost = crate::test_support::coded(ideapot_wire::MessageCodeWire::Unavailable);
+        session_not_opened(&mut model, not_opened_message(&lost));
         assert_eq!(
             model.status,
             Some(FormStatus::Refused(Msg::SessionUnavailable))

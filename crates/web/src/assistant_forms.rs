@@ -295,10 +295,21 @@ pub(crate) fn ask_start(
     }
 }
 
+/// What the screen says when the session did not open: a server without an
+/// AI setup says that; every other failure has the general sentence.
+pub(crate) fn not_opened_message(error: &ServerFnError) -> Msg {
+    let refusal = crate::refusal::rejection_of(error);
+    if refusal.is(ideapot_wire::MessageCodeWire::AiNotConfigured) {
+        Msg::Refused(refusal)
+    } else {
+        Msg::SessionUnavailable
+    }
+}
+
 /// The session could not be opened for a question: the question form's
-/// status line says so; nothing was sent and the question stays.
-pub(crate) fn session_not_opened(model: &mut FormModel<AskSpec>) {
-    model.status = Some(FormStatus::Refused(Msg::SessionUnavailable));
+/// status line says why; nothing was sent and the question stays.
+pub(crate) fn session_not_opened(model: &mut FormModel<AskSpec>, why: Msg) {
+    model.status = Some(FormStatus::Refused(why));
 }
 
 /// The question form as drawn: the question beside the mark that says it is

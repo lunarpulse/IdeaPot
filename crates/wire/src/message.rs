@@ -246,6 +246,9 @@ message_codes! {
     // ── AI jobs ───────────────────────────────────────────────────────────
     BudgetExhausted;
     AiUnavailable;
+    /// The server has no usable AI model setup, which only an administrator
+    /// can change; said to a member of the topic only.
+    AiNotConfigured;
     EvidenceChanged;
     NotRelated;
     NoWording;
