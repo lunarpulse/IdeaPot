@@ -19,8 +19,10 @@ Ask for all of them before Part A. Do not choose for the user.
 
 1. **Backup destination**: a directory on **another disk** than the pilot's (an external disk, a NAS mount). A set holds
    the pilot's whole database and every attachment in the clear, and nothing in the run requires an encrypted disk. For
-   this workstation the user decided on 2027-01-01: `/mnt/store/ideapot-pilot-backup`, **not encrypted**. Whoever can read
-   that disk can read the pilot's data; the user accepts that risk. The decision is recorded in
+   this workstation the user decided on 2027-01-01 to leave the host's disks as they are: the destination is
+   `$HOME/ideapot-pilot-backup`, **not encrypted**, in the same machine as the pilot. It is on another disk than the
+   pilot's data (the Docker volumes) and on the same disk as the pilot's folder (`.env`, certificates): a failure of that
+   disk loses the backups together with that folder. A1 creates the directory. The decision is recorded in
    `epic-pilot-readiness.md` (Decision of 2027-01-01) and again in the notes of E4.
 2. **Weekly time** of the scheduled backup. The pilot is away for about 2 minutes.
 3. **Place of the secrets backup**: somewhere else than the backup destination. It is encrypted with a passphrase only the
@@ -42,16 +44,7 @@ Ask for all of them before Part A. Do not choose for the user.
 | 5 | New values in `.env` and a new certificate in `certs/`; the old ones stop working | D | not undone |
 | 6 | A systemd **user** timer `ideapot-backup.timer` | E | `systemctl --user disable --now ideapot-backup.timer` |
 
-No package is needed. `/mnt/store` belongs to root, so the user creates the destination once, before A1, in their own
-terminal. Nothing is formatted:
-
-```bash
-findmnt /mnt/store && sudo install -d -m 700 -o "$(id -un)" -g "$(id -gn)" /mnt/store/ideapot-pilot-backup
-ls -ld /mnt/store/ideapot-pilot-backup; grep -n '/mnt/store' /etc/fstab
-```
-
-Required: the mount, a `drwx------` directory of the user, and a line of `/etc/fstab`. Without that line the disk may be
-missing after a reboot, and the weekly run then refuses to start: tell the user. No other step needs `sudo`.
+No `sudo` and no package is needed.
 
 ## Part A: prepare
 
@@ -598,8 +591,8 @@ Replace every `<operator>` under the step headings with what was observed; chang
 | `cursor-key-decision` | the user |
 
 The sheet takes no extra text, so write everything that differed from this playbook, every failed attempt and the commit id
-of A1 into a second file `~/ideapot-pilot/13.17-notes.md`. Its first line is: `Backup destination not encrypted: risk
-accepted by the user on 2027-01-01.`
+of A1 into a second file `~/ideapot-pilot/13.17-notes.md`. Its first line is: `Backup destination in the pilot's own
+machine and not encrypted: the user's decision of 2027-01-01.`
 
 ```bash
 "$HOME/ideapot-pilot/app/scripts/check-pilot-records.sh" --file "$HOME/ideapot-pilot/13.17-record.md"
