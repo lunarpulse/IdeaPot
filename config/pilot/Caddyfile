@@ -39,3 +39,12 @@
 		}
 	}
 }
+
+# Metrics of the proxy for the pilot's Prometheus (job `ideapot-proxy`, config/pilot/prometheus.yaml): plain HTTP, no login.
+# The port is not published by any compose file. The containers of the pilot's Compose network can read it, as they
+# can the app's own /metrics, and so can the host through the container's address. The admin endpoint stays
+# container-local (see the global options).
+# `caddy_reverse_proxy_upstreams_healthy` is 0 while the active check of /health fails and the proxy answers 503.
+:2020 {
+	metrics /metrics
+}

@@ -84,8 +84,8 @@ curl -sS -m 10 -o /dev/null -w 'grafana without login %{http_code}\n' http://127
 ss -Hltn 'sport = :13000 or sport = :19090 or sport = :4318 or sport = :3000'
 ```
 
-Required: `up` has the value `"1"`; three rule names (`IdeaPotHttp5xxRatioHigh`, `IdeaPotInstanceNotScraped`,
-`IdeaPotTargetMissing`); the `target_info` count is `"1"` or more (the app's OTLP export arrives); `401`; 13000 and 19090
+Required: `up` has the value `"1"`; five rule names (`IdeaPotHttp5xxRatioHigh`, `IdeaPotInstanceNotScraped`,
+`IdeaPotTargetMissing`, `IdeaPotProxyNoHealthyUpstream`, `IdeaPotProxyHealthUnknown`); the `target_info` count is `"1"` or more (the app's OTLP export arrives); `401`; 13000 and 19090
 listen on `127.0.0.1` only. A listener on 3000 or 4318 that was there before is not the pilot's.
 
 The user then opens `https://pilot.ideapot.internal/`, logs in as `pilot_test` as before, and sees the earlier topic.
@@ -253,6 +253,69 @@ curl -sS -m 5 --cacert "$P/certs/ca.pem" -o /dev/null -w 'https %{http_code}\n' 
 Required, in order: `rollback to 13.16-a REFUSED:` naming `migrations_applied_max`, then `exit 1` (the guard observation);
 `promote 13.16-b: done` and `promote 13.16: done`; `rollback 13.16-b: done` with `exit 0` (an accepted rollback); `13.16-b` is
 `current`; `budget snapshot equals the committed file`; `https 303`. Delete `over.pdf` and `within.pdf`.
+
+## Part D: the proxy alert on the running pilot
+
+Ticket 13.33. Needs the user's consent: the participants' site is away for a few seconds in D1 and answers 503 for up to
+5 minutes in D2. Part A is done. The release does not change: the proxy and Prometheus read their files from the copy in
+`~/ideapot-pilot/app`.
+
+### D1: apply the change
+
+```bash
+set -euo pipefail
+P=$HOME/ideapot-pilot REPO=${REPO:-$HOME/Projects/Tools/MagicPot/IdeaPot}
+git -C "$REPO" show HEAD:config/pilot/Caddyfile | grep -q '^:2020 {' ||
+  { echo "STOP: the proxy's metrics listener is not committed in $REPO"; exit 1; }
+git -C "$REPO" archive HEAD | tar -x -C "$P/app"
+git -C "$REPO" rev-parse HEAD
+"$P/pilot.sh" compose up -d --wait --force-recreate --no-deps proxy lgtm
+sleep 45
+q() { curl -sS -m 10 http://127.0.0.1:19090/api/v1/query --data-urlencode "query=$1"; echo; }
+q 'caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy"}'
+curl -sS -m 10 http://127.0.0.1:19090/api/v1/rules | grep -o '"name":"IdeaPot[A-Za-z0-9]*"'
+curl -sS -m 5 --cacert "$P/certs/ca.pem" -o /dev/null -w 'https %{http_code}\n' https://pilot.ideapot.internal/
+curl -sS -m 5 --cacert "$P/certs/ca.pem" -o /dev/null -w 'metrics through the site %{http_code}\n' https://pilot.ideapot.internal/metrics
+echo "published on the host:"; ss -Hltn 'sport = :2020 or sport = :2019'
+"$P/pilot.sh" status | tail -8
+```
+
+Required: a commit id (record it); the query returns the value `"1"`; the five rule names; `https 303`; `metrics through the
+site 404`; nothing listed under `published on the host:`; the same release as before.
+
+### D2: make the alert fire, then clear it
+
+```bash
+set -euo pipefail
+P=$HOME/ideapot-pilot
+q() { curl -sS -m 10 http://127.0.0.1:19090/api/v1/alerts; echo; }
+trap '"$P/pilot.sh" compose unpause app' EXIT
+"$P/pilot.sh" compose pause app
+echo "paused $(date -u +%FT%TZ)"
+# Bounded by the clock (query time included): the app is paused for 300 s at most.
+SECONDS=0
+while (( SECONDS < 300 )); do
+  sleep 5
+  if q 2>/dev/null | grep -q '"alertname":"IdeaPotProxyNoHealthyUpstream".*"state":"firing"'; then echo "firing $(date -u +%FT%TZ)"; break; fi
+done
+"$P/pilot.sh" compose unpause app
+trap - EXIT
+echo "resumed $(date -u +%FT%TZ)"
+q
+# Cleared: the API answered successfully and lists no IdeaPotProxy alert (other alerts do not matter here).
+SECONDS=0
+while (( SECONDS < 600 )); do
+  sleep 5
+  out=$(q 2>/dev/null) || continue
+  if grep -q '"status":"success"' <<<"$out" && ! grep -q 'IdeaPotProxy' <<<"$out"; then echo "cleared $(date -u +%FT%TZ)"; break; fi
+done
+q
+```
+
+Required: `firing <time>` within 300 seconds of `paused`, and `cleared <time>` after `resumed` (within 10 minutes; the API answered and lists no `IdeaPotProxy` alert). If `firing`
+does not print, the app is unpaused anyway; report the output. Write the date, the release, the commit id of D1, the times
+`paused`, `firing`, `resumed` and `cleared` and the result into `~/ideapot-pilot/13.33-record.md`, and copy it to the
+handoff folder. The ticket's plan is filled from that file.
 
 ## The record
 

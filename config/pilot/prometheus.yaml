@@ -39,13 +39,19 @@ storage:
     # A 10min time window is enough because it can easily absorb retries and network delays.
     out_of_order_time_window: 10m
 
-# The alert rules select the job `ideapot` (config/pilot/alerts.rules.yml). The app is scraped directly inside the
-# Compose network: the proxy answers 404 for /metrics.
+# The alert rules select the jobs `ideapot` and `ideapot-proxy` (config/pilot/alerts.rules.yml). The app is scraped
+# directly inside the Compose network: the proxy answers 404 for /metrics on the participants' site. The proxy's own
+# metrics are on its second, unpublished listener `proxy:2020` (config/pilot/Caddyfile).
 scrape_configs:
   - job_name: ideapot
     scrape_interval: 15s
     metrics_path: /metrics
     static_configs:
       - targets: ["app:8080"]
+  - job_name: ideapot-proxy
+    scrape_interval: 15s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["proxy:2020"]
 rule_files:
   - /otel-lgtm/alerts.rules.yml

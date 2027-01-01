@@ -22,8 +22,10 @@ self_test() {
   local dir
   dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/../config/pilot" && pwd -P)
   [[ -f $dir/alerts.rules.yml && -f $dir/alerts.tests.yml ]] || { echo "self-test: rule files missing in $dir" >&2; return 1; }
-  grep -q 'alert: IdeaPotHttp5xxRatioHigh' "$dir/alerts.rules.yml" && grep -q 'alert: IdeaPotInstanceNotScraped' "$dir/alerts.rules.yml" \
-    || { echo "self-test: an expected alert is missing" >&2; return 1; }
+  local name
+  for name in IdeaPotHttp5xxRatioHigh IdeaPotInstanceNotScraped IdeaPotTargetMissing IdeaPotProxyNoHealthyUpstream IdeaPotProxyHealthUnknown; do
+    grep -q "alert: $name\$" "$dir/alerts.rules.yml" || { echo "self-test: the alert $name is missing" >&2; return 1; }
+  done
   echo "check-pilot-alerts self-test ok"
 }
 

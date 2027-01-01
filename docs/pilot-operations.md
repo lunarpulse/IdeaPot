@@ -218,8 +218,11 @@ backup into a fresh project (see Backups and Restore below).
   `IDEAPOT_PILOT_EXTRA_COMPOSE_FILES`, set `IDEAPOT_PILOT_GRAFANA_PASSWORD`, run
   `scripts/pilot-release.sh compose up -d --wait lgtm` and promote again. Grafana is on `127.0.0.1:13000`, Prometheus
   (no login) on `127.0.0.1:19090`. On the workstation pilot: [pilot-host-envelope-playbook.md](pilot-host-envelope-playbook.md).
-- With another Prometheus, it must scrape the app directly inside the Compose network, with the job named `ideapot` (the
-  alert rules select it):
+- The proxy serves its own metrics on a second plain-HTTP listener, `proxy:2020` (`config/pilot/Caddyfile`), not
+  published by any compose file; the containers of the Compose network can read it, and so can the host through the proxy container's address. `caddy_reverse_proxy_upstreams_healthy` is 0 while the
+  proxy's check of `/health` fails and it answers 503: those requests never reach the app, so `up{job="ideapot"}` stays 1.
+- With another Prometheus, it must scrape the app and the proxy directly inside the Compose network, with the jobs named
+  `ideapot` and `ideapot-proxy` (the alert rules select them):
 
   ```yaml
   scrape_configs:
@@ -227,6 +230,11 @@ backup into a fresh project (see Backups and Restore below).
       metrics_path: /metrics
       static_configs:
         - targets: ["app:8080"]
+    - job_name: ideapot-proxy
+      scrape_interval: 15s
+      metrics_path: /metrics
+      static_configs:
+        - targets: ["proxy:2020"]
   ```
 - Span redaction: before spans leave the process, the attributes `authorization`, `cookie`, `url.query` and
   `url.full` are removed from every span. Span events and span links are filtered the same way. Limits: log records and resource attributes are not
@@ -237,18 +245,20 @@ backup into a fresh project (see Backups and Restore below).
 
 ## Alert criterion
 
-`config/pilot/alerts.rules.yml` has three rules; `scripts/check-pilot-alerts.sh` runs `promtool check rules` and the
+`config/pilot/alerts.rules.yml` has five rules; `scripts/check-pilot-alerts.sh` runs `promtool check rules` and the
 unit tests `config/pilot/alerts.tests.yml` (series that fire, healthy ones, a low-traffic one with 100% 5xx
-that does not, and a missing target) with the pinned `promtool` image (`--pull never`; `--pull` allows the first pull).
+that does not, a missing target, and the proxy outages) with the pinned `promtool` image (`--pull never`; `--pull` allows the first pull).
 
 | Alert | Fires when | Severity |
 |---|---|---|
 | `IdeaPotHttp5xxRatioHigh` | more than 5% of the requests of the last 10 minutes were 5xx, with at least 20 requests in that window, for 10 minutes | page |
 | `IdeaPotInstanceNotScraped` | `up{job="ideapot"} == 0` for 5 minutes | page |
 | `IdeaPotTargetMissing` | `absent(up{job="ideapot"})` for 5 minutes: no such target at all (the pilot has exactly one) | page |
+| `IdeaPotProxyNoHealthyUpstream` | the proxy's upstream health was 0 for 2 minutes within the last 5 (steady or intermittent); clears within 5 minutes of recovery | page |
+| `IdeaPotProxyHealthUnknown` | `absent(caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy"})` for 2 minutes: proxy not scraped, target missing or no upstream health; a release promotion that keeps the proxy down over 2 minutes raises it | page |
 
-The thresholds (5%, 10 minutes, 20 requests, 5 minutes) are **proposals** until 13.16 confirms them. The scrape job
-must be named `ideapot`. Who is notified, and through which channel, is the operator's decision, recorded in 13.16;
+The thresholds (5%, 10 minutes, 20 requests, 5 minutes; 2 minutes within 5 and 2 minutes for the proxy) are **proposals** until 13.16 confirms them. The scrape jobs
+must be named `ideapot` and `ideapot-proxy`. Who is notified, and through which channel, is the operator's decision, recorded in 13.16;
 nothing here sends a notification.
 
 ## Rehearsal

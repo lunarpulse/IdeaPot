@@ -52,3 +52,30 @@ groups:
         annotations:
           summary: "No IdeaPot scrape target exists"
           description: "Prometheus has no up series for the ideapot job (target missing from the scrape configuration or the job is misnamed)."
+
+  # Own group: the window of the first rule counts 15s samples, so it is evaluated every 15s. The group above keeps its timing.
+  - name: ideapot-pilot-proxy
+    interval: 15s
+    rules:
+      # The proxy answers 503 when its active check of /health fails; those requests never reach the app, so `up` of the
+      # app stays 1 and the rules above are blind. `caddy_reverse_proxy_upstreams_healthy` (Caddy 2.11.9, scraped from
+      # proxy:2020 as the job `ideapot-proxy`) is 0 while no upstream is healthy. 8 samples of 15s are 2 minutes, adjacent
+      # or not, so one rule covers a steady and an intermittent outage. No `for`: the window is the duration. It clears
+      # once fewer than 8 such samples remain in the 5 minutes. Proposal: 2 minutes within 5.
+      - alert: IdeaPotProxyNoHealthyUpstream
+        expr: count_over_time((max by (job) (caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy"}) == 0)[5m:15s]) >= 8
+        labels:
+          severity: page
+        annotations:
+          summary: "The IdeaPot proxy has no healthy upstream"
+          description: "The proxy's health check of the app failed for 2 minutes within the last 5; participants get 503."
+
+      # The proxy is not scraped, the target is missing or the series is gone: the rule above is blind. Proposal: 2m.
+      - alert: IdeaPotProxyHealthUnknown
+        expr: absent(caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy"})
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "The IdeaPot proxy's upstream health is unknown"
+          description: "No caddy_reverse_proxy_upstreams_healthy series for the ideapot-proxy job for 2 minutes (proxy down, not scraped, or target missing)."

@@ -2,7 +2,7 @@
 # and a low-traffic series (100% 5xx, under the 20-request minimum) that does not.
 rule_files:
   - alerts.rules.yml
-evaluation_interval: 1m
+evaluation_interval: 15s
 
 tests:
   # 100 requests per minute, 10 of them 5xx (10%) for 40 minutes: past the 10-minute `for`, the alert fires.
@@ -104,3 +104,139 @@ tests:
             exp_annotations:
               summary: "No IdeaPot scrape target exists"
               description: "Prometheus has no up series for the ideapot job (target missing from the scrape configuration or the job is misnamed)."
+
+  # The proxy answers 503 (upstream health 0) while the app's own `up` stays 1: the proxy alert fires after 2 minutes,
+  # the app alerts stay silent, and it clears within 5 minutes after the upstream is healthy again (from 10m on).
+  - name: steady proxy outage fires while up is 1
+    interval: 15s
+    input_series:
+      - series: 'caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy", instance="proxy:2020", upstream="app:8080"}'
+        values: '0x40 1x80'
+      - series: 'up{job="ideapot", instance="app:8080"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: ideapot-proxy
+            exp_annotations:
+              summary: "The IdeaPot proxy has no healthy upstream"
+              description: "The proxy's health check of the app failed for 2 minutes within the last 5; participants get 503."
+      - eval_time: 10m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: ideapot-proxy
+            exp_annotations:
+              summary: "The IdeaPot proxy has no healthy upstream"
+              description: "The proxy's health check of the app failed for 2 minutes within the last 5; participants get 503."
+      - eval_time: 16m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: IdeaPotInstanceNotScraped
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: IdeaPotProxyHealthUnknown
+        exp_alerts: []
+
+  # Unhealthy periods of 1 minute each, 3 minutes apart: 4 unhealthy samples twice add to 2 minutes within 5.
+  - name: intermittent proxy outage fires
+    interval: 15s
+    input_series:
+      - series: 'caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy", instance="proxy:2020", upstream="app:8080"}'
+        values: '1x7 0x3 1x7 0x3 1x40'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: ideapot-proxy
+            exp_annotations:
+              summary: "The IdeaPot proxy has no healthy upstream"
+              description: "The proxy's health check of the app failed for 2 minutes within the last 5; participants get 503."
+
+  # 7 unhealthy samples (1m45s) in all, split in two: under 2 minutes, nothing fires.
+  - name: short proxy outage does not fire
+    interval: 15s
+    input_series:
+      - series: 'caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy", instance="proxy:2020", upstream="app:8080"}'
+        values: '1x7 0x3 1x7 0x2 1x40'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
+
+  # The proxy is scraped but reports no upstream health (or is not scraped at all): unknown health fires after 2 minutes.
+  - name: blind proxy monitor fires
+    interval: 1m
+    input_series:
+      - series: 'up{job="ideapot-proxy", instance="proxy:2020"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: IdeaPotProxyHealthUnknown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: IdeaPotProxyHealthUnknown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: ideapot-proxy
+            exp_annotations:
+              summary: "The IdeaPot proxy's upstream health is unknown"
+              description: "No caddy_reverse_proxy_upstreams_healthy series for the ideapot-proxy job for 2 minutes (proxy down, not scraped, or target missing)."
+
+  # Upstream healthy: neither proxy alert fires.
+  - name: healthy proxy upstream does not fire
+    interval: 15s
+    input_series:
+      - series: 'caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy", instance="proxy:2020", upstream="app:8080"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: IdeaPotProxyHealthUnknown
+        exp_alerts: []
+
+  # The boundary: 4 unhealthy samples at 0:00-0:45 and 4 at 4:00-4:45 are 8 within 5 minutes only at 4m45s; one sample
+  # later the first ones have left the window. A once-a-minute evaluation would miss it.
+  - name: boundary proxy outage fires at 4m45s
+    interval: 15s
+    input_series:
+      - series: 'caddy_reverse_proxy_upstreams_healthy{job="ideapot-proxy", instance="proxy:2020", upstream="app:8080"}'
+        values: '0x3 1x11 0x3 1x40'
+    alert_rule_test:
+      - eval_time: 4m30s
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
+      - eval_time: 4m45s
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: ideapot-proxy
+            exp_annotations:
+              summary: "The IdeaPot proxy has no healthy upstream"
+              description: "The proxy's health check of the app failed for 2 minutes within the last 5; participants get 503."
+      - eval_time: 5m
+        alertname: IdeaPotProxyNoHealthyUpstream
+        exp_alerts: []
