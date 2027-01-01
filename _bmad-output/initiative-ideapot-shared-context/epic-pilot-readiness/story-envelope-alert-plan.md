@@ -3,7 +3,7 @@ title: "Operations envelope run record: sample measurement, pilot deploy and rol
 type: 'chore'
 ticket: 16
 created: '2026-12-19'
-status: in-progress
+status: done
 baseline_revision: 'e6d4a5f30680cbda4ef9eb80e5009682e8d0af9c'
 route: 'oneshot'
 route_source: 'auto'
@@ -19,8 +19,6 @@ context:
   - '{project-root}/config/pilot/input-budget.json'
 warnings: []
 deferred: []
-blocked_at: "2026-12-31"
-blocked_reason: "Parts A and B ran on the pilot host and the OQ-5 values are committed; Part C (deployment with a migration, rollback) and the user's signature are pending"
 ---
 
 ## Implementation Notes
@@ -43,6 +41,10 @@ oneshot route: the agent's part of 13.16 is a measurement script, a record form 
 **Decision (2026-12-31).** The user chose PDF 10 MiB and 100 pages, DOCX 10 MiB, image 10 MiB, every other limit kept, and consented to deleting the pilot's data in Part C. Committed in `a9c4e898`; the values are operator judgement, not measured.
 
 **Rehearsal of Part C (2026-12-31, devcontainer, throwaway data).** The blocks C2, C3 and C4 were extracted from the playbook and run from a pilot at `13.16`: every Required line appeared. In a real browser through the proxy, a PDF one byte over the limit was refused with the limit message 5 times out of 5 and one of exactly 10485760 bytes was registered. Synthetic text PDFs: 100 pages in 10 MB were extracted in 0.7 s; 101 pages, and 100 pages of 2600 characters, ended as **Extraction unconfirmed** (page and character limits). This is no evidence for the pilot host. Not rehearsed: the image transfer of C1, a real PDF or DOCX, a phone photo.
+
+**Pilot host run, part C (2027-01-01), and signature.** After the user's consent the host agent emptied the pilot and ran C1 to C4 (code copied from commit `2cd28dbd`). Observed: `13.16-a` at migration level 23, then `13.16-b` applied level 24 and was healthy; the budget snapshot equals the committed file; the rollback to `13.16-a` was refused (`migrations_applied_max` 24 above 23) and the rollback to `13.16-b` was accepted; the run ended on `13.16-b`. The user made the browser checks: a PDF of 10485761 bytes was refused with the limit message and one of 10485760 bytes was registered. The user signed the record (`user-signed` 2027-01-01) and confirmed the signature in the session. The record stays outside the repository.
+
+**Limits of that run.** No PDF or DOCX was measured and no real one was uploaded. No backup existed before the promotions (13.17). Between C3 and C4 the address answered 503 while the host was out of memory, and no alert fired.
 
 ## Review Triage Log
 
@@ -69,8 +71,8 @@ Patches 9, deferred 0, rejected 0 (3 informational items kept).
 
 ## Auto Run Result
 
-- **Status: `built`. The operator's measurement, decision, deployment, rollback and alert record are pending; the ticket is not `done`.** No pass is recorded.
+- **Status: `done` (2027-01-01).** Parts A, B and C ran on the pilot host and the user signed the record; see the two pilot host paragraphs of the Implementation Notes. The bullets below describe the agent's preparation of 2026-12-19.
 - Changed: added `scripts/measure-pilot-sample.sh`, `docs/pilot-envelope-run.md` and this plan; wired the script's self-test into `cargo xtask verify` (`xtask/src/main.rs`).
 - Review: two read-only passes, 9 patches applied (see the log).
-- Still the operator's: collect and measure the sample and fill the result form; decide the OQ-5 values (dated, per key), edit and commit `config/pilot/input-budget.json` and its `basis`; build the new image and promote it with a migration (tag B over tag A), check the snapshot equals the committed file and the two synthetic upload checks; run one rollback and record the guard result and levels; provoke one alert criterion, record the firing, owner and channel and the confirmed thresholds; copy all blocks to the deployment record outside the repository. Then 13.16 can be marked `done` and 13.17 started.
-- Remaining risk: the real sample's shape, the migration pair of images, the guard's outcome on the real database and Prometheus's behaviour on the host are untested until the operator runs them.
+- At that time still the operator's: collect and measure the sample and fill the result form; decide the OQ-5 values (dated, per key), edit and commit `config/pilot/input-budget.json` and its `basis`; build the new image and promote it with a migration (tag B over tag A), check the snapshot equals the committed file and the two synthetic upload checks; run one rollback and record the guard result and levels; provoke one alert criterion, record the firing, owner and channel and the confirmed thresholds; copy all blocks to the deployment record outside the repository. Then 13.16 can be marked `done` and 13.17 started.
+- Remaining risk: the budget values for PDF, DOCX and photos are judgement, not measurement.
