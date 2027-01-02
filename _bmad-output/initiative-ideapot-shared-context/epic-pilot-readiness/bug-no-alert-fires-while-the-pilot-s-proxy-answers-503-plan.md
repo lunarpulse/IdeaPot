@@ -3,7 +3,7 @@ title: 'Alert when the pilot proxy has no healthy upstream'
 type: 'bugfix'
 ticket: '33'
 created: '2027-01-01'
-status: 'built'
+status: 'done'
 baseline_revision: 'd223277fb5c3da069e4d3f1a7209f1c6272a5050'
 route: 'full'
 route_source: 'auto'
@@ -94,6 +94,13 @@ Built on 2027-01-01 in the devcontainer. Criterion 8 of the ticket (the pilot ho
 - Same run: `/metrics` and `/metrics/x` through the site answered 404, `/health` 200; no host port was published; the admin endpoint was not reachable on the network; `caddy reload --force` worked.
 - The D2 script, run as written against a stand-in with the app paused: firing after 2 min 20 s, cleared 3 min 42 s after the resume, app left running.
 - D1 was not run: it needs the pilot host's paths.
+
+Pilot host (criterion 8), 2027-01-02, run by the host agent with the user's consent for D1 and D2. Release `13.16-b`, app and daemon not recreated. Result: **pass**.
+
+- D1, commit `0c0b3038d9e109a0e63453038833636d1841a157`: upstream health `1`, the five rules loaded, the site `303`, `/metrics` through the site `404`, nothing published on 2019 or 2020.
+- D2, times in UTC: paused `12:32:01`, firing `12:34:47` (166 s, limit 300 s), resumed `12:34:48`, cleared `12:38:35` (227 s, limit 600 s). `IdeaPotProxyNoHealthyUpstream` fired with severity `page`. Afterwards the app was healthy and no alert was active.
+- `IdeaPotInstanceNotScraped` was `pending` during the pause and was not seen firing; the pause was shorter than its 5 minutes. The 503 was not requested from outside, and the pilot sends no notification: firing was read from the Prometheus API.
+- Before D1 the host had all 31 GiB of swap in use and a 1-minute load of 40. The cause is outside this ticket.
 
 ## Design Notes
 
